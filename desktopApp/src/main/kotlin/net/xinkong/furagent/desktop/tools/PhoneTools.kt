@@ -159,6 +159,27 @@ object PhoneTools {
         return remote.trimStart('/').substringBeforeLast(':').ifBlank { null }
     }
 
+    // ---- 供桌面 sync 工具复用（解析 client_id / 取 HTTP 通道信息）----
+
+    /** 把用户给的 client_id（可前缀）解析成完整在线手机 id。 */
+    fun findPhoneClientId(clientId: String): String? {
+        val requested = clientId.trim()
+        if (requested.isBlank()) return findPhoneClient()
+        val phones = allPhoneClients()
+        phones.firstOrNull { it.id == requested }?.let { return it.id }
+        phones.firstOrNull { it.id.startsWith(requested) }?.let { return it.id }
+        return null
+    }
+
+    /** 手机 IP（从 WS 远端地址解析）。 */
+    fun clientHost(clientId: String): String? = findHostByClientId(clientId)
+
+    /** 手机 HTTP 端口+token；信息过期时主动请求重报。返回 (port, token)。 */
+    suspend fun clientHttpInfo(clientId: String): Pair<Int, String>? {
+        val info = ensureClientHttp(clientId) ?: return null
+        return if (info.port > 0 && info.token.isNotBlank()) info.port to info.token else null
+    }
+
     private fun clientDisplayName(clientId: String): String {
         val c = BridgeServer.clients.value.firstOrNull { it.id == clientId }
         return c?.deviceName?.ifBlank { null } ?: c?.remote ?: clientId.take(8)

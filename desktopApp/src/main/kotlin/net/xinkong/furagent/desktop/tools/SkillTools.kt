@@ -3,9 +3,9 @@ package net.xinkong.furagent.desktop.tools
 import net.xinkong.furagent.desktop.core.DesktopConfirmation
 import net.xinkong.furagent.desktop.data.DesktopSettingsHolder
 import net.xinkong.furagent.desktop.data.SkillStore
-import net.xinkong.furagent.shared.skill.SkillTools as SharedSkillTools
 import net.xinkong.furagent.shared.tools.ToolResult
 import org.json.JSONObject
+import net.xinkong.furagent.shared.skill.SkillTools as SharedSkillTools
 
 /**
  * 自定义脚本工具 —— 桌面端适配层。
@@ -75,7 +75,7 @@ object SkillTools {
                             "参数：\n$argsPreview\n\n" +
                             "超时：$timeout 秒\n\n是否允许？"
                 )
-                if (!approved) return ToolResult.fail("用户已拒绝运行脚本")
+                if (!approved) return ToolResult.fail("User rejected running the script")
             }
             return SharedSkillTools.doRunByName(scriptName, scriptArgs)
         }

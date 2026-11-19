@@ -19,8 +19,8 @@ object WebTools {
     val TOOLS: List<ToolDef> = listOf(
         ToolDef(
             "web", "联网",
-            "联网工具。op=search 搜索（最多 8 条结果，可 page 翻页；可选 engine=bing/baidu/360 指定搜索源，不填按 360→百度→必应 顺序自动回退）；op=fetch 抓取指定 URL 的网页正文（可 max_length 控制长度，默认 8000）。用户提供 URL 且要求总结或查看内容时，直接用 fetch 抓正文，不要只依赖搜索摘要。",
-            """{"type":"object","properties":{"op":{"type":"string","enum":["search","fetch","research"]},"query":{"type":"string"},"page":{"type":"integer"},"engine":{"type":"string"},"url":{"type":"string"},"max_length":{"type":"integer"}},"required":["op"]}"""
+            "联网工具。op=search 搜索（最多 8 条结果，可 page 翻页；可选 engine=bing/baidu/360 指定搜索源，不填按 360→百度→必应 顺序自动回退）；op=fetch 抓取指定 URL 的网页正文（可 max_length 控制长度，默认 8000，支持传 selector 用 CSS 选择器精准提取网页节点）；op=research 对主题做深度调研（query 传调研主题）。用户提供 URL 且要求总结或查看内容时，直接用 fetch 抓正文，不要只依赖搜索摘要。",
+            """{"type":"object","properties":{"op":{"type":"string","enum":["search","fetch","research"]},"query":{"type":"string"},"page":{"type":"integer"},"engine":{"type":"string"},"url":{"type":"string"},"max_length":{"type":"integer"},"selector":{"type":"string","description":"op=fetch 时用 CSS 选择器精准提取网页节点"}},"required":["op"]}"""
         )
     )
 
@@ -41,8 +41,10 @@ object WebTools {
             }
             "fetch" -> {
                 val url = args.optString("url", "").trim()
-                val maxLength = args.optInt("max_length", 8000).coerceIn(500, 20000)
-                wrapResult(WebSearchEngine.fetchContent(url, maxLength))
+                // 与手机端 SystemTools 对齐上限；selector 是共享 fetchContent 支持的 CSS 提取。
+                val maxLength = args.optInt("max_length", 8000).coerceIn(500, 2_000_000)
+                val selector = args.optString("selector", "").trim()
+                wrapResult(WebSearchEngine.fetchContent(url, maxLength, selector))
             }
             "research" -> {
                 val topic = args.optString("query", "").trim()

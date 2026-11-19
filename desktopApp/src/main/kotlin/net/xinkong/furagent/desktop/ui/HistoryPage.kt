@@ -76,7 +76,7 @@ fun HistoryPage() {
     val filtered = remember(scoped, searchText, dateFrom, dateTo) {
         var list = if (searchText.isBlank()) scoped
         else scoped.filter { it.path.contains(searchText, ignoreCase = true) }
-        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd")
+        val sdf = SimpleDateFormat("yyyy-MM-dd")
         val fromTs = if (dateFrom.isBlank()) null
         else try { sdf.parse(dateFrom)?.time } catch (_: Exception) { null }
         val toTs = if (dateTo.isBlank()) null
@@ -102,12 +102,12 @@ fun HistoryPage() {
 
     Column(Modifier.fillMaxSize()) {
         PageTitleBar(
-            title = "修改历史",
-            subtitle = if (filtered.isEmpty()) "暂无记录"
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_history"),
+            subtitle = if (filtered.isEmpty()) net.xinkong.furagent.shared.i18n.Localization.t("ui.no_records_yet_2")
             else "${filtered.size} 次修改 · $fileCount 个文件 · +$addTotal / -$delTotal",
             actions = {
                 if (undoTarget != null) {
-                    SecondaryButton(text = "撤销回档", icon = Icons.Default.Undo) {
+                    SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.undo_restore"), icon = Icons.Default.Undo) {
                         scope.launch(Dispatchers.IO) {
                             val (path, bytes) = undoTarget!!
                             try {
@@ -122,7 +122,7 @@ fun HistoryPage() {
                     }
                     Spacer(Modifier.width(8.dp))
                 }
-                SecondaryButton(text = "刷新", icon = Icons.Default.Refresh) { refreshKey++ }
+                SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("common.refresh"), icon = Icons.Default.Refresh) { refreshKey++ }
             }
         )
 
@@ -139,8 +139,8 @@ fun HistoryPage() {
                     .background(CardStrongColor())
                     .padding(2.dp)
             ) {
-                ScopeChip("本会话", !scopeAll) { scopeAll = false; selectedIdx = 0 }
-                ScopeChip("全部", scopeAll) { scopeAll = true; selectedIdx = 0 }
+                ScopeChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.this_session"), !scopeAll) { scopeAll = false; selectedIdx = 0 }
+                ScopeChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.all"), scopeAll) { scopeAll = true; selectedIdx = 0 }
             }
             Spacer(Modifier.width(12.dp))
             Box(Modifier.width(320.dp)) {
@@ -148,17 +148,17 @@ fun HistoryPage() {
                     searchText,
                     { searchText = it; selectedIdx = 0 },
                     singleLine = true,
-                    placeholder = "按文件名搜索",
+                    placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.search_by_filename"),
                     leadingIcon = Icons.Default.Search
                 )
             }
             Spacer(Modifier.width(8.dp))
             Box(Modifier.width(120.dp)) {
-                GlassTextField(dateFrom, { dateFrom = it; selectedIdx = 0 }, singleLine = true, placeholder = "起始日期")
+                GlassTextField(dateFrom, { dateFrom = it; selectedIdx = 0 }, singleLine = true, placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.start_date"))
             }
             Spacer(Modifier.width(4.dp))
             Box(Modifier.width(120.dp)) {
-                GlassTextField(dateTo, { dateTo = it; selectedIdx = 0 }, singleLine = true, placeholder = "截止日期")
+                GlassTextField(dateTo, { dateTo = it; selectedIdx = 0 }, singleLine = true, placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.due_date"))
             }
         }
 
@@ -272,7 +272,7 @@ fun HistoryPage() {
             ) {
                 if (selected == null) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("选择左侧一条记录查看改动", fontSize = 13.sp, color = TextSecondary())
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.select_a_record_on_the_left_to_view_changes"), fontSize = 13.sp, color = TextSecondary())
                     }
                 } else {
                     // 详情头：文件信息
@@ -298,7 +298,7 @@ fun HistoryPage() {
                         val laterCount = entries.count { it.path == selected.path && it.ts > selected.ts }
                         AlertDialog(
                             onDismissRequest = { showRestoreConfirm = false },
-                            title = { Text("确认回档") },
+                            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_restore_2")) },
                             text = {
                                 Text(
                                     "将把「${selected.path.substringAfterLast('/')}」恢复到「${
@@ -314,10 +314,10 @@ fun HistoryPage() {
                                 TextButton(onClick = {
                                     showRestoreConfirm = false
                                     scope.launch(Dispatchers.IO) {
-                                        status = "正在回档…"
+                                        status = net.xinkong.furagent.shared.i18n.Localization.t("ui.restoring")
                                         val bytes = HistoryStore.readBackup(selected)
                                         if (bytes == null) {
-                                            status = "回档失败：备份文件缺失"
+                                            status = net.xinkong.furagent.shared.i18n.Localization.t("ui.restore_failed_backup_file_missing")
                                             return@launch
                                         }
                                         try {
@@ -340,10 +340,10 @@ fun HistoryPage() {
                                             status = "回档失败：${ex.message}"
                                         }
                                     }
-                                }) { Text("确认回档", color = AccentColor(), fontWeight = FontWeight.SemiBold) }
+                                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_restore_2"), color = AccentColor(), fontWeight = FontWeight.SemiBold) }
                             },
                             dismissButton = {
-                                TextButton(onClick = { showRestoreConfirm = false }) { Text("取消", color = TextSecondary()) }
+                                TextButton(onClick = { showRestoreConfirm = false }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary()) }
                             },
                             shape = RoundedCornerShape(Radius.DIALOG),
                             containerColor = CardColor()
@@ -356,7 +356,7 @@ fun HistoryPage() {
                         val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
                         AlertDialog(
                             onDismissRequest = { showRestoreAllConfirm = false },
-                            title = { Text("整体回档确认") },
+                            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_full_restore")) },
                             text = {
                                 Text(
                                     "将把 $restoreFileCount 个文件回档到 ${
@@ -368,7 +368,7 @@ fun HistoryPage() {
                                 TextButton(onClick = {
                                     showRestoreAllConfirm = false
                                     scope.launch(Dispatchers.IO) {
-                                        status = "正在整体回档…"
+                                        status = net.xinkong.furagent.shared.i18n.Localization.t("ui.restoring_all")
                                         val targetEntries = entries
                                             .filter { it.ts > selected.ts }
                                             .groupBy { it.path }
@@ -399,11 +399,11 @@ fun HistoryPage() {
                                         status = "整体回档完成：恢复 $restored 个文件，删除 $deleted 个文件（历史已记录，可再回档）"
                                         refreshKey++
                                     }
-                                }) { Text("确认整体回档", color = AccentColor(), fontWeight = FontWeight.SemiBold) }
+                                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_full_restore_2"), color = AccentColor(), fontWeight = FontWeight.SemiBold) }
                             },
                             dismissButton = {
                                 TextButton(onClick = { showRestoreAllConfirm = false }) {
-                                    Text("取消", color = TextSecondary())
+                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary())
                                 }
                             },
                             shape = RoundedCornerShape(Radius.DIALOG),
@@ -471,10 +471,10 @@ private fun HistoryTimelineItem(
         else -> androidx.compose.ui.graphics.Color.Transparent
     }
     val actionLabel = when (entry.action) {
-        "write" -> "写入"
-        "append" -> "追加"
-        "code_edit" -> "修改"
-        "restore" -> "回档"
+        "write" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.write")
+        "append" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.append")
+        "code_edit" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.modify")
+        "restore" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.restore")
         else -> entry.action
     }
     Column(
@@ -556,13 +556,13 @@ private fun DetailToolbar(
             .padding(horizontal = 14.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("操作", fontSize = 11.sp, color = TextMuted())
+        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.action"), fontSize = 11.sp, color = TextMuted())
         Spacer(Modifier.width(14.dp))
-        ToolAction(Icons.Default.FileOpen, "打开文件", onOpenFile)
+        ToolAction(Icons.Default.FileOpen, net.xinkong.furagent.shared.i18n.Localization.t("ui.open_file"), onOpenFile)
         Spacer(Modifier.width(10.dp))
-        ToolAction(Icons.Default.Undo, "回档", onRestore)
+        ToolAction(Icons.Default.Undo, net.xinkong.furagent.shared.i18n.Localization.t("ui.restore"), onRestore)
         Spacer(Modifier.width(10.dp))
-        ToolAction(Icons.Default.RestartAlt, "全部回档到此条之前", onRestoreAll)
+        ToolAction(Icons.Default.RestartAlt, net.xinkong.furagent.shared.i18n.Localization.t("ui.restore_all_up_to_before_this_entry"), onRestoreAll)
     }
 }
 
@@ -719,7 +719,7 @@ private fun SideBySideDiff(entry: BackupHelper.BackupEntry, modifier: Modifier =
     }
     if (binary) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("二进制文件，无文本对比", fontSize = 12.sp, color = TextSecondary())
+            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.binary_file_no_text_diff"), fontSize = 12.sp, color = TextSecondary())
         }
         return
     }
@@ -774,7 +774,7 @@ private fun SideBySideDiff(entry: BackupHelper.BackupEntry, modifier: Modifier =
             }
             Spacer(Modifier.width(8.dp))
             Text(
-                if (changeBlocks.isEmpty()) "无变更" else "${changePos + 1}/${changeBlocks.size} 处变更",
+                if (changeBlocks.isEmpty()) net.xinkong.furagent.shared.i18n.Localization.t("ui.no_changes") else "${changePos + 1}/${changeBlocks.size} 处变更",
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
                 color = TextMuted()
@@ -810,7 +810,7 @@ private fun SideBySideDiff(entry: BackupHelper.BackupEntry, modifier: Modifier =
                     .background(BorderSubtle())
             )
             Text(
-                "当前",
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.current"),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = TextSecondary(),
@@ -821,7 +821,7 @@ private fun SideBySideDiff(entry: BackupHelper.BackupEntry, modifier: Modifier =
 
         if (rows.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("内容完全一致", fontSize = 12.sp, color = TextSecondary())
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.content_identical"), fontSize = 12.sp, color = TextSecondary())
             }
             return
         }

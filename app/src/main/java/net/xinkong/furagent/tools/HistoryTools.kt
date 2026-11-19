@@ -118,7 +118,7 @@ object HistoryTools {
                                 "[警告] 该文件之后还有 $laterCount 次修改，回档会覆盖它们（但历史记录仍保留，可再回档撤销）。\n\n是否允许？"
                             else "是否允许？"
                 )
-                if (!approved) return "失败：用户已拒绝回档"
+                if (!approved) return "Failed: User rejected the restore"
                 try {
                     val target = File(entry.path)
                     // 回档前备份当前内容并记一条 restore 记录：

@@ -7,40 +7,15 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import net.xinkong.furagent.shared.icons.Icons
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -52,9 +27,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
+import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.skill.SkillStore
 import net.xinkong.furagent.shared.tools.ToolResult
 import net.xinkong.furagent.system.notifyToast
@@ -103,6 +77,8 @@ fun AndroidWebViewerPage(url: String, onBack: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
+            // 底部 WebView 内容会被手势导航条盖住；顶栏已单独处理 statusBars。
+            .navigationBarsPadding()
             .background(MaterialTheme.colorScheme.background)
     ) {
         // 顶栏：返回 / 地址栏 / 刷新（避开状态栏）
@@ -116,7 +92,7 @@ fun AndroidWebViewerPage(url: String, onBack: () -> Unit) {
             IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "返回",
+                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.back"),
                     modifier = Modifier.size(20.dp),
                     tint = MaterialTheme.colorScheme.onSurface
                 )
@@ -147,7 +123,7 @@ fun AndroidWebViewerPage(url: String, onBack: () -> Unit) {
                     decorationBox = { inner ->
                         if (addressInput.isBlank()) {
                             Text(
-                                "输入 URL 或本地 HTML 路径",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_a_url_or_local_html_path"),
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                             )
@@ -159,7 +135,7 @@ fun AndroidWebViewerPage(url: String, onBack: () -> Unit) {
             IconButton(onClick = { webViewRef.value?.reload() }, modifier = Modifier.size(40.dp)) {
                 Icon(
                     Icons.Default.Refresh,
-                    contentDescription = "刷新",
+                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.refresh"),
                     modifier = Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -216,9 +192,9 @@ fun AndroidWebViewerPage(url: String, onBack: () -> Unit) {
                             val dm = ctx.getSystemService(android.content.Context.DOWNLOAD_SERVICE)
                                     as android.app.DownloadManager
                             dm.enqueue(req)
-                            net.xinkong.furagent.system.notifyToast(ctx, "已加入下载：$name")
+                            notifyToast(ctx, "已加入下载：$name")
                         } catch (e: Throwable) {
-                            net.xinkong.furagent.system.notifyToast(ctx, "下载失败：${e.message}")
+                            notifyToast(ctx, "下载失败：${e.message}")
                         }
                     }
                     // 所有站内/外链跳转都留在内置浏览器里
@@ -348,7 +324,7 @@ fun AndroidTextFileDialog(path: String, onDismiss: () -> Unit) {
                 }
                 Triple<List<String>, Boolean, String>(acc, total > acc.size, copyBuf.toString())
             } catch (e: Exception) {
-                Triple<List<String>, Boolean, String>(
+                Triple(
                     listOf("读取失败：${e.javaClass.simpleName}: ${e.message}"), false, ""
                 )
             }
@@ -374,7 +350,7 @@ fun AndroidTextFileDialog(path: String, onDismiss: () -> Unit) {
                 val c = lines
                 if (c == null) {
                     Text(
-                        "加载中…",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.loading_2"),
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -387,14 +363,14 @@ fun AndroidTextFileDialog(path: String, onDismiss: () -> Unit) {
                 }
             }
         },
-        confirmText = "关闭",
+        confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.close"),
         onConfirm = onDismiss,
-        dismissText = "复制",
+        dismissText = net.xinkong.furagent.shared.i18n.Localization.t("ui.copy"),
         onDismissClick = {
             val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                     as android.content.ClipboardManager
             cm.setPrimaryClip(android.content.ClipData.newPlainText("file", loadedText))
-            notifyToast(context, "已复制")
+            notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.copied"))
         }
     )
 }
@@ -412,7 +388,7 @@ fun AndroidPyRunDialog(path: String, onDismiss: () -> Unit) {
 
     PocoAlertDialog(
         onDismiss = onDismiss,
-        title = "运行 Python 脚本",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.run_python_script"),
         text = {
             Column {
                 Text(
@@ -433,8 +409,8 @@ fun AndroidPyRunDialog(path: String, onDismiss: () -> Unit) {
                 val r = result
                 if (r == null) {
                     Text(
-                        if (running) "执行中…"
-                        else "用内置 Python 运行器执行本文件，超时 30 秒，工作目录为文件所在目录。",
+                        if (running) net.xinkong.furagent.shared.i18n.Localization.t("ui.running_2")
+                        else net.xinkong.furagent.shared.i18n.Localization.t("ui.run_this_file_with_the_built_in_python_runner_30_second_time"),
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -442,7 +418,7 @@ fun AndroidPyRunDialog(path: String, onDismiss: () -> Unit) {
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            if (r.success) "执行完成" else "执行失败",
+                            if (r.success) net.xinkong.furagent.shared.i18n.Localization.t("ui.execution_complete") else net.xinkong.furagent.shared.i18n.Localization.t("ui.execution_failed"),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = if (r.success) MaterialTheme.colorScheme.primary
@@ -466,7 +442,7 @@ fun AndroidPyRunDialog(path: String, onDismiss: () -> Unit) {
                     ) {
                         SelectionContainer {
                             Text(
-                                r.output.ifBlank { "（无输出）" },
+                                r.output.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.no_output") },
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp,
                                 fontFamily = FontFamily.Monospace,
@@ -477,7 +453,7 @@ fun AndroidPyRunDialog(path: String, onDismiss: () -> Unit) {
                 }
             }
         },
-        confirmText = if (result == null) "运行" else "重新运行",
+        confirmText = if (result == null) net.xinkong.furagent.shared.i18n.Localization.t("ui.run_2") else net.xinkong.furagent.shared.i18n.Localization.t("ui.run_again"),
         confirmEnabled = !running,
         onConfirm = {
             running = true
@@ -492,13 +468,16 @@ fun AndroidPyRunDialog(path: String, onDismiss: () -> Unit) {
                         30
                     )
                 } catch (e: Exception) {
+                    if (e is CancellationException) {
+                        ensureActive()
+                    }
                     ToolResult.fail("执行异常：${e.javaClass.simpleName}: ${e.message}")
                 }
                 result = r
                 running = false
             }
         },
-        dismissText = "关闭",
+        dismissText = net.xinkong.furagent.shared.i18n.Localization.t("ui.close"),
         onDismissClick = onDismiss
     )
 }

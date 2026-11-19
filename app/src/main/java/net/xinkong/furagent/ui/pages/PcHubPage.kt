@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package net.xinkong.furagent.ui.pages
 
 import android.content.Context
@@ -30,9 +28,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import net.xinkong.furagent.bridge.PcBridgeClient
 import net.xinkong.furagent.data.*
 import net.xinkong.furagent.shared.icons.Icons
@@ -79,14 +77,14 @@ fun PcHubPage(
             // 复用收口 标题骨架/返回键/actions 走公共 PocoPageTopBar，
             // 状态圆点副标题走 subtitleContent 插槽
             PocoPageTopBar(
-                title = "电脑互联",
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.pc_connection"),
                 subtitle = "",
                 onBack = onBack,
                 actions = {
                     IconButton(onClick = { showConfigDialog = true }) {
                         Icon(
                             Icons.Default.Settings,
-                            contentDescription = "配置连接",
+                            contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.configure_connection"),
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
@@ -111,8 +109,8 @@ fun PcHubPage(
                                     when (status) {
                                         PcBridgeClient.Status.CONNECTED ->
                                             "已连接：${deviceName.ifBlank { "电脑" }}"
-                                        PcBridgeClient.Status.CONNECTING -> "连接中…"
-                                        PcBridgeClient.Status.DISCONNECTED -> "未连接"
+                                        PcBridgeClient.Status.CONNECTING -> net.xinkong.furagent.shared.i18n.Localization.t("ui.connecting")
+                                        PcBridgeClient.Status.DISCONNECTED -> net.xinkong.furagent.shared.i18n.Localization.t("ui.not_connected")
                                     }
                                 )
                                 if (pcMac.isNotBlank()) append(" · $pcMac")
@@ -147,10 +145,10 @@ fun PcHubPage(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    HubTab("文件传输", 0, currentTab) { currentTab = 0 }
-                    HubTab("浏览文件", 1, currentTab) { currentTab = 1 }
-                    HubTab("已知设备", 2, currentTab) { currentTab = 2 }
-                    HubTab("直连传输", 3, currentTab) { currentTab = 3 }
+                    HubTab(net.xinkong.furagent.shared.i18n.Localization.t("ui.file_transfer"), 0, currentTab) { currentTab = 0 }
+                    HubTab(net.xinkong.furagent.shared.i18n.Localization.t("ui.browse_files"), 1, currentTab) { currentTab = 1 }
+                    HubTab(net.xinkong.furagent.shared.i18n.Localization.t("ui.known_devices"), 2, currentTab) { currentTab = 2 }
+                    HubTab(net.xinkong.furagent.shared.i18n.Localization.t("ui.direct_transfer"), 3, currentTab) { currentTab = 3 }
                 }
 
                 // ============ 内容区 ============
@@ -193,7 +191,7 @@ fun PcHubPage(
                     try {
                         if (!LocalNetworkPermission.isGranted(context)) {
                             LocalNetworkPermission.ensureFromContext(context)
-                            notifyToast(context, "请先授予本地网络权限，然后重新点击连接")
+                            notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.grant_local_network_permission_then_tap_connect_again"))
                             return@PcConnectionDialog
                         }
                         PcBridgeClient.connect(
@@ -234,14 +232,14 @@ private fun PcConnectionDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(AppRadius.DIALOG),
         containerColor = MaterialTheme.colorScheme.surface,
-        title = { Text("配置电脑连接") },
+        title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.configure_pc_connection")) },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    "在电脑端 FurAgent Desktop 打开后，会显示本机 IP 和端口（默认 8425）。填到下面即可连接。",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.once_furagent_desktop_is_open_it_shows_its_ip_and_port_defau"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -254,13 +252,13 @@ private fun PcConnectionDialog(
                     Spacer(Modifier.width(4.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "启用电脑互联",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.enable_pc_interconnect"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "关闭时不会自动连接",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.when_off_it_will_not_connect_automatically"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -270,7 +268,7 @@ private fun PcConnectionDialog(
                 OutlinedTextField(
                     value = host,
                     onValueChange = { host = it; errorMsg = null },
-                    label = { Text("电脑 IP 或主机名") },
+                    label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.pc_ip_or_hostname")) },
                     placeholder = { Text("192.168.1.100") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -286,7 +284,7 @@ private fun PcConnectionDialog(
                 OutlinedTextField(
                     value = portText,
                     onValueChange = { portText = it.filter { c -> c.isDigit() }.take(5) },
-                    label = { Text("端口") },
+                    label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.port")) },
                     placeholder = { Text("8425") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -303,7 +301,7 @@ private fun PcConnectionDialog(
                 OutlinedTextField(
                     value = receiveDir,
                     onValueChange = { receiveDir = it },
-                    label = { Text("接收目录") },
+                    label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.receive_directory")) },
                     placeholder = { Text("/sdcard/FurAgent/downloads") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -317,7 +315,7 @@ private fun PcConnectionDialog(
                 )
 
                 Text(
-                    "接收目录：电脑推过来的文件会强制落在这一路径下。可留空使用默认值。",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.receive_directory_files_pushed_from_the_pc_are_forced_into_t"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -331,9 +329,9 @@ private fun PcConnectionDialog(
             TextButton(onClick = {
                 val port = portText.toIntOrNull()
                 when {
-                    enabled && host.isBlank() -> errorMsg = "启用时必须填写 IP"
+                    enabled && host.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.ip_is_required_when_enabling")
                     enabled && (port == null || port !in 1..65535) ->
-                        errorMsg = "端口需在 1~65535 之间"
+                        errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.port_must_be_between_1_and_65535")
                     else -> {
                         val newSettings = initial.copy(
                             pcBridgeEnabled = enabled,
@@ -344,7 +342,7 @@ private fun PcConnectionDialog(
                         onSave(newSettings)
                     }
                 }
-            }) { Text("保存", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
+            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save"), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
         },
         dismissButton = {
             Row {
@@ -353,10 +351,10 @@ private fun PcConnectionDialog(
                         PcBridgeClient.disconnect()
                         onSave(initial.copy(pcBridgeEnabled = false))
                     }) {
-                        Text("断开", color = MaterialTheme.colorScheme.error)
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.disconnect"), color = MaterialTheme.colorScheme.error)
                     }
                 }
-                TextButton(onClick = onDismiss) { Text("取消") }
+                TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         }
     )
@@ -375,7 +373,7 @@ private fun RowScope.HubTab(
     val bg by animateColorAsState(
         targetValue = if (selected)
             MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-        else androidx.compose.ui.graphics.Color.Transparent,
+        else Color.Transparent,
         animationSpec = tween(140),
         label = "hubTabBg"
     )
@@ -387,7 +385,7 @@ private fun RowScope.HubTab(
     )
     Box(
         Modifier
-            .weight(1f)
+            .widthIn(min = 84.dp)
             .clip(RoundedCornerShape(AppRadius.SM))
             .background(bg)
             .clickable(onClick = onClick)
@@ -440,7 +438,7 @@ private fun PcBrowserTab(
                 entries = emptyList()
             } else {
                 entries = parsePcEntries(result)
-                if (entries.isEmpty()) error = "空目录或无匹配"
+                if (entries.isEmpty()) error = net.xinkong.furagent.shared.i18n.Localization.t("ui.empty_directory_or_no_matches")
             }
         }
     }
@@ -448,7 +446,7 @@ private fun PcBrowserTab(
     fun downloadFile(remotePath: String) {
         val fileName = remotePath.substringAfterLast('/').substringAfterLast('\\')
         if (fileName.isBlank()) {
-            onInfo("路径末尾没有文件名")
+            onInfo(net.xinkong.furagent.shared.i18n.Localization.t("ui.no_filename_at_the_end_of_the_path"))
             return
         }
         downloadingPath = remotePath
@@ -490,7 +488,7 @@ private fun PcBrowserTab(
         OutlinedTextField(
             value = currentPath,
             onValueChange = { currentPath = it },
-            label = { Text("路径") },
+            label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.path")) },
             singleLine = true,
             leadingIcon = {
                 Icon(Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -499,7 +497,7 @@ private fun PcBrowserTab(
                 TextButton(onClick = {
                     val parent = currentPath.substringBeforeLast('/').substringBeforeLast('\\')
                     if (parent.isNotBlank() && parent != currentPath) currentPath = parent
-                }) { Text("上级") }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.parent")) }
             },
             modifier = Modifier
                 .fillMaxWidth()
@@ -575,8 +573,8 @@ private fun PcBrowserTab(
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
             when {
                 !connected -> EmptyPcBrowserState(
-                    title = "电脑未连接",
-                    subtitle = "先去「文件传输」标签页配置"
+                    title = net.xinkong.furagent.shared.i18n.Localization.t("ui.pc_not_connected"),
+                    subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.configure_in_the_file_transfer_tab_first")
                 )
                 loading -> {
                     Column(
@@ -586,7 +584,7 @@ private fun PcBrowserTab(
                     ) {
                         CircularProgressIndicator()
                         Spacer(Modifier.height(10.dp))
-                        Text("读取中…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.loading"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 error != null -> {
@@ -603,7 +601,7 @@ private fun PcBrowserTab(
                         Spacer(Modifier.height(16.dp))
                         Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
                         Spacer(Modifier.height(16.dp))
-                        Button(onClick = { load(currentPath) }) { Text("重试") }
+                        Button(onClick = { load(currentPath) }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.retry")) }
                     }
                 }
                 else -> {
@@ -787,7 +785,7 @@ private fun PcDevicesTab(
             TextButton(onClick = { showAddDialog = true }) {
                 Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("手动添加")
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_manually"))
             }
         }
 
@@ -804,7 +802,7 @@ private fun PcDevicesTab(
                 )
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    "暂无已知电脑",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.no_known_pcs"),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -847,7 +845,7 @@ private fun PcDevicesTab(
                                     onInfo("已唤醒 ${pc.deviceName.ifBlank { pc.displayMac }}")
                                     onRefresh()
                                 } else {
-                                    onInfo("WOL 已发送，但 60 秒内没连上。请检查电脑 WOL 配置。")
+                                    onInfo(net.xinkong.furagent.shared.i18n.Localization.t("ui.wol_sent_but_no_connection_within_60_seconds_check_the_pc_s"))
                                 }
                             }
                         },
@@ -879,13 +877,13 @@ private fun PcDevicesTab(
             onDismissRequest = { showAddDialog = false },
             shape = RoundedCornerShape(AppRadius.DIALOG),
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("手动添加电脑") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_pc_manually")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = macInput,
                         onValueChange = { macInput = it; errorMsg = null },
-                        label = { Text("MAC 地址") },
+                        label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.mac_address")) },
                         placeholder = { Text("AA:BB:CC:DD:EE:FF") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -900,7 +898,7 @@ private fun PcDevicesTab(
                     OutlinedTextField(
                         value = nameInput,
                         onValueChange = { nameInput = it },
-                        label = { Text("名称（可选）") },
+                        label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.name_optional")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(AppRadius.SM),
@@ -914,7 +912,7 @@ private fun PcDevicesTab(
                     OutlinedTextField(
                         value = hostInput,
                         onValueChange = { hostInput = it },
-                        label = { Text("IP 地址（可选）") },
+                        label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.ip_address_optional")) },
                         placeholder = { Text("192.168.1.100") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -935,7 +933,7 @@ private fun PcDevicesTab(
                 TextButton(onClick = {
                     val normalized = KnownPcStore.normalizeMac(macInput)
                     if (normalized.length != 12) {
-                        errorMsg = "MAC 格式不正确（12 位十六进制）"
+                        errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.invalid_mac_format_12_hex_digits")
                         return@TextButton
                     }
                     KnownPcStore.upsert(
@@ -952,10 +950,10 @@ private fun PcDevicesTab(
                     showAddDialog = false
                     onRefresh()
                     onInfo("已添加：${KnownPcStore.formatMac(macInput)}")
-                }) { Text("添加", color = MaterialTheme.colorScheme.primary) }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add"), color = MaterialTheme.colorScheme.primary) }
             },
             dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) { Text("取消") }
+                TextButton(onClick = { showAddDialog = false }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         )
     }
@@ -964,11 +962,11 @@ private fun PcDevicesTab(
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             shape = RoundedCornerShape(AppRadius.DIALOG),
-            title = { Text("删除设备") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_device")) },
             text = {
                 Text(
                     "确定从已知列表删除「${pc.deviceName.ifBlank { pc.displayMac }}」？\n" +
-                            "此操作只影响本机记录。"
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.this_only_affects_local_records")
                 )
             },
             confirmButton = {
@@ -977,11 +975,11 @@ private fun PcDevicesTab(
                     pendingDelete = null
                     onRefresh()
                 }) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+                TextButton(onClick = { pendingDelete = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         )
     }
@@ -1000,7 +998,7 @@ private fun NotificationSyncCard(context: Context) {
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "发送手机通知",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.send_phone_notification"),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface
@@ -1008,9 +1006,9 @@ private fun NotificationSyncCard(context: Context) {
                 Spacer(Modifier.height(4.dp))
                 Text(
                     when {
-                        !isConnected -> "未连接电脑，开启后需连接才能同步"
-                        enabled -> "已开启，手机收到消息会同步到电脑"
-                        else -> "开启后，手机收到消息时在电脑上弹出通知"
+                        !isConnected -> net.xinkong.furagent.shared.i18n.Localization.t("ui.not_connected_to_a_pc_connect_first_to_sync_after_enabling")
+                        enabled -> net.xinkong.furagent.shared.i18n.Localization.t("ui.enabled_messages_received_on_the_phone_sync_to_the_pc")
+                        else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.when_enabled_a_notification_pops_up_on_the_pc_when_the_phone")
                     },
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1074,7 +1072,7 @@ private fun PcDeviceCard(
                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                         ) {
                             Text(
-                                "在线",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.online"),
                                 fontSize = 9.sp,
                                 color = SuccessColor(),
                                 fontWeight = FontWeight.Medium
@@ -1119,13 +1117,13 @@ private fun PcDeviceCard(
                 ) {
                     Icon(Icons.Default.PowerSettingsNew, null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("唤醒", fontSize = 12.sp)
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.wake"), fontSize = 12.sp)
                 }
             }
 
             IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
                 Icon(
-                    Icons.Default.Delete, "删除",
+                    Icons.Default.Delete, net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"),
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(16.dp)
                 )
@@ -1187,6 +1185,9 @@ private fun DirectTransferTab(
                     devices = DirectDeviceStore.list(context)
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 onInfo("上传失败：${e.message}")
             }
         }
@@ -1205,14 +1206,14 @@ private fun DirectTransferTab(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        "本机连接信息",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.this_device_s_connection_info"),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        "把「短码」报给对方（复制时会自动带上本机 IP），或把「连接串」复制过去。" +
-                                "对方输入任意一种即可配对。",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.give_the_other_side_the_short_code_copying_adds_this_device") +
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.the_other_side_can_enter_either_one_to_pair"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1227,7 +1228,7 @@ private fun DirectTransferTab(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                "本机 HTTP 服务未就绪，无法生成连接信息。",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.the_local_http_service_is_not_ready_so_connection_info_canno"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error
                             )
@@ -1242,7 +1243,7 @@ private fun DirectTransferTab(
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    "短码",
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.short_code"),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1279,7 +1280,7 @@ private fun DirectTransferTab(
                                     }
                                 },
                                 shape = RoundedCornerShape(AppRadius.SM)
-                            ) { Text("复制短码") }
+                            ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_short_code")) }
                         }
 
                         Spacer(Modifier.height(4.dp))
@@ -1290,7 +1291,7 @@ private fun DirectTransferTab(
 
                         // 完整连接串区
                         Text(
-                            "完整连接串",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.full_connection_string"),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1316,13 +1317,13 @@ private fun DirectTransferTab(
                                         cm.setPrimaryClip(
                                             android.content.ClipData.newPlainText("conn", localConnStr)
                                         )
-                                        onInfo("已复制到剪贴板")
+                                        onInfo(net.xinkong.furagent.shared.i18n.Localization.t("common.copied"))
                                     } catch (e: Exception) {
                                         onInfo("复制失败：${e.message}")
                                     }
                                 },
                                 shape = RoundedCornerShape(AppRadius.SM)
-                            ) { Text("复制连接串") }
+                            ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_connection_string")) }
 
                             OutlinedButton(
                                 onClick = { showRefreshTokenConfirm = true },
@@ -1334,7 +1335,7 @@ private fun DirectTransferTab(
                                     1.dp,
                                     MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
                                 )
-                            ) { Text("刷新 token") }
+                            ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.refresh_token")) }
                         }
                     }
                 }
@@ -1356,7 +1357,7 @@ private fun DirectTransferTab(
                 TextButton(onClick = { showAddDialog = true }) {
                     Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("添加")
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("common.add"))
                 }
             }
         }
@@ -1369,14 +1370,14 @@ private fun DirectTransferTab(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            "暂无直连设备",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.no_direct_devices"),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "在另一台设备上打开 FurAgent，复制它的短码（形如 192.168.1.100:A3F7C1），" +
-                                    "或复制它的连接串，然后在这里点「添加」。",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.open_furagent_on_the_other_device_and_copy_its_short_code_e") +
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.or_copy_its_connection_string_then_tap_add_here"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -1425,21 +1426,21 @@ private fun DirectTransferTab(
         AlertDialog(
             onDismissRequest = { if (!pairing) showAddDialog = false },
             shape = RoundedCornerShape(AppRadius.DIALOG),
-            title = { Text("添加直连设备") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_direct_device")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         "支持两种输入：\n" +
                                 "· 短码：IP:短码（例如 192.168.1.100:A3F7C1），会自动向对方换取凭证\n" +
-                                "· 完整连接串：IP:端口:Token，直接可用",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.full_connection_string_ip_port_token_ready_to_use"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = input,
                         onValueChange = { input = it; errMsg = null },
-                        label = { Text("短码 或 连接串") },
-                        placeholder = { Text("192.168.1.100:A3F7C1  或  192.168.1.100:8426:abc123def") },
+                        label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.short_code_or_connection_string")) },
+                        placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.192_168_1_100_a3f7c1_or_192_168_1_100_8426_abc123def")) },
                         singleLine = false,
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth(),
@@ -1456,8 +1457,8 @@ private fun DirectTransferTab(
                     OutlinedTextField(
                         value = nameInput,
                         onValueChange = { nameInput = it },
-                        label = { Text("显示名（可选）") },
-                        placeholder = { Text("客厅的手机") },
+                        label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.display_name_optional_2")) },
+                        placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.living_room_phone")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(AppRadius.SM),
@@ -1477,7 +1478,7 @@ private fun DirectTransferTab(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "正在向对方换取凭证…",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.exchanging_credentials_with_peer"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1491,7 +1492,7 @@ private fun DirectTransferTab(
                     onClick = {
                         val raw = input.trim()
                         if (raw.isBlank()) {
-                            errMsg = "请输入短码或连接串"
+                            errMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_a_short_code_or_connection_string")
                             return@TextButton
                         }
 
@@ -1503,7 +1504,7 @@ private fun DirectTransferTab(
                         if (DirectDeviceCodec.isShortCode(raw)) {
                             val triple = DirectDeviceCodec.extractHostPortCode(raw)
                             if (triple == null) {
-                                errMsg = "短码格式不正确（应为 IP:短码 或 IP:端口:短码）"
+                                errMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.invalid_short_code_format_should_be_ip_code_or_ip_port_code")
                                 return@TextButton
                             }
                             val (host, port, code) = triple
@@ -1516,13 +1517,12 @@ private fun DirectTransferTab(
                                     errMsg = result
                                     return@launch
                                 }
-                                val token = result
                                 val device = DirectDevice(
                                     id = UUID.randomUUID().toString(),
                                     name = nameInput.trim().ifBlank { host },
                                     host = host,
                                     port = port,
-                                    token = token
+                                    token = result
                                 )
                                 DirectDeviceStore.add(context, device)
                                 devices = DirectDeviceStore.list(context)
@@ -1532,7 +1532,7 @@ private fun DirectTransferTab(
                         } else {
                             val device = DirectDeviceStore.parseConnectionString(raw, nameInput)
                             if (device == null) {
-                                errMsg = "连接串格式不正确"
+                                errMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.invalid_connection_string_format")
                                 return@TextButton
                             }
                             DirectDeviceStore.add(context, device)
@@ -1543,7 +1543,7 @@ private fun DirectTransferTab(
                     }
                 ) {
                     Text(
-                        if (pairing) "配对中…" else "添加",
+                        if (pairing) net.xinkong.furagent.shared.i18n.Localization.t("ui.pairing") else net.xinkong.furagent.shared.i18n.Localization.t("ui.add"),
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -1553,7 +1553,7 @@ private fun DirectTransferTab(
                 TextButton(
                     onClick = { showAddDialog = false },
                     enabled = !pairing
-                ) { Text("取消") }
+                ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         )
     }
@@ -1564,18 +1564,18 @@ private fun DirectTransferTab(
         AlertDialog(
             onDismissRequest = { pendingDownloadDevice = null },
             shape = RoundedCornerShape(AppRadius.DIALOG),
-            title = { Text("从 ${device.name} 下载") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.download_from_p_p1", device.name)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "输入对方接收目录里的文件名（或绝对路径），会下载到本机接收目录。",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_a_filename_in_the_peer_receive_directory_or_an_absolut"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = remoteName,
                         onValueChange = { remoteName = it },
-                        label = { Text("远端文件名") },
+                        label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.remote_filename")) },
                         placeholder = { Text("report.pdf") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -1608,13 +1608,16 @@ private fun DirectTransferTab(
                                 devices = DirectDeviceStore.list(context)
                             }
                         } catch (e: Exception) {
+                            if (e is CancellationException) {
+                                ensureActive()
+                            }
                             onInfo("下载失败：${e.message}")
                         }
                     }
-                }) { Text("下载", color = MaterialTheme.colorScheme.primary) }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.download"), color = MaterialTheme.colorScheme.primary) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDownloadDevice = null }) { Text("取消") }
+                TextButton(onClick = { pendingDownloadDevice = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         )
     }
@@ -1625,17 +1628,17 @@ private fun DirectTransferTab(
         AlertDialog(
             onDismissRequest = { pendingDeleteId = null },
             shape = RoundedCornerShape(AppRadius.DIALOG),
-            title = { Text("删除直连设备") },
-            text = { Text("确定从本机移除「${device?.name ?: id}」？只影响本机记录。") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_direct_device")) },
+            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.remove_p_from_this_device_only_affects_local_records_p1", device?.name ?: id)) },
             confirmButton = {
                 TextButton(onClick = {
                     DirectDeviceStore.remove(context, id)
                     devices = DirectDeviceStore.list(context)
                     pendingDeleteId = null
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteId = null }) { Text("取消") }
+                TextButton(onClick = { pendingDeleteId = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         )
     }
@@ -1645,14 +1648,14 @@ private fun DirectTransferTab(
         AlertDialog(
             onDismissRequest = { showRefreshTokenConfirm = false },
             shape = RoundedCornerShape(AppRadius.DIALOG),
-            title = { Text("刷新 token？") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.refresh_token_2")) },
             text = {
                 Text(
                     "刷新后：\n" +
                             "· 本机短码会变化\n" +
                             "· 已配对的设备全部失效，需要重新配对\n" +
                             "· 正在传输的文件会中断\n\n" +
-                            "确定继续？"
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.continue")
                 )
             },
             confirmButton = {
@@ -1660,10 +1663,10 @@ private fun DirectTransferTab(
                     showRefreshTokenConfirm = false
                     val newShort = net.xinkong.furagent.bridge.AndroidHttpFileServer.refreshToken()
                     onInfo("token 已刷新，新短码：$newShort")
-                }) { Text("刷新", color = MaterialTheme.colorScheme.error) }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.refresh"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { showRefreshTokenConfirm = false }) { Text("取消") }
+                TextButton(onClick = { showRefreshTokenConfirm = false }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         )
     }
@@ -1706,7 +1709,7 @@ private fun DirectDeviceCard(
                 )
                 IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
                     Icon(
-                        Icons.Default.Delete, "删除",
+                        Icons.Default.Delete, net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"),
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(16.dp)
                     )
@@ -1719,7 +1722,7 @@ private fun DirectDeviceCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(onClick = onPing) { Text("检测") }
+                TextButton(onClick = onPing) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.detect")) }
                 Button(
                     onClick = onUpload,
                     shape = RoundedCornerShape(AppRadius.SM_PLUS),
@@ -1727,7 +1730,7 @@ private fun DirectDeviceCard(
                 ) {
                     Icon(Icons.Default.Upload, null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("上传", fontSize = 12.sp)
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.upload"), fontSize = 12.sp)
                 }
                 OutlinedButton(
                     onClick = onDownload,
@@ -1736,7 +1739,7 @@ private fun DirectDeviceCard(
                 ) {
                     Icon(Icons.Default.Download, null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("下载", fontSize = 12.sp)
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.download"), fontSize = 12.sp)
                 }
             }
         }

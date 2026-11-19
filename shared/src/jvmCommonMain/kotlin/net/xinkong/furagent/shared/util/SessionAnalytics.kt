@@ -121,12 +121,8 @@ object SessionAnalytics {
                 m.type == "tool_call" -> toolSteps++
             }
             images += m.imagePaths.size
-            if (m.type != "tool_call" && m.type != "tool_result") {
-                sb.append(m.content)
-            } else {
-                // 工具消息也占上下文，一并估算
-                sb.append(m.content)
-            }
+            // 工具消息也占上下文，一并估算
+            sb.append(m.content)
         }
         val textTokens = TokenEstimator.estimate(sb.toString())
         return SessionStats(

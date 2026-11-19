@@ -1,8 +1,5 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package net.xinkong.furagent.ui.pages
 
-import net.xinkong.furagent.shared.util.DateFormats
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -12,28 +9,23 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import net.xinkong.furagent.shared.icons.Icons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import net.xinkong.furagent.data.ScheduleStore
 import net.xinkong.furagent.data.ScheduledTask
+import net.xinkong.furagent.shared.icons.Icons
+import net.xinkong.furagent.shared.util.DateFormats
 import net.xinkong.furagent.system.notifyToast
 import net.xinkong.furagent.tools.ToolRegistry
 import net.xinkong.furagent.ui.*
 import net.xinkong.furagent.ui.theme.AppRadius
-import java.text.SimpleDateFormat
-import java.util.*
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -57,8 +49,8 @@ fun SchedulesPage(onBack: () -> Unit) {
     Scaffold(
         topBar = {
             PocoPageTopBar(
-                title = "定时任务",
-                subtitle = "${tasks.size} 个 · $enabledCount 个启用",
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.scheduled_tasks"),
+                subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.p_total_p_enabled_p2", tasks.size, enabledCount),
                 onBack = onBack,
                 actions = {
                     TextButton(onClick = { showNewTask = true }) {
@@ -69,7 +61,7 @@ fun SchedulesPage(onBack: () -> Unit) {
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            "新建",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.new"),
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -93,7 +85,7 @@ fun SchedulesPage(onBack: () -> Unit) {
             if (tasks.isEmpty()) {
                 PocoEmptyState(
                     icon = Icons.Default.Schedule,
-                    title = "暂无定时任务",
+                    title = net.xinkong.furagent.shared.i18n.Localization.t("ui.no_scheduled_tasks"),
                     subtitle = "点右上角\"新建\"，或让 AI 帮你设置",
                     modifier = Modifier.fillMaxSize(),
                     action = {
@@ -103,7 +95,7 @@ fun SchedulesPage(onBack: () -> Unit) {
                         ) {
                             Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("新建任务")
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.new_task"))
                         }
                     }
                 )
@@ -157,7 +149,7 @@ fun SchedulesPage(onBack: () -> Unit) {
                 ScheduleStore.scheduleAlarm(context, updated)
                 refreshKey++
                 editingTask = null
-                notifyToast(context, "已保存")
+                notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.saved"))
             }
         )
     }
@@ -170,7 +162,7 @@ fun SchedulesPage(onBack: () -> Unit) {
                 ScheduleStore.scheduleAlarm(context, t)
                 refreshKey++
                 showNewTask = false
-                notifyToast(context, "已创建")
+                notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.created"))
             }
         )
     }
@@ -180,19 +172,19 @@ fun SchedulesPage(onBack: () -> Unit) {
             onDismissRequest = { pendingDeleteId = null },
             shape = RoundedCornerShape(AppRadius.DIALOG),
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("取消定时任务") },
-            text = { Text("确定取消这个任务？") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel_scheduled_task")) },
+            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel_this_task")) },
             confirmButton = {
                 TextButton(onClick = {
                     ScheduleStore.cancelAlarm(context, id)
                     ScheduleStore.remove(context, id)
                     refreshKey++
                     pendingDeleteId = null
-                    notifyToast(context, "已取消")
-                }) { Text("取消任务", color = MaterialTheme.colorScheme.error) }
+                    notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.cancelled"))
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel_task"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteId = null }) { Text("返回") }
+                TextButton(onClick = { pendingDeleteId = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.back")) }
             }
         )
     }
@@ -211,13 +203,13 @@ private fun ScheduleCard(
     var showMenu by remember { mutableStateOf(false) }
     val time = DateFormats.formatDateTime(task.triggerTime)
     val repeatLabel = when (task.repeatMode) {
-        "daily" -> "每天"
-        "weekly" -> "每周 " + task.repeatDays.sorted().joinToString(" ") { d ->
+        "daily" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.daily")
+        "weekly" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.weekly") + task.repeatDays.sorted().joinToString(" ") { d ->
             listOf("日", "一", "二", "三", "四", "五", "六")[d]
         }
         "interval" -> ScheduleStore.formatInterval(task.intervalSeconds)
         "cron" -> "cron: ${task.cronExpression}"
-        else -> "单次"
+        else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.one_time")
     }
     val title = when (ScheduleStore.normalizeAction(task.action)) {
         "run_command" -> "执行命令：${task.command.take(30)}"
@@ -258,7 +250,7 @@ private fun ScheduleCard(
                                 .padding(horizontal = 7.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                "已禁用",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.disabled_2"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
                                 fontWeight = FontWeight.Medium
@@ -294,8 +286,8 @@ private fun ScheduleCard(
                 if (ScheduleStore.normalizeAction(task.action) == "run_agent") {
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        if (task.sessionId.isBlank()) "未绑定会话（无上下文）"
-                        else "已绑定会话（有上下文，回复写回）",
+                        if (task.sessionId.isBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.no_session_bound_no_context")
+                        else net.xinkong.furagent.shared.i18n.Localization.t("ui.session_bound_has_context_replies_written_back"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     )
@@ -318,7 +310,7 @@ private fun ScheduleCard(
                 ) {
                     Icon(
                         Icons.Default.MoreVert,
-                        contentDescription = "更多",
+                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.more"),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
@@ -329,12 +321,12 @@ private fun ScheduleCard(
                     containerColor = MaterialTheme.colorScheme.surface
                 ) {
                     DropdownMenuItem(
-                        text = { Text("编辑") },
+                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.edit")) },
                         onClick = { showMenu = false; onEdit() }
                     )
                     DropdownMenuItem(
                         text = {
-                            Text("取消任务", color = MaterialTheme.colorScheme.error)
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel_task"), color = MaterialTheme.colorScheme.error)
                         },
                         onClick = { showMenu = false; onDelete() }
                     )

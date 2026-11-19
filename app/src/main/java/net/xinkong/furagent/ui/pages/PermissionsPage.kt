@@ -1,34 +1,25 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package net.xinkong.furagent.ui.pages
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import net.xinkong.furagent.shared.icons.Icons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
+import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.system.PermissionChecker
 import net.xinkong.furagent.system.PermissionItem
 import net.xinkong.furagent.system.ShizukuHelper
 import net.xinkong.furagent.system.notifyToast
-import net.xinkong.furagent.ui.ApplyBackgroundBlur
-import net.xinkong.furagent.ui.GlassSheen
-import net.xinkong.furagent.ui.PocoCard
-import net.xinkong.furagent.ui.PocoPageTopBar
-import net.xinkong.furagent.ui.SuccessColor
-import net.xinkong.furagent.ui.glassPageBg
+import net.xinkong.furagent.ui.*
 import net.xinkong.furagent.ui.theme.AppRadius
 
 /**
@@ -61,8 +52,8 @@ fun PermissionsPage(onBack: () -> Unit) {
     Scaffold(
         topBar = {
             PocoPageTopBar(
-                title = "权限",
-                subtitle = if (allGranted) "所有权限已就绪"
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.permissions"),
+                subtitle = if (allGranted) net.xinkong.furagent.shared.i18n.Localization.t("ui.all_permissions_ready")
                     else "${permissions.count { !it.granted }} 项待授权",
                 onBack = onBack
             )
@@ -97,7 +88,7 @@ fun PermissionsPage(onBack: () -> Unit) {
                                                 refreshKey++
                                                 notifyToast(
                                                     context,
-                                                    if (ok) "已授权" else "授权未完成"
+                                                    if (ok) net.xinkong.furagent.shared.i18n.Localization.t("ui.authorized") else net.xinkong.furagent.shared.i18n.Localization.t("ui.authorization_incomplete")
                                                 )
                                             } else p.onOpenSettings(context)
                                         }
@@ -117,14 +108,14 @@ fun PermissionsPage(onBack: () -> Unit) {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                "自启动管理",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_start_management"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "小米、华为、OPPO 等需手动允许自启动，才能保证定时任务可靠执行。",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.xiaomi_huawei_oppo_etc_require_manual_auto_start_permission"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -136,7 +127,7 @@ fun PermissionsPage(onBack: () -> Unit) {
                                     containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
                                     contentColor = MaterialTheme.colorScheme.primary
                                 )
-                            ) { Text("打开应用详情页", fontWeight = FontWeight.Medium) }
+                            ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.open_app_details"), fontWeight = FontWeight.Medium) }
                         }
                     }
                 }
@@ -180,7 +171,7 @@ private fun PermissionRow(item: PermissionItem, onOpen: () -> Unit) {
         Spacer(Modifier.width(8.dp))
         if (item.granted) {
             Text(
-                "已授权",
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.authorized"),
                 style = MaterialTheme.typography.labelMedium,
                 color = SuccessColor(),
                 fontWeight = FontWeight.Medium
@@ -191,7 +182,7 @@ private fun PermissionRow(item: PermissionItem, onOpen: () -> Unit) {
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
             ) {
                 Text(
-                    "授权",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.authorize"),
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold
                 )

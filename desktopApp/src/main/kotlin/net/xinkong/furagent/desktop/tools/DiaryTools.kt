@@ -42,7 +42,7 @@ object DiaryTools {
     fun execute(name: String, args: JSONObject): ToolResult? {
         if (name != "diary") return null
         val op = args.optString("op", "").trim().lowercase()
-        val root = DesktopPaths.rootDir()
+        val root = DesktopPaths.dataDir()
         return when (op) {
             "write" -> {
                 val content = args.optString("content", "").trim()

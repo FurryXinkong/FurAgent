@@ -17,13 +17,14 @@ import net.xinkong.furagent.system.ShizukuHelper
 import net.xinkong.furagent.system.SpeechHelper
 import net.xinkong.furagent.tools.ToolRegistry
 import org.json.JSONObject
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * 定时任务执行服务。
  *
  * 为什么需要
  *  TaskReceiver 是 BroadcastReceiver，goAsync() 只有 10 秒窗口。
- *  run_workflow / run_command / ffmpeg 这类任务可能跑几分钟到几小时，必然超时被 KILL。
+ *  run_workflow / run_command 这类任务可能跑几分钟到几小时，必然超时被 KILL。
  *  用一个前台服务承载：
  *    - 无时长限制
  *    - 可持 WakeLock 防止 CPU 休眠
@@ -47,7 +48,7 @@ class TaskExecutionService : Service() {
 
         /**
          * WakeLock 兜底超时：30 分钟。
-         * 比 BroadcastReceiver 的 10 秒宽松得多，覆盖绝大多数 ffmpeg / workflow。
+         * 比 BroadcastReceiver 的 10 秒宽松得多，覆盖绝大多数 workflow / 长任务。
          * 万一 release 失败，超时后系统自动释放，避免泄漏。
          */
         private const val WAKE_LOCK_TIMEOUT_MS = 30 * 60 * 1000L
@@ -123,7 +124,7 @@ class TaskExecutionService : Service() {
             } finally {
                 // 让通知至少显示 1 秒，避免秒级任务的通知疯狂闪烁
                 withContext(NonCancellable) {
-                    delay(1000L)
+                    delay(1000L.milliseconds)
                 }
                 stopSelf(startId)
             }
@@ -233,7 +234,7 @@ class TaskExecutionService : Service() {
         }
     }
 
-    private suspend fun executeNotification(intent: Intent, task: ScheduledTask?) {
+    private fun executeNotification(intent: Intent, task: ScheduledTask?) {
         val title = task?.notificationTitle?.ifBlank { null }
             ?: intent.getStringExtra("notification_title").orEmpty().ifBlank { "FurAgent 提醒" }
         val content = task?.notificationContent?.ifBlank { null }
@@ -253,7 +254,7 @@ class TaskExecutionService : Service() {
         AgentLogger.log("SYS", "[定时任务] 开始执行工作流：$name")
 
         try {
-            val prefs = getSharedPreferences("FurAgentPrefs", Context.MODE_PRIVATE)
+            val prefs = getSharedPreferences("FurAgentPrefs", MODE_PRIVATE)
             val settings = SettingsStore.load(prefs)
             val args = JSONObject().apply {
                 put("op", "run")
@@ -303,7 +304,7 @@ class TaskExecutionService : Service() {
 
         AgentLogger.log("SYS", "[定时任务] run_tool 开始：$toolName")
         try {
-            val prefs = getSharedPreferences("FurAgentPrefs", Context.MODE_PRIVATE)
+            val prefs = getSharedPreferences("FurAgentPrefs", MODE_PRIVATE)
             val settings = SettingsStore.load(prefs)
             val result = withContext(Dispatchers.IO) {
                 ToolRegistry.execute(toolName, args, this@TaskExecutionService, settings)
@@ -355,7 +356,7 @@ class TaskExecutionService : Service() {
             return
         }
 
-        val prefs = getSharedPreferences("FurAgentPrefs", Context.MODE_PRIVATE)
+        val prefs = getSharedPreferences("FurAgentPrefs", MODE_PRIVATE)
         val settings = SettingsStore.load(prefs)
         val profile = settings.currentProfile()
         if (profile == null || profile.apiKey.isBlank()) {
@@ -513,7 +514,7 @@ class TaskExecutionService : Service() {
         }
     }
 
-    private suspend fun executeOpenApp(intent: Intent, task: ScheduledTask?, appName: String) {
+    private fun executeOpenApp(intent: Intent, task: ScheduledTask?, appName: String) {
         val pkg = task?.packageName?.ifBlank { null }
             ?: intent.getStringExtra("package_name").orEmpty()
         if (pkg.isBlank()) return
@@ -591,7 +592,7 @@ class TaskExecutionService : Service() {
                 val ch = NotificationChannel(
                     CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "定时任务执行时的进度通知"
+                    description = net.xinkong.furagent.shared.i18n.Localization.t("ui.progress_notifications_for_scheduled_tasks")
                     setShowBadge(false)
                     enableVibration(false)
                     enableLights(false)

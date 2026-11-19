@@ -50,6 +50,9 @@ object HttpFileServer {
                 s.createContext("/download") { ex -> handleDownload(ex) }
                 s.createContext("/upload") { ex -> handleUpload(ex) }
                 s.createContext("/delete") { ex -> handleDelete(ex) }
+                s.createContext("/sync_pull") { ex -> handleSyncPull(ex) }
+                s.createContext("/sync_push") { ex -> handleSyncPush(ex) }
+                s.createContext("/sync_fingerprint") { ex -> handleSyncFingerprint(ex) }
                 s.start()
                 server = s
                 port = s.address.port
@@ -294,6 +297,92 @@ object HttpFileServer {
             )
         } catch (e: Exception) {
             DesktopLogger.error("HttpServer", "handleDownload 异常：${e.javaClass.simpleName}: ${e.message}")
+            try { respond(ex, 500, "error: ${e.message}", "text/plain") } catch (_: Exception) { }
+        } finally {
+            try { ex.close() } catch (_: Exception) { }
+        }
+    }
+
+    /** 同步：对端拉取本机数据快照（打包成 sync bundle JSON）。 */
+    private fun handleSyncPull(ex: HttpExchange) {
+        try {
+            if (ex.requestMethod != "GET") {
+                respond(ex, 405, "method not allowed", "text/plain"); return
+            }
+            if (!checkToken(ex)) {
+                DesktopLogger.warn(
+                    "HttpServer",
+                    "sync_pull token 校验失败：${BridgeServer.deviceLabelForAddress(ex.remoteAddress?.toString())}"
+                )
+                respond(ex, 403, "forbidden", "text/plain"); return
+            }
+            val params = parseQuery(ex.requestURI.query ?: "")
+            val sectionsArg = params["sections"]
+            val sections = if (sectionsArg.isNullOrBlank()) emptySet()
+                           else sectionsArg.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+            val device = params["device"]?.takeIf { it.isNotBlank() } ?: "phone"
+            val peer = BridgeServer.deviceLabelForAddress(ex.remoteAddress?.toString())
+            DesktopLogger.info(
+                "HttpServer",
+                "sync_pull 请求 | 来源设备=$peer | 目标角色=$device | " +
+                        "sections=${if (sections.isEmpty()) "all" else sections.joinToString(",")}"
+            )
+            val text = DesktopSyncBridge.export(device, sections)
+            respond(ex, 200, text, "application/json; charset=utf-8")
+        } catch (e: Exception) {
+            DesktopLogger.error("HttpServer", "handleSyncPull 异常：${e.message}")
+            try { respond(ex, 500, "error: ${e.message}", "text/plain") } catch (_: Exception) { }
+        } finally {
+            try { ex.close() } catch (_: Exception) { }
+        }
+    }
+
+    /** 同步：接收对端 sync bundle 并按 LWW 合并。confirm=false 只预演。 */
+    private fun handleSyncPush(ex: HttpExchange) {
+        try {
+            if (ex.requestMethod != "POST") {
+                respond(ex, 405, "method not allowed", "text/plain"); return
+            }
+            if (!checkToken(ex)) {
+                DesktopLogger.warn(
+                    "HttpServer",
+                    "sync_push token 校验失败：${BridgeServer.deviceLabelForAddress(ex.remoteAddress?.toString())}"
+                )
+                respond(ex, 403, "forbidden", "text/plain"); return
+            }
+            val params = parseQuery(ex.requestURI.query ?: "")
+            val dryRun = params["confirm"]?.equals("true", ignoreCase = true) != true
+            val text = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            if (text.isBlank()) {
+                respond(ex, 400, "empty body", "text/plain"); return
+            }
+            val peer = BridgeServer.deviceLabelForAddress(ex.remoteAddress?.toString())
+            DesktopLogger.info(
+                "HttpServer",
+                "sync_push 请求 | 来源设备=$peer | ${text.length} 字符 | confirm=${!dryRun}"
+            )
+            val report = DesktopSyncBridge.apply(text, dryRun, origin = "HTTP $peer")
+            respond(ex, 200, report.render(), "text/plain; charset=utf-8")
+        } catch (e: Exception) {
+            DesktopLogger.error("HttpServer", "handleSyncPush 异常：${e.message}")
+            try { respond(ex, 500, "error: ${e.message}", "text/plain") } catch (_: Exception) { }
+        } finally {
+            try { ex.close() } catch (_: Exception) { }
+        }
+    }
+
+    /** 同步：返回本机指纹（不传全量数据），供对端判断是否一致。 */
+    private fun handleSyncFingerprint(ex: HttpExchange) {
+        try {
+            if (ex.requestMethod != "GET") {
+                respond(ex, 405, "method not allowed", "text/plain"); return
+            }
+            if (!checkToken(ex)) {
+                respond(ex, 403, "forbidden", "text/plain"); return
+            }
+            val fp = DesktopSyncBridge.fingerprint()
+            respond(ex, 200, fp, "text/plain; charset=utf-8")
+        } catch (e: Exception) {
             try { respond(ex, 500, "error: ${e.message}", "text/plain") } catch (_: Exception) { }
         } finally {
             try { ex.close() } catch (_: Exception) { }

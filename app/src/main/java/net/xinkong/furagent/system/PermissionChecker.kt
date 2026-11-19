@@ -2,7 +2,6 @@ package net.xinkong.furagent.system
 
 import android.Manifest
 import android.app.AlarmManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -68,8 +67,8 @@ object PermissionChecker {
 
     private fun notificationPermission(context: Context) = PermissionItem(
         key = "notification",
-        title = "通知权限",
-        description = "定时任务触发时弹通知提醒",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.permission_notification"),
+        description = net.xinkong.furagent.shared.i18n.Localization.t("ui.permission_notification_desc"),
         granted = ContextCompat.checkSelfPermission(
             context, Manifest.permission.POST_NOTIFICATIONS
         ) == PackageManager.PERMISSION_GRANTED,
@@ -80,8 +79,8 @@ object PermissionChecker {
 
     private fun overlayPermission(context: Context) = PermissionItem(
         key = "overlay",
-        title = "悬浮窗权限",
-        description = "后台定时打开应用绕过系统限制，以及悬浮球",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.permission_overlay"),
+        description = net.xinkong.furagent.shared.i18n.Localization.t("ui.permission_overlay_desc"),
         granted = Settings.canDrawOverlays(context),
         onOpenSettings = { ctx ->
             openSettings(ctx, Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${ctx.packageName}")
@@ -90,8 +89,8 @@ object PermissionChecker {
 
     private fun exactAlarmPermission(context: Context) = PermissionItem(
         key = "exact_alarm",
-        title = "精确闹钟",
-        description = "准点执行定时任务",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.permission_exact_alarm"),
+        description = net.xinkong.furagent.shared.i18n.Localization.t("ui.permission_exact_alarm_desc"),
         granted = try {
             (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms()
         } catch (_: Exception) { false },
@@ -102,8 +101,8 @@ object PermissionChecker {
 
     private fun fileAccessPermission(context: Context) = PermissionItem(
         key = "file_access",
-        title = "文件访问权限",
-        description = "读写 /sdcard 下的文件",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.permission_file_access"),
+        description = net.xinkong.furagent.shared.i18n.Localization.t("ui.permission_file_access_desc"),
         granted = Environment.isExternalStorageManager(),
         onOpenSettings = { ctx ->
             val appUri = "package:${ctx.packageName}"
@@ -115,8 +114,8 @@ object PermissionChecker {
 
     private fun batteryOptimization(context: Context) = PermissionItem(
         key = "battery",
-        title = "保活白名单",
-        description = "关闭电池优化避免后台被杀",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.permission_battery"),
+        description = net.xinkong.furagent.shared.i18n.Localization.t("ui.permission_battery_desc"),
         granted = try {
             (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
                 .isIgnoringBatteryOptimizations(context.packageName)
@@ -139,7 +138,7 @@ object PermissionChecker {
         val granted = fine || coarse
         return PermissionItem(
             key = "location",
-            title = "定位权限",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.permission_location"),
             description = when {
                 granted && fine -> "已获得精确定位权限"
                 granted -> "已获得模糊定位权限"
@@ -152,7 +151,7 @@ object PermissionChecker {
 
     private fun notificationListenerPermission(context: Context) = PermissionItem(
         key = "notification_listener",
-        title = "通知使用权",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.permission_notification_access"),
         description = if (MediaTools.hasNotificationListenerAccess(context))
             "已授权，可读取媒体播放信息与系统通知"
         else "读取手机当前播放的音乐 / 播客、系统通知（media_session / notifications 工具需要）",
@@ -164,7 +163,7 @@ object PermissionChecker {
 
     private fun accessibilityPermission(context: Context) = PermissionItem(
         key = "accessibility",
-        title = "屏幕控制（无障碍）",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.permission_accessibility"),
         description = if (ScreenAccessibilityService.isEnabledInSettings(context))
             "已开启，AI 可直接读取并操作屏幕元素"
         else "让 AI 读取屏幕元素并操作，无需截图（ui 工具需要）",
@@ -179,7 +178,7 @@ object PermissionChecker {
         val granted = available && ShizukuHelper.hasPermission()
         return PermissionItem(
             key = "shizuku",
-            title = "Shizuku 权限",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.permission_shizuku"),
             description = when {
                 !available -> "需先安装并启动 Shizuku"
                 granted -> "已获得 ADB 级权限"

@@ -76,7 +76,8 @@ interface ToolHost {
     fun trashDir(): String?
 
     suspend fun listDirectory(path: String): List<FileEntry>?
-    suspend fun searchFiles(root: String, keyword: String, maxResults: Int): List<String>
+    /** nameRegex 非空时按正则全匹配文件名（用于 glob），否则按 keyword 子串匹配。 */
+    suspend fun searchFiles(root: String, keyword: String, maxResults: Int, nameRegex: Regex? = null): List<String>
     suspend fun ensureParentDir(path: String): Boolean
 
     // 代码导航：按行区间读 + 搜正文

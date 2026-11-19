@@ -1,6 +1,8 @@
 package net.xinkong.furagent.desktop.tools
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import net.xinkong.furagent.desktop.data.ApiKeyResolver
 import net.xinkong.furagent.desktop.data.DesktopSettingsHolder
@@ -100,6 +102,9 @@ object ImageGenTools {
                 } else ""
                 ToolResult.ok("已生成图片：$savePath（${result.bytes / 1024}KB）$extra")
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 DesktopLogger.error(
                     "ImageGenTools",
                     "生图失败：${e.javaClass.simpleName}: ${e.message}"

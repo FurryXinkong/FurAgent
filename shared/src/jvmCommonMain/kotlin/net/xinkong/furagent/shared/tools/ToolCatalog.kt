@@ -178,13 +178,13 @@ object ToolCatalog {
      */
     fun renderToolDetail(t: CatalogTool): String {
         val sb = StringBuilder()
-        sb.append("工具名：").append(t.name).append("\n")
-        sb.append("分类：").append(ToolCategory.categorize(t.name)).append("\n")
+        sb.append("Name: ").append(t.name).append("\n")
+        sb.append("Category: ").append(ToolCategory.categorize(t.name)).append("\n")
         if (t.displayName.isNotBlank() && t.displayName != t.name) {
-            sb.append("显示名：").append(t.displayName).append("\n")
+            sb.append("Display name: ").append(t.displayName).append("\n")
         }
-        sb.append("说明：").append(t.description.ifBlank { "(无)" }).append("\n")
-        sb.append("参数 Schema：\n").append(t.paramsSchema.ifBlank { "{}" })
+        sb.append("Description: ").append(t.description.ifBlank { "(none)" }).append("\n")
+        sb.append("Parameters schema:\n").append(t.paramsSchema.ifBlank { "{}" })
         return sb.toString()
     }
 
@@ -196,8 +196,8 @@ object ToolCatalog {
      */
     fun renderSearchResult(results: List<CatalogTool>): String {
         if (results.isEmpty()) {
-            return "未找到匹配工具。\n" +
-                    "建议：换更宽泛的关键词，或用 category 过滤（file/system/media/network/screen/remote/mcp/skill）。"
+            return "No matching tools found.\n" +
+                    "Suggestion: try a broader keyword, or filter by category (file/system/media/network/screen/remote/mcp/skill)."
         }
         val arr = JSONArray()
         results.forEach { t ->
@@ -215,7 +215,7 @@ object ToolCatalog {
                 })
             })
         }
-        return "找到 ${results.size} 个工具：\n$arr"
+        return "Found ${results.size} tools:\n$arr"
     }
 }
 

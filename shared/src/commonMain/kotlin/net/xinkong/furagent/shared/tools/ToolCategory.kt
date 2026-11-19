@@ -40,16 +40,23 @@ object ToolCategory {
         "read_file",
         "write_file",
         // grep 已并入 list_files（mode=content），不再常驻。
-        // execute() 仍保留 "grep" 入口做向后兼容，但不再占 tools 数组。
         // 网络
         "web",
         "http_request",
+        // 下载文件（常驻：AI 下载必须用专用工具，不用 curl/wget 拼命令）
+        "download_file",
         // 记忆
         "memory",
         // 工作日记（按天归档，任务完成后必须写，属于常驻能力）
         "diary",
-        // 等待
-        "sleep",
+        // 知识库检索（回答历史/项目事实前的第一跳，必须常驻）
+        "kb_search",
+        // MCP 管理（AI 自行接入 / 删除 / 测试服务器，属于常驻能力）
+        "mcp_manage",
+        // 会话内聊天检索（压缩后找回早期上下文，必须常驻）
+        "chat_history_search",
+        // 等待（sleep 定时 / wait_sub_agents 等子代理完成）
+        "sleep", "wait_sub_agents",
         // 屏幕控制（高频，UI 交互场景都要用）
         "ui",
         // 元工具
@@ -68,9 +75,11 @@ object ToolCategory {
      * 不改工具名、不加工具数量，纯提升命中率。
      */
     private val ZH_KEYWORDS: Map<String, List<String>> = mapOf(
-        "grep" to listOf("搜内容", "搜索代码", "找代码", "找定义", "找函数", "查函数", "查找文本", "全局搜索", "关键字搜索", "代码搜索", "搜代码"),
+        // grep 已并入 list_files(mode=content)，不再注册。内容搜索关键词必须指向在册工具，
+        // 否则用户说"搜代码"会命中死工具名而从不被选中。
         "read_file" to listOf("读文件", "看文件", "查看文件", "读代码", "看代码", "行号", "分页读"),
-        "list_files" to listOf("列目录", "浏览文件", "找文件", "文件列表", "搜文件名"),
+        "list_files" to listOf("列目录", "浏览文件", "找文件", "文件列表", "搜文件名",
+            "搜内容", "搜索代码", "找代码", "找定义", "找函数", "查函数", "查找文本", "全局搜索", "关键字搜索", "代码搜索", "搜代码"),
         "write_file" to listOf("写文件", "保存文件", "新建文件"),
         "code_edit" to listOf("改代码", "编辑代码", "修改代码", "改文件", "替换代码", "打补丁", "diff"),
         "execute_command" to listOf("执行命令", "运行命令", "命令行", "shell", "跑命令", "终端"),
@@ -84,22 +93,27 @@ object ToolCategory {
         "statistics" to listOf("统计", "平均值", "方差", "中位数"),
         "memory" to listOf("记忆", "记住", "回忆"),
         "diary" to listOf("日记", "工作日记", "写日记", "今天做了什么", "上次做到哪", "日志", "工作记录"),
+        "kb_search" to listOf("知识库", "检索", "查资料", "以前做过", "上次做到哪", "历史记录", "项目约定", "回忆", "搜记忆"),
+        "kb" to listOf("知识库", "导入资料", "塞进知识库", "资料管理", "删资料", "资料列表"),
+        "config_sync" to listOf("配置同步", "同步配置", "双端同步", "导出配置", "导入配置", "迁移配置", "备份配置"),
         "ui" to listOf("屏幕控制", "点屏幕", "界面操作", "点击"),
         "screenshot" to listOf("截图", "截屏", "屏幕截图"),
         "view_image" to listOf("看图", "查看图片", "图片识别"),
-        "ffmpeg" to listOf("视频", "音频", "转码", "剪辑", "压缩视频"),
         "python" to listOf("python", "跑脚本", "执行代码"),
         "skill" to listOf("skill", "脚本", "自定义脚本"),
         "pytool" to listOf("脚本", "自定义脚本", "pytool", "跑脚本"),
         "apps" to listOf("应用", "打开应用", "启动程序"),
         "system" to listOf("系统信息", "音量", "剪贴板", "壁纸"),
         "sleep" to listOf("等待", "延时", "等一会"),
+        "wait_sub_agents" to listOf("等待子代理", "等子代理", "等子会话完成", "等待全部子任务"),
+        "chat_history_search" to listOf("查聊天记录", "找历史消息", "之前说过什么", "检索对话", "上下文压缩"),
         "schedule" to listOf("定时", "定时任务", "计划任务"),
         "workflow" to listOf("工作流", "流程", "自动化"),
         "env_store" to listOf("变量", "临时存储", "环境变量"),
         "document" to listOf("文档", "生成文档", "word", "excel", "ppt", "表格", "幻灯片", "报告", "docx", "xlsx", "pptx"),
         "generate_image" to listOf("生图", "画图", "生成图片", "ai画图", "文生图", "绘图", "出图"),
-        "download_file" to listOf("下载", "下载文件", "下载链接", "拉取文件", "多线程下载")
+        "download_file" to listOf("下载", "下载文件", "下载链接", "拉取文件", "多线程下载"),
+        "termux" to listOf("termux", "终端", "linux", "命令行", "跑脚本", "装包", "pkg", "apt", "python", "ffmpeg", "git", "gcc")
     )
 
     /** 取某个工具的中文关键词（没有就空表）。 */
@@ -133,19 +147,21 @@ object ToolCategory {
      */
     fun categorize(name: String): String = when (name) {
         // 文件
-        "list_files", "read_file", "write_file", "hash", "grep",
+        "list_files", "read_file", "write_file", "hash",
         "file_op", "zip", "base64", "delete_file", "download_file",
         "history" -> "file"
 
         // 系统
         "time", "calculate", "convert", "statistics", "text", "json",
-        "env_store", "sleep", "run_sub_session", "sub_session",
+        "env_store", "sleep", "wait_sub_agents", "run_sub_session", "sub_session",
+        "chat_history_search",
         "app", "device", "calendar", "schedule", "workflow",
         "execute_shell", "execute_command", "set_alarm", "get_location",
-        "add_contact", "notifications", "open_url", "apps" -> "system"
+        "add_contact", "notifications", "open_url", "apps", "config_sync",
+        "termux" -> "system"
 
         // 媒体
-        "ffmpeg", "screenshot", "view_image", "media_session" -> "media"
+        "screenshot", "view_image", "media_session" -> "media"
 
         // 文档生成（仅桌面端）
         "document" -> "file"
@@ -162,8 +178,8 @@ object ToolCategory {
         "pc", "phone_list_tools", "phone_call", "phone_status",
         "phone_send_file", "phone_receive_file" -> "remote"
 
-        // 记忆
-        "memory", "diary" -> "memory"
+        // 记忆 / 知识库
+        "memory", "diary", "kb", "kb_search" -> "memory"
 
         // 代码
         "code_edit" -> "code"

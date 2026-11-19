@@ -1178,7 +1178,7 @@ object DocumentTools {
                         card.anchor = java.awt.Rectangle(x, canvas.y.toInt(), cardW, cardH)
                         val bg = it.optString("bg", "F5F7FA")
                         parseColor(bg)?.let { card.fillColor = it }
-                        card.lineColor = java.awt.Color(0, 0, 0, 0)
+                        card.lineColor = Color(0, 0, 0, 0)
                         card.clearText()
                         // 数值
                         val p1 = card.addNewTextParagraph()
@@ -1649,7 +1649,7 @@ object DocumentTools {
                             }
                             val titleRows = printCfg.optString("titleRows", "")
                             if (titleRows.isNotBlank()) {
-                                val tr = org.apache.poi.ss.util.CellRangeAddress.valueOf(titleRows)
+                                val tr = CellRangeAddress.valueOf(titleRows)
                                 sheet.repeatingRows = tr
                             }
                             if (printCfg.optBoolean("landscape", false)) {
@@ -2370,8 +2370,8 @@ object DocumentTools {
             val pPr = if (p.ctp.isSetPPr) p.ctp.pPr else p.ctp.addNewPPr()
             val sectPr = if (pPr.isSetSectPr) pPr.sectPr else pPr.addNewSectPr()
             val cols = if (sectPr.isSetCols) sectPr.cols else sectPr.addNewCols()
-            cols.setNum(java.math.BigInteger.valueOf(count.toLong()))
-            cols.setSpace(java.math.BigInteger.valueOf(spacing.toLong()))
+            cols.setNum(BigInteger.valueOf(count.toLong()))
+            cols.setSpace(BigInteger.valueOf(spacing.toLong()))
             cols.setSep(line)
         } catch (e: Exception) {
             DesktopLogger.error(TAG, "Word 分栏失败：${e.message}")
@@ -2414,7 +2414,7 @@ object DocumentTools {
             val refRun = bodyP.createRun()
             refRun.setText(fn.id.toString())
             refRun.fontSize = 9
-            refRun.setSubscript(org.apache.poi.xwpf.usermodel.VerticalAlign.SUBSCRIPT)
+            refRun.setSubscript(VerticalAlign.SUBSCRIPT)
         } catch (e: Exception) {
             DesktopLogger.error(TAG, "Word 脚注失败：${e.message}")
         }
@@ -2428,8 +2428,8 @@ object DocumentTools {
             val pBdr = pPr.addNewPBdr()
             val bottom = pBdr.addNewBottom()
             bottom.setVal(org.openxmlformats.schemas.wordprocessingml.x2006.main.STBorder.SINGLE)
-            bottom.setSz(java.math.BigInteger.valueOf(block.optInt("size", 6).toLong()))
-            bottom.setSpace(java.math.BigInteger.valueOf(1))
+            bottom.setSz(BigInteger.valueOf(block.optInt("size", 6).toLong()))
+            bottom.setSpace(BigInteger.valueOf(1))
             bottom.setColor(block.optString("color", "CCCCCC"))
         } catch (e: Exception) {
             DesktopLogger.error(TAG, "Word 分隔线失败：${e.message}")
@@ -2461,7 +2461,7 @@ object DocumentTools {
                     if (cur != prev) {
                         if (ci - start > 1 && prev.isNotBlank()) {
                             try {
-                                sheet.addMergedRegion(org.apache.poi.ss.util.CellRangeAddress(ri, ri, start, ci - 1))
+                                sheet.addMergedRegion(CellRangeAddress(ri, ri, start, ci - 1))
                             } catch (_: Exception) { }
                         }
                         start = ci

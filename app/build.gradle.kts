@@ -126,6 +126,19 @@ chaquopy {
     }
 }
 
+
+// 把 shared 的 i18n 语言包同步到 app assets。
+// shared 用 com.android.kotlin.multiplatform.library，composeResources/files 不会进 APK，
+// 因此 Android 端从 app assets 读取，单一真源仍是 shared/src/commonMain/.../i18n。
+val syncI18nAssets by tasks.registering(Copy::class) {
+    from(rootProject.file("shared/src/commonMain/composeResources/files/i18n"))
+    include("*.json")
+    into(layout.projectDirectory.dir("src/main/assets/i18n"))
+}
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn(syncI18nAssets)
+}
+
 dependencies {
     implementation(project(":shared"))
 

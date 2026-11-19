@@ -49,16 +49,17 @@ import java.util.*
  * key 与桌面端 DesktopSettings.hiddenSettings 对齐。
  * "advanced" 自身不在列表内（否则用户无法恢复隐藏的分组）。
  */
+// Store i18n keys, not resolved strings, so language changes are honored.
 val HIDDEN_GROUPS: List<Pair<String, String>> = listOf(
-    "appearance" to "外观",
-    "files" to "文件",
-    "model" to "模型",
-    "agent" to "对话",
-    "security" to "安全确认",
-    "image" to "图片压缩",
-    "notification" to "通知与语音",
+    "appearance" to "ui.appearance",
+    "files" to "ui.file",
+    "model" to "ui.model",
+    "agent" to "ui.conversation",
+    "security" to "ui.security_confirmation",
+    "image" to "ui.image_compression",
+    "notification" to "ui.notifications_voice",
     // 该分组现在只剩「写前备份与回档」一个开关，改名「备份」更准确。
-    "new_features" to "备份"
+    "new_features" to "ui.backup"
 )
 
 /**
@@ -136,7 +137,7 @@ fun SettingsPage(
 
     editingProfile?.let { profile ->
         EditModelDialog(
-            title = "编辑模型",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_model"),
             initial = profile,
             onDismiss = { editingProfile = null },
             onConfirm = { updated ->
@@ -149,7 +150,7 @@ fun SettingsPage(
     }
     if (showAddModel) {
         EditModelDialog(
-            title = "添加自定义模型",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_custom_model"),
             initial = ModelProfile(
                 id = UUID.randomUUID().toString(),
                 name = "", apiKey = "", baseUrl = "", model = "", isBuiltIn = false
@@ -196,7 +197,7 @@ fun SettingsPage(
     }
     if (showAddImageModel) {
         EditModelDialog(
-            title = "添加文生图模型",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_image_model"),
             initial = ModelProfile(
                 id = "image_${UUID.randomUUID()}",
                 name = "", apiKey = "", baseUrl = "", model = "",
@@ -222,7 +223,7 @@ fun SettingsPage(
             onDismissRequest = { discoveryResult = null; discoverySource = null },
             shape = RoundedCornerShape(AppRadius.DIALOG),
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("识别到 ${chatModels.size} 个模型") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.detected_p_models_p1", chatModels.size)) },
             text = {
                 Column(
                     modifier = Modifier
@@ -238,7 +239,7 @@ fun SettingsPage(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "是否把这些模型全部添加到模型列表？",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.add_all_these_models_to_the_model_list"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -278,13 +279,13 @@ fun SettingsPage(
                     }
                     discoveryResult = null
                     discoverySource = null
-                }) { Text("全部添加") }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_all")) }
             },
             dismissButton = {
                 TextButton(onClick = {
                     discoveryResult = null
                     discoverySource = null
-                }) { Text("取消") }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         )
     }
@@ -295,12 +296,12 @@ fun SettingsPage(
             onDismissRequest = { pendingDeleteProfileId = null },
             shape = RoundedCornerShape(AppRadius.DIALOG),
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("删除模型") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_model")) },
             text = { Text("确定删除「${p?.name ?: ""}」？") },
             confirmButton = {
                 TextButton(onClick = {
                     if (local.profiles.size <= 1) {
-                        notifyToast(context, "至少保留一个模型")
+                        notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.keep_at_least_one_model"))
                     } else {
                         val newProfiles = local.profiles.filter { it.id != id }
                         val newCurrentId = if (id == local.currentProfileId) newProfiles.first().id
@@ -312,10 +313,10 @@ fun SettingsPage(
                         if (expandedProfileId == id) expandedProfileId = null
                     }
                     pendingDeleteProfileId = null
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteProfileId = null }) { Text("取消") }
+                TextButton(onClick = { pendingDeleteProfileId = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         )
     }
@@ -325,16 +326,16 @@ fun SettingsPage(
             onDismissRequest = { testResultText = null },
             shape = RoundedCornerShape(AppRadius.DIALOG),
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text(if (testResultOk) "连接成功" else "连接失败") },
+            title = { Text(if (testResultOk) net.xinkong.furagent.shared.i18n.Localization.t("ui.connection_successful") else net.xinkong.furagent.shared.i18n.Localization.t("ui.connection_failed")) },
             text = {
                 Text(
-                    if (testResultOk) "模型服务器可用。" else msg,
+                    if (testResultOk) net.xinkong.furagent.shared.i18n.Localization.t("ui.model_server_is_available") else msg,
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall
                 )
             },
             confirmButton = {
-                TextButton(onClick = { testResultText = null }) { Text("关闭") }
+                TextButton(onClick = { testResultText = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.close")) }
             }
         )
     }
@@ -342,8 +343,8 @@ fun SettingsPage(
     Scaffold(
         topBar = {
             PocoPageTopBar(
-                title = "快捷设置",
-                subtitle = "模型、对话、图片、通知与语音",
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.quick_settings"),
+                subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.model_conversation_images_notifications_voice"),
                 onBack = { flushAndBack() }
             )
         },
@@ -367,20 +368,54 @@ fun SettingsPage(
             ) {
                 // ============ 外观 ============
                 if (isVisible("appearance")) {
-                item { PocoGroupTitle("外观") }
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.appearance")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                "主题",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.theme"),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ThemeOption("跟随系统", "system", themeMode, onThemeModeChanged)
-                                ThemeOption("浅色", "light", themeMode, onThemeModeChanged)
-                                ThemeOption("深色", "dark", themeMode, onThemeModeChanged)
+                                ThemeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.follow_system"), "system", themeMode, onThemeModeChanged)
+                                ThemeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.light"), "light", themeMode, onThemeModeChanged)
+                                ThemeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.dark"), "dark", themeMode, onThemeModeChanged)
+                            }
+                        }
+                    }
+                }
+                // 语言切换：跟随系统 / 中文 / English。切换即时生效并持久化。
+                item { Spacer(Modifier.height(8.dp)) }
+                item {
+                    PocoCard {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.language"),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ThemeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.follow_system"), "system", local.languageMode) { v ->
+                                    net.xinkong.furagent.shared.i18n.Localization.setLanguageMode(
+                                        net.xinkong.furagent.shared.i18n.Localization.LanguageMode.from(v)
+                                    )
+                                    quickSave(local.copy(languageMode = v))
+                                }
+                                ThemeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.chinese"), "zh", local.languageMode) { v ->
+                                    net.xinkong.furagent.shared.i18n.Localization.setLanguageMode(
+                                        net.xinkong.furagent.shared.i18n.Localization.LanguageMode.from(v)
+                                    )
+                                    quickSave(local.copy(languageMode = v))
+                                }
+                                ThemeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.english"), "en", local.languageMode) { v ->
+                                    net.xinkong.furagent.shared.i18n.Localization.setLanguageMode(
+                                        net.xinkong.furagent.shared.i18n.Localization.LanguageMode.from(v)
+                                    )
+                                    quickSave(local.copy(languageMode = v))
+                                }
                             }
                         }
                     }
@@ -390,58 +425,31 @@ fun SettingsPage(
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                "工作模式",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.expert_presets"),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "默认「自动」：由 AI 自己判断要不要制定任务清单并连续执行，系统不再按关键词猜意图；手动锁定仅用于强制只规划或只问答。",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.injects_role_based_work_conventions_into_the_system_prompt_d"),
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                ThemeOption("自动", "auto", settings.workMode) {
-                                    onSettingsChanged(maxTurns, settings.copy(workMode = it))
-                                }
-                                ThemeOption("执行", "agent", settings.workMode) {
-                                    onSettingsChanged(maxTurns, settings.copy(workMode = it))
-                                }
-                                ThemeOption("规划", "plan", settings.workMode) {
-                                    onSettingsChanged(maxTurns, settings.copy(workMode = it))
-                                }
-                                ThemeOption("问答", "ask", settings.workMode) {
-                                    onSettingsChanged(maxTurns, settings.copy(workMode = it))
-                                }
-                            }
-                            Spacer(Modifier.height(16.dp))
-                            Text(
-                                "专家预设",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "按角色注入工作规范到系统提示词，不改变工具与权限。",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                ThemeOption("通用", "general", settings.expertPreset) {
+                                ThemeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.general"), "general", settings.expertPreset) {
                                     onSettingsChanged(maxTurns, settings.copy(expertPreset = it))
                                 }
-                                ThemeOption("编程", "coder", settings.expertPreset) {
+                                ThemeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.programming"), "coder", settings.expertPreset) {
                                     onSettingsChanged(maxTurns, settings.copy(expertPreset = it))
                                 }
-                                ThemeOption("写作", "writer", settings.expertPreset) {
+                                ThemeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.writing"), "writer", settings.expertPreset) {
                                     onSettingsChanged(maxTurns, settings.copy(expertPreset = it))
                                 }
-                                ThemeOption("分析", "analyst", settings.expertPreset) {
+                                ThemeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.analysis"), "analyst", settings.expertPreset) {
                                     onSettingsChanged(maxTurns, settings.copy(expertPreset = it))
                                 }
-                                ThemeOption("研究", "researcher", settings.expertPreset) {
+                                ThemeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.research"), "researcher", settings.expertPreset) {
                                     onSettingsChanged(maxTurns, settings.copy(expertPreset = it))
                                 }
                             }
@@ -452,18 +460,18 @@ fun SettingsPage(
 
                 // ============ 文件 ============
                 if (isVisible("files")) {
-                item { PocoGroupTitle("文件") }
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.file")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                "下载目录",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.download_directory"),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "电脑推过来的文件、AI 下载的文件都落在这里。留空则用默认目录。",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.files_pushed_from_the_pc_and_downloaded_by_ai_land_here_leav"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -495,13 +503,13 @@ fun SettingsPage(
                                     val v = dirInput.trim().ifBlank { "/sdcard/FurAgent/downloads" }
                                     dirInput = v
                                     quickSave(local.copy(pcReceiveDir = v))
-                                    notifyToast(context, "下载目录已保存")
-                                }) { Text("应用") }
+                                    notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.download_directory_saved"))
+                                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.app")) }
                                 TextButton(onClick = {
                                     val v = "/sdcard/FurAgent/downloads"
                                     dirInput = v
                                     quickSave(local.copy(pcReceiveDir = v))
-                                }) { Text("默认") }
+                                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.default")) }
                             }
                             Text(
                                 "当前：${local.pcReceiveDir}",
@@ -522,7 +530,7 @@ fun SettingsPage(
                 val chatProfiles = local.profiles.filter { it.kind != "image" }
                 val imageProfiles = local.profiles.filter { it.kind == "image" }
 
-                item { PocoGroupTitle("对话模型") }
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_model")) }
                 items(chatProfiles, key = { it.id }) { profile ->
                     ModelProfileCard(
                         profile = profile,
@@ -552,15 +560,15 @@ fun SettingsPage(
                         }
                     )
                 }
-                item { AddModelButton(text = "添加对话模型", onClick = { showAddModel = true }) }
+                item { AddModelButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_chat_model"), onClick = { showAddModel = true }) }
 
                 // 文生图模型单独一组：卡片上直接「设为生图模型」，不再另设下拉框
-                item { PocoGroupTitle("文生图模型") }
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.image_generation_model")) }
                 if (imageProfiles.isEmpty()) {
                     item {
                         PocoCard {
                             Text(
-                                "还没有文生图模型。添加后 AI 才能生图。",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.no_image_model_yet_add_one_to_enable_ai_image_generation"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(16.dp)
@@ -599,7 +607,7 @@ fun SettingsPage(
                         }
                     )
                 }
-                item { AddModelButton(text = "添加文生图模型", onClick = { showAddImageModel = true }) }
+                item { AddModelButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_image_model"), onClick = { showAddImageModel = true }) }
                 item { Spacer(Modifier.height(8.dp)) }
 
                 // ============ 会话摘要 / 子代理模型选择 ============
@@ -607,29 +615,29 @@ fun SettingsPage(
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp)) {
                             ModelPickerRow(
-                                title = "会话摘要模型",
-                                desc = "每天首次打开时，用该模型把历史会话压成一句标签存入记忆。不选则不启用。",
+                                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_summary_model"),
+                                desc = net.xinkong.furagent.shared.i18n.Localization.t("ui.on_first_open_each_day_compress_history_into_a_one_line_tag"),
                                 profiles = chatProfiles,
                                 selectedId = local.summaryProfileId,
-                                emptyLabel = "不启用",
+                                emptyLabel = net.xinkong.furagent.shared.i18n.Localization.t("ui.disabled"),
                                 onSelect = { quickSave(local.copy(summaryProfileId = it)) }
                             )
                             Spacer(Modifier.height(16.dp))
                             ModelPickerRow(
-                                title = "上下文压缩模型",
-                                desc = "把较早的整段对话压成事实总结时用该模型。不选则跟随会话摘要模型；都没选时用主模型。",
+                                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.context_compaction_model"),
+                                desc = net.xinkong.furagent.shared.i18n.Localization.t("ui.model_used_to_compress_older_conversations_into_fact_summari"),
                                 profiles = chatProfiles,
                                 selectedId = local.compactProfileId,
-                                emptyLabel = "跟随摘要模型",
+                                emptyLabel = net.xinkong.furagent.shared.i18n.Localization.t("ui.follow_summary_model"),
                                 onSelect = { quickSave(local.copy(compactProfileId = it)) }
                             )
                             Spacer(Modifier.height(16.dp))
                             ModelPickerRow(
-                                title = "子代理模型",
-                                desc = "AI 派发子代理（run_sub_session）时用该模型。",
+                                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.sub_agent_model"),
+                                desc = net.xinkong.furagent.shared.i18n.Localization.t("ui.model_used_when_ai_dispatches_sub_agents_run_sub_session"),
                                 profiles = chatProfiles,
                                 selectedId = local.subAgentProfileId,
-                                emptyLabel = "跟随主模型",
+                                emptyLabel = net.xinkong.furagent.shared.i18n.Localization.t("ui.follow_main_model"),
                                 onSelect = { quickSave(local.copy(subAgentProfileId = it)) }
                             )
                         }
@@ -640,29 +648,20 @@ fun SettingsPage(
 
                 // ============ 对话 ============
                 if (isVisible("agent")) {
-                item { PocoGroupTitle("对话") }
-                item {
-                    PocoCard {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            PocoTextField(
-                                turnsInput,
-                                { turnsInput = it.filter { c -> c.isDigit() }.take(10) },
-                                "最多上下文轮数"
-                            )
-                        }
-                    }
-                }
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation")) }
+                // Max context turns stays as an internal fallback for old sessions.
+                // Context token limit (below) is the user-facing control.
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                "最大工具调用轮数",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.max_tool_call_rounds"),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "数值越大 AI 能连续完成的步骤越多，但消耗的 Token 也越多。建议 20~50。",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.higher_values_let_ai_complete_more_steps_in_a_row_but_consum"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -707,7 +706,7 @@ fun SettingsPage(
                             }
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                "上下文 token 上限（千）：超出后从最旧的工具过程开始省略，保留对话内容；0 = 不限制",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.context_token_limit_thousands_beyond_this_oldest_tool_proces"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -761,46 +760,46 @@ fun SettingsPage(
                 item {
                     PocoCard {
                         PocoSwitchRow(
-                            title = "删除文件前确认",
-                            subtitle = "AI 删除时弹窗",
+                            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_before_deleting_files"),
+                            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_on_ai_delete"),
                             checked = local.requireConfirmDelete
                         ) { quickSave(local.copy(requireConfirmDelete = it)) }
                         PocoDivider(startIndent = 16.dp)
                         PocoSwitchRow(
-                            title = "写入文件前确认",
-                            subtitle = "覆盖 / 追加时弹窗",
+                            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_before_writing_files"),
+                            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.prompt_on_overwrite_append"),
                             checked = local.requireConfirmWrite
                         ) { quickSave(local.copy(requireConfirmWrite = it)) }
                         PocoDivider(startIndent = 16.dp)
                         PocoSwitchRow(
-                            title = "Shell 命令前确认",
-                            subtitle = "执行系统命令时弹窗",
+                            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_before_shell_commands"),
+                            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.prompt_on_system_commands"),
                             checked = local.requireConfirmShell
                         ) { quickSave(local.copy(requireConfirmShell = it)) }
                         PocoDivider(startIndent = 16.dp)
                         PocoSwitchRow(
-                            title = "执行 Python 前确认",
-                            subtitle = "运行代码 / 脚本 / 创建删除脚本前弹窗。关掉后 AI 可自动执行",
+                            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_before_python_execution"),
+                            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.prompt_before_running_code_scripts_or_creating_deleting_scri"),
                             checked = local.requireConfirmPython
                         ) { quickSave(local.copy(requireConfirmPython = it)) }
                         PocoDivider(startIndent = 16.dp)
                         PocoSwitchRow(
-                            title = "FFmpeg 覆盖前确认",
-                            subtitle = "输出文件已存在时弹窗",
-                            checked = local.requireConfirmFfmpegOverwrite
-                        ) { quickSave(local.copy(requireConfirmFfmpegOverwrite = it)) }
-                        PocoDivider(startIndent = 16.dp)
-                        PocoSwitchRow(
-                            title = "屏幕操作前确认",
-                            subtitle = "点击 / 滑动 / 输入 / 系统按键每次弹窗；开启后无人值守自动化会中断。读取 UI 树不受影响",
+                            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_before_screen_actions"),
+                            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.prompt_on_every_tap_swipe_input_system_key_enabling_interrup"),
                             checked = local.requireConfirmUiAction
                         ) { quickSave(local.copy(requireConfirmUiAction = it)) }
                         PocoDivider(startIndent = 16.dp)
                         PocoSwitchRow(
-                            title = "远程调用前确认",
-                            subtitle = "手机调电脑工具、电脑调手机写/执行类工具时弹窗。桥接 token 认证之外的额外授权层",
+                            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_before_remote_calls"),
+                            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.prompt_when_phone_calls_pc_tools_or_pc_calls_phone_write_exe"),
                             checked = local.requireConfirmRemoteCall
                         ) { quickSave(local.copy(requireConfirmRemoteCall = it)) }
+                        PocoDivider(startIndent = 16.dp)
+                        PocoSwitchRow(
+                            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.include_tool_calls"),
+                            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.by_default_exports_include_tool_calls_results_turn_off_for_c"),
+                            checked = local.exportIncludeToolCalls
+                        ) { quickSave(local.copy(exportIncludeToolCalls = it)) }
                     }
                 }
                 item { Spacer(Modifier.height(8.dp)) }
@@ -811,14 +810,16 @@ fun SettingsPage(
                 item {
                     PocoCard {
                         PocoSwitchRow(
-                            title = "发送前自动压缩",
-                            subtitle = "缩小尺寸并降低 JPEG 质量，显著降低 Token 消耗",
+                            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_compress_before_sending"),
+                            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.downscale_and_lower_jpeg_quality_to_significantly_cut_token"),
                             checked = local.imageCompress
                         ) { quickSave(local.copy(imageCompress = it)) }
                         PocoDivider(startIndent = 16.dp)
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                "压缩质量：${local.imageCompressQuality}",
+                                net.xinkong.furagent.shared.i18n.Localization.t(
+                                    "ui.compression_quality", local.imageCompressQuality
+                                ),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = if (local.imageCompress)
                                     MaterialTheme.colorScheme.onSurface
@@ -834,13 +835,15 @@ fun SettingsPage(
                                 enabled = local.imageCompress
                             )
                             Text(
-                                "30 = 模糊省 token，100 = 高清但很贵",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.30_blurry_saves_tokens_100_high_quality_but_expensive"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(Modifier.height(14.dp))
                             Text(
-                                "最长边上限：${local.imageCompressMaxDim}px",
+                                net.xinkong.furagent.shared.i18n.Localization.t(
+                                    "ui.max_edge_limit", local.imageCompressMaxDim
+                                ),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = if (local.imageCompress)
                                     MaterialTheme.colorScheme.onSurface
@@ -857,7 +860,7 @@ fun SettingsPage(
                                 enabled = local.imageCompress
                             )
                             Text(
-                                "320 = 极省，1280 = 平衡，4096 = 原图",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.320_minimal_1280_balanced_4096_original"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -869,12 +872,12 @@ fun SettingsPage(
                 }  // isVisible("image")
                 // ============ 通知 ============
                 if (isVisible("notification")) {
-                item { PocoGroupTitle("通知与语音") }
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.notifications_voice")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp).animateContentSize()) {
                             Text(
-                                "工具调用通知模式",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_call_notification_mode"),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -882,25 +885,25 @@ fun SettingsPage(
                             Text(
                                 "关闭：不发工具通知。\n" +
                                         "普通：每次工具调用发一条独立通知。\n" +
-                                        "实时通知：用一条持续通知实时显示当前工具。",
+                                        net.xinkong.furagent.shared.i18n.Localization.t("ui.live_notification_use_an_ongoing_notification_to_show_the_cu"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                NotifyModeOption("关闭", "off", local.notificationMode) {
+                                NotifyModeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.close"), "off", local.notificationMode) {
                                     quickSave(local.copy(notificationMode = it))
                                 }
-                                NotifyModeOption("普通", "normal", local.notificationMode) {
+                                NotifyModeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.normal"), "normal", local.notificationMode) {
                                     quickSave(local.copy(notificationMode = it))
                                 }
-                                NotifyModeOption("实时通知", "live", local.notificationMode) {
+                                NotifyModeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.live_notification"), "live", local.notificationMode) {
                                     quickSave(local.copy(notificationMode = it))
                                 }
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "提示：Android 16 以下设备会自动降级为普通持续通知。",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.tip_devices_below_android_16_automatically_fall_back_to_a_no"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                             )
@@ -913,8 +916,8 @@ fun SettingsPage(
                 item {
                     PocoCard {
                         PocoSwitchRow(
-                            "自动朗读 AI 回复",
-                            "AI 每次回复完成后用 TTS 朗读内容，切后台也能读",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_read_ai_replies_aloud"),
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.after_each_ai_reply_read_it_aloud_with_tts_works_in_the_back"),
                             local.autoSpeakReplies
                         ) { quickSave(local.copy(autoSpeakReplies = it)) }
                     }
@@ -927,12 +930,12 @@ fun SettingsPage(
                 // 「AI 建议新对话」已废弃（由子代理 run_sub_session 取代）；
                 // 「修改历史」入口已移到聊天页底栏。
                 if (isVisible("new_features")) {
-                item { PocoGroupTitle("新功能") }
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.new_feature")) }
                 item {
                     PocoCard {
                         PocoSwitchRow(
-                            "写前备份与回档",
-                            "覆盖已有文件前自动留档，可从聊天页「修改历史」一键回档",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.pre_write_backup_restore"),
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_archive_before_overwriting_a_file_one_click_restore_fro"),
                             local.fileBackupEnabled
                         ) { quickSave(local.copy(fileBackupEnabled = it)) }
                     }
@@ -949,7 +952,7 @@ fun SettingsPage(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "关于我们",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.about_us"),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 0.3.sp,
@@ -977,7 +980,7 @@ fun SettingsPage(
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                if (hasUpdate) "检测到新版本，点下方按钮查看" else "已经是最新版本",
+                                if (hasUpdate) net.xinkong.furagent.shared.i18n.Localization.t("ui.a_new_version_is_available_tap_the_button_below_to_view") else net.xinkong.furagent.shared.i18n.Localization.t("ui.already_the_latest_version"),
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp,
                                 color = if (hasUpdate) MaterialTheme.colorScheme.primary
@@ -996,7 +999,7 @@ fun SettingsPage(
                                         onClick = onDownloadUpdate,
                                         shape = RoundedCornerShape(AppRadius.SM)
                                     ) {
-                                        Text("下载更新")
+                                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.download_update"))
                                     }
                                 }
                                 OutlinedButton(
@@ -1004,12 +1007,12 @@ fun SettingsPage(
                                         openUrlSafely(
                                             context,
                                             UpdateChecker.QQ_GROUP_URL,
-                                            "QQ 群"
+                                            net.xinkong.furagent.shared.i18n.Localization.t("ui.qq_group")
                                         )
                                     },
                                     shape = RoundedCornerShape(AppRadius.SM)
                                 ) {
-                                    Text("QQ 群")
+                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.qq_group"))
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -1017,18 +1020,18 @@ fun SettingsPage(
                                             context,
                                             if (hasUpdate) UpdateChecker.RELEASES_URL
                                             else UpdateChecker.PROJECT_URL,
-                                            if (hasUpdate) "更新页面" else "GitHub"
+                                            if (hasUpdate) net.xinkong.furagent.shared.i18n.Localization.t("ui.update_page") else "GitHub"
                                         )
                                     },
                                     shape = RoundedCornerShape(AppRadius.SM)
                                 ) {
-                                    Text(if (hasUpdate) "更新页面" else "GitHub")
+                                    Text(if (hasUpdate) net.xinkong.furagent.shared.i18n.Localization.t("ui.update_page") else "GitHub")
                                 }
                                 OutlinedButton(
                                     onClick = onCheckUpdate,
                                     shape = RoundedCornerShape(AppRadius.SM)
                                 ) {
-                                    Text("检查更新")
+                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.check_for_updates"))
                                 }
                             }
                         }
@@ -1037,12 +1040,12 @@ fun SettingsPage(
                 item { Spacer(Modifier.height(8.dp)) }
 
                 // ============ 高级（分组可见性，此分组自身不可隐藏） ============
-                item { PocoGroupTitle("高级") }
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.advanced")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                "勾选后，对应分组会在上方隐藏。此分组本身不可隐藏。",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.when_checked_the_group_is_hidden_above_this_group_itself_can"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1055,17 +1058,17 @@ fun SettingsPage(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(AppRadius.SM)
                                 ) {
-                                    Text("全部恢复显示")
+                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.show_all"))
                                 }
                             }
                         }
                     }
                 }
-                HIDDEN_GROUPS.forEach { (key, label) ->
+                HIDDEN_GROUPS.forEach { (key, labelKey) ->
                     item(key = "hidden_group_$key") {
                         PocoCard {
                             PocoSwitchRow(
-                                title = label,
+                                title = net.xinkong.furagent.shared.i18n.Localization.t(labelKey),
                                 subtitle = null,
                                 checked = key in local.hiddenSettings
                             ) { checked ->
@@ -1146,7 +1149,7 @@ private fun RowScope.NotifyModeOption(
 // 添加模型按钮
 
 @Composable
-private fun AddModelButton(text: String = "添加自定义模型", onClick: () -> Unit) {
+private fun AddModelButton(text: String = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_custom_model"), onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -1236,7 +1239,7 @@ private fun ModelProfileCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            profile.name.ifBlank { "未命名" },
+                            profile.name.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.unnamed") },
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                             color = MaterialTheme.colorScheme.onSurface
@@ -1248,7 +1251,7 @@ private fun ModelProfileCard(
                                 shape = RoundedCornerShape(AppRadius.TINY)
                             ) {
                                 Text(
-                                    "生图",
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.image_generation"),
                                     fontSize = 10.sp,
                                     color = MaterialTheme.colorScheme.tertiary,
                                     fontWeight = FontWeight.Medium,
@@ -1260,10 +1263,10 @@ private fun ModelProfileCard(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         when {
-                            profile.apiKey.isBlank() -> "未配置 API Key"
-                            isCurrent -> "当前使用中"
-                            isImageSelected -> "当前生图模型"
-                            else -> "已配置"
+                            profile.apiKey.isBlank() -> net.xinkong.furagent.shared.i18n.Localization.t("ui.no_api_key_configured")
+                            isCurrent -> net.xinkong.furagent.shared.i18n.Localization.t("ui.currently_in_use")
+                            isImageSelected -> net.xinkong.furagent.shared.i18n.Localization.t("ui.current_image_model")
+                            else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.configured")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (profile.apiKey.isBlank()) MaterialTheme.colorScheme.error
@@ -1288,13 +1291,13 @@ private fun ModelProfileCard(
                 Spacer(Modifier.height(12.dp))
                 InfoRow("API Key", maskKey(profile.apiKey))
                 Spacer(Modifier.height(6.dp))
-                InfoRow("Base URL", profile.baseUrl.ifBlank { "未设置" })
+                InfoRow("Base URL", profile.baseUrl.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("common.not_set") })
                 Spacer(Modifier.height(6.dp))
-                InfoRow("Model", profile.model.ifBlank { "未设置" })
+                InfoRow("Model", profile.model.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("common.not_set") })
                 Spacer(Modifier.height(6.dp))
                 InfoRow(
-                    "关闭深度思考",
-                    if (profile.supportsDisableThinking) "支持" else "不支持"
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.disable_deep_thinking"),
+                    if (profile.supportsDisableThinking) net.xinkong.furagent.shared.i18n.Localization.t("ui.supported") else net.xinkong.furagent.shared.i18n.Localization.t("ui.not_supported")
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(
@@ -1305,7 +1308,7 @@ private fun ModelProfileCard(
                         onClick = onEdit,
                         shape = RoundedCornerShape(AppRadius.SM),
                         modifier = Modifier.weight(1f)
-                    ) { Text("编辑") }
+                    ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.edit")) }
                     OutlinedButton(
                         onClick = onDelete,
                         shape = RoundedCornerShape(AppRadius.SM),
@@ -1313,7 +1316,7 @@ private fun ModelProfileCard(
                             contentColor = MaterialTheme.colorScheme.error
                         ),
                         modifier = Modifier.weight(1f)
-                    ) { Text("删除") }
+                    ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.delete")) }
                 }
             }
         }
@@ -1372,7 +1375,7 @@ private fun ModelPickerRow(
                 )
                 profiles.forEach { p ->
                     DropdownMenuItem(
-                        text = { Text(p.name.ifBlank { "未命名" }) },
+                        text = { Text(p.name.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.unnamed") }) },
                         onClick = {
                             menuOpen = false
                             onSelect(p.id)
@@ -1403,7 +1406,7 @@ private fun InfoRow(label: String, value: String) {
 }
 
 private fun maskKey(key: String): String {
-    if (key.isBlank()) return "未设置"
+    if (key.isBlank()) return net.xinkong.furagent.shared.i18n.Localization.t("common.not_set")
     if (key.length <= 8) return ".".repeat(key.length)
     return key.take(4) + ".".repeat((key.length - 8).coerceAtMost(20)) + key.takeLast(4)
 }

@@ -88,7 +88,10 @@ object BackupHelper {
             backupDir.resolve(MANIFEST).appendText(entryToJson(entry) + "\n")
             prune(backupDir)
             entry
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // 文件内容已写入但历史记录失败，用户会以为可回档实际无法回档。
+            // 记日志便于排查（不阻断写入本身）。
+            ToolLogger.log("BackupHelper", "备份历史记录写入失败：$originalPath（${e.javaClass.simpleName}: ${e.message}）")
             null
         }
     }

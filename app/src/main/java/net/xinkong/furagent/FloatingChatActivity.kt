@@ -38,6 +38,8 @@ import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.debounce
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.core.AgentRunner
@@ -50,6 +52,7 @@ import net.xinkong.furagent.ui.WorkProcessItemList
 import net.xinkong.furagent.ui.theme.AppRadius
 import net.xinkong.furagent.ui.theme.FurAgentTheme
 import java.util.*
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * 悬浮球点击后弹出的轻量对话窗口。
@@ -143,7 +146,7 @@ private fun FloatingChatScreen(onDismiss: () -> Unit) {
     }
 
     // 实时监听 AgentRunner 状态，更新历史
-    val snapshot by AgentRunner.snapshot.debounce(32).collectAsState(initial = AgentRunner.snapshot.value)
+    val snapshot by AgentRunner.snapshot.debounce(32.milliseconds).collectAsState(initial = AgentRunner.snapshot.value)
     LaunchedEffect(snapshot.history, snapshot.sessionId) {
         if (snapshot.history.isNotEmpty() && snapshot.sessionId == currentSessionId) {
             history = snapshot.history
@@ -156,6 +159,9 @@ private fun FloatingChatScreen(onDismiss: () -> Unit) {
             try {
                 listState.scrollToItem(history.size - 1)
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 AgentLogger.log(
                     "SYS",
                     "悬浮对话滚动失败：${e.javaClass.simpleName}: ${e.message}"
@@ -219,7 +225,7 @@ private fun FloatingChatScreen(onDismiss: () -> Unit) {
             SessionStore.save(
                 context,
                 Session(
-                    id = newId, title = "新会话",
+                    id = newId, title = net.xinkong.furagent.shared.i18n.Localization.t("session.new_chat"),
                     createdAt = System.currentTimeMillis(),
                     updatedAt = System.currentTimeMillis(),
                     messages = emptyList()
@@ -304,6 +310,9 @@ private fun FloatingChatScreen(onDismiss: () -> Unit) {
         ) {
             Column(
                 modifier = Modifier
+                    // edge-to-edge 下底部按钮会钻进手势导航栏；弹键盘时输入框会被盖住。
+                    .navigationBarsPadding()
+                    .imePadding()
                     .padding(12.dp)
                     .clip(RoundedCornerShape(AppRadius.XL))
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.98f))
@@ -326,7 +335,7 @@ private fun FloatingChatScreen(onDismiss: () -> Unit) {
                     IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
                         Icon(
                             Icons.Default.Close,
-                            contentDescription = "关闭",
+                            contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("common.close"),
                             modifier = Modifier.size(18.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -439,7 +448,7 @@ private fun FloatingChatScreen(onDismiss: () -> Unit) {
                     ) {
                         Icon(
                             Icons.Default.Mic,
-                            contentDescription = "语音输入",
+                            contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.voice_input"),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }

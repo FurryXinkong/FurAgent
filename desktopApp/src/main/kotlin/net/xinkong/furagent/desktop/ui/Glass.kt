@@ -37,9 +37,9 @@ import dev.chrisbanes.haze.rememberHazeState
 import net.xinkong.furagent.desktop.ui.theme.Radius
 import net.xinkong.furagent.desktop.ui.theme.Shadow
 import net.xinkong.furagent.shared.icons.Icons
-import net.xinkong.furagent.shared.ui.applyStreamingGradient
 import net.xinkong.furagent.shared.util.ComposeMarkdownRenderer
 import net.xinkong.furagent.shared.util.MarkdownColors
+import net.xinkong.furagent.shared.util.StreamingMarkdownRenderer
 import java.awt.Point
 
 // 颜色访问器
@@ -656,7 +656,7 @@ fun SidebarToggleButton(expanded: Boolean, onClick: () -> Unit) {
     ) {
         Icon(
             if (expanded) Icons.AutoMirrored.Filled.MenuOpen else Icons.Default.Menu,
-            contentDescription = if (expanded) "折叠侧边栏" else "展开侧边栏",
+            contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("ui.collapse_sidebar") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand_sidebar"),
             tint = TextSecondary(), modifier = Modifier.size(18.dp)
         )
     }
@@ -732,7 +732,7 @@ private fun WindowControlButton(kind: WindowControlKind, onClick: () -> Unit) {
         when (kind) {
             WindowControlKind.MINIMIZE -> Box(Modifier.width(10.dp).height(1.dp).background(fg))
             WindowControlKind.MAXIMIZE -> Box(Modifier.size(9.dp).border(1.dp, fg, RoundedCornerShape(Radius.HAIRLINE)))
-            WindowControlKind.CLOSE -> Icon(Icons.Default.Close, "关闭", tint = fg, modifier = Modifier.size(14.dp))
+            WindowControlKind.CLOSE -> Icon(Icons.Default.Close, net.xinkong.furagent.shared.i18n.Localization.t("ui.close"), tint = fg, modifier = Modifier.size(14.dp))
         }
     }
 }
@@ -768,12 +768,13 @@ fun rememberDialogEnter(): Modifier {
 @Composable
 fun GlassDialog(
     title: String, onDismiss: () -> Unit, width: Dp = 480.dp,
+    dismissOnOutside: Boolean = true,
     content: @Composable ColumnScope.() -> Unit, actions: @Composable RowScope.() -> Unit
 ) {
     val enter = rememberDialogEnter()
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (dismissOnOutside) onDismiss() },
         containerColor = CardColor(), titleContentColor = TextPrimary(), textContentColor = TextSecondary(),
         shape = RoundedCornerShape(Radius.MD),
         title = {
@@ -804,8 +805,9 @@ fun GlassDialog(
 
 @Composable
 fun ConfirmDialog(
-    title: String, message: String, confirmText: String = "确定",
-    dismissText: String = "取消", danger: Boolean = false,
+    title: String, message: String, confirmText: String = net.xinkong.furagent.shared.i18n.Localization.t("ui.ok"),
+    dismissText: String = net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), danger: Boolean = false,
+    extraContent: @Composable ColumnScope.() -> Unit = {},
     onConfirm: () -> Unit, onDismiss: () -> Unit
 ) {
     val enter = rememberDialogEnter()
@@ -820,8 +822,9 @@ fun ConfirmDialog(
             }
         },
         text = {
-            Box(enter) {
+            Column(Modifier.then(enter)) {
                 Text(message, fontSize = 13.sp, lineHeight = 20.sp)
+                extraContent()
             }
         },
         confirmButton = {
@@ -853,7 +856,7 @@ fun InfoDialog(title: String, message: String, onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("知道了", color = AccentColor(), fontWeight = FontWeight.SemiBold)
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.got_it_2"), color = AccentColor(), fontWeight = FontWeight.SemiBold)
             }
         }
     )
@@ -878,22 +881,28 @@ fun MarkdownText(
     lineHeight: androidx.compose.ui.unit.TextUnit = 15.sp * 1.4f,
     onLinkClick: ((String) -> Unit)? = null,
     maxLines: Int = Int.MAX_VALUE,
-    plainText: Boolean = false
+    plainText: Boolean = false,
+    onCopyCode: ((String) -> Unit)? = null
 ) {
     val linkColor = AccentColor()
     val codeBg = CardStrongColor()
 
     if (plainText) {
-        // 流式输出：渐变纯文本
-        val annotated = remember(text, color) { applyStreamingGradient(text, color) }
-        Text(
-            annotated,
-            modifier,
-            fontSize = fontSize,
-            lineHeight = lineHeight,
-            color = color,
-            maxLines = maxLines,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+        // 流式输出：按行增量渲染 Markdown，已换行部分用块级缓存，
+        // 只有当前未完成的做轻量行内样式——边出边看，又不会每字符全量解析。
+        val dividerColor = BorderSubtle()
+        val streamColors = remember(color, linkColor, codeBg, dividerColor) {
+            MarkdownColors(
+                textColor = color, linkColor = linkColor, codeBg = codeBg,
+                quoteColor = color.copy(alpha = 0.4f),
+                dividerColor = dividerColor, tableBorderColor = dividerColor
+            )
+        }
+        StreamingMarkdownRenderer(
+            text = text,
+            colors = streamColors,
+            modifier = modifier,
+            maxLines = maxLines
         )
     } else {
         // 富文本：组件化渲染
@@ -917,7 +926,8 @@ fun MarkdownText(
             colors = mdColors,
             modifier = modifier,
             onLinkClick = onLinkClick,
-            maxLines = maxLines
+            maxLines = maxLines,
+            onCopyCode = onCopyCode
         )
     }
 }

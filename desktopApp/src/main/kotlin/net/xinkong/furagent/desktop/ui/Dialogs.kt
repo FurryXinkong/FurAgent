@@ -7,7 +7,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import net.xinkong.furagent.shared.icons.Icons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,6 +21,7 @@ import net.xinkong.furagent.desktop.data.Workflow
 import net.xinkong.furagent.desktop.data.WorkflowStep
 import net.xinkong.furagent.desktop.tools.DesktopTools
 import net.xinkong.furagent.desktop.ui.theme.Radius
+import net.xinkong.furagent.shared.icons.Icons
 import java.util.*
 
 // 统一 OutlinedTextField 配色（批次 17 色板统一）
@@ -72,7 +72,7 @@ fun WorkflowEditorDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(Radius.DIALOG),
         containerColor = MaterialTheme.colorScheme.surface,
-        title = { Text(if (initial == null) "新建工作流" else "编辑工作流") },
+        title = { Text(if (initial == null) net.xinkong.furagent.shared.i18n.Localization.t("ui.new_workflow") else net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_workflow")) },
         text = {
             Column(
                 modifier = Modifier
@@ -82,7 +82,7 @@ fun WorkflowEditorDialog(
             ) {
                 OutlinedTextField(
                     value = name, onValueChange = { name = it; errorMsg = null },
-                    label = { Text("名称") },
+                    label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.name")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(Radius.SM),
@@ -90,7 +90,7 @@ fun WorkflowEditorDialog(
                 )
                 OutlinedTextField(
                     value = description, onValueChange = { description = it },
-                    label = { Text("说明（可选）") },
+                    label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.description_optional")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(Radius.SM),
@@ -98,8 +98,8 @@ fun WorkflowEditorDialog(
                 )
                 OutlinedTextField(
                     value = paramsText, onValueChange = { paramsText = it },
-                    label = { Text("参数名（逗号分隔，可选）") },
-                    placeholder = { Text("例如：app_name, delay") },
+                    label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.param_names_comma_separated_optional")) },
+                    placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_app_name_delay")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(Radius.SM),
@@ -107,7 +107,7 @@ fun WorkflowEditorDialog(
                 )
 
                 Text(
-                    "步骤（从上往下执行）",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.steps_executed_top_to_bottom"),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -157,7 +157,7 @@ fun WorkflowEditorDialog(
                         ) {
                             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("添加步骤")
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_step"))
                         }
                     }
                 }
@@ -170,10 +170,10 @@ fun WorkflowEditorDialog(
         confirmButton = {
             TextButton(onClick = {
                 if (name.isBlank()) {
-                    errorMsg = "名称不能为空"; return@TextButton
+                    errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.name_cannot_be_empty"); return@TextButton
                 }
                 if (steps.isEmpty()) {
-                    errorMsg = "至少需要一个步骤"; return@TextButton
+                    errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.at_least_one_step_is_required"); return@TextButton
                 }
                 val params = paramsText.split(',').map { it.trim() }.filter { it.isNotBlank() }
                 onSave(
@@ -185,10 +185,10 @@ fun WorkflowEditorDialog(
                         steps = steps
                     )
                 )
-            }) { Text("保存") }
+            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.save")) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
         }
     )
 
@@ -271,7 +271,7 @@ private fun StepCard(
                 ) {
                     Icon(
                         Icons.Default.KeyboardArrowUp,
-                        contentDescription = "上移",
+                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.move_up"),
                         modifier = Modifier.size(16.dp)
                     )
                 }
@@ -282,7 +282,7 @@ private fun StepCard(
                 ) {
                     Icon(
                         Icons.Default.KeyboardArrowDown,
-                        contentDescription = "下移",
+                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.move_down"),
                         modifier = Modifier.size(16.dp)
                     )
                 }
@@ -290,7 +290,7 @@ private fun StepCard(
             IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
                 Icon(
                     Icons.Default.Delete,
-                    contentDescription = "删除",
+                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"),
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(16.dp)
                 )
@@ -341,11 +341,11 @@ private fun describeStep(step: WorkflowStep): StepInfo {
 }
 
 private fun stepTypeLabel(type: String): String = when (type) {
-    "call" -> "调用工具"
-    "condition" -> "条件分支"
-    "loop" -> "循环"
-    "delay" -> "延时"
-    "set_var" -> "设置变量"
+    "call" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.call_tool")
+    "condition" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.condition_branch")
+    "loop" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.loop")
+    "delay" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.delay")
+    "set_var" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.set_variable")
     else -> type
 }
 
@@ -380,7 +380,7 @@ fun StepEditorDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(Radius.DIALOG),
         containerColor = MaterialTheme.colorScheme.surface,
-        title = { Text("编辑步骤") },
+        title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_step")) },
         text = {
             Column(
                 modifier = Modifier
@@ -389,11 +389,11 @@ fun StepEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StepTypeChip("调用", "call", stepType) { stepType = it }
-                    StepTypeChip("条件", "condition", stepType) { stepType = it }
-                    StepTypeChip("循环", "loop", stepType) { stepType = it }
-                    StepTypeChip("延时", "delay", stepType) { stepType = it }
-                    StepTypeChip("变量", "set_var", stepType) { stepType = it }
+                    StepTypeChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.call"), "call", stepType) { stepType = it }
+                    StepTypeChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.condition"), "condition", stepType) { stepType = it }
+                    StepTypeChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.loop"), "loop", stepType) { stepType = it }
+                    StepTypeChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.delay"), "delay", stepType) { stepType = it }
+                    StepTypeChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.variable"), "set_var", stepType) { stepType = it }
                 }
 
                 when (stepType) {
@@ -407,20 +407,20 @@ fun StepEditorDialog(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = conditionExpr, onValueChange = { conditionExpr = it },
-                                label = { Text("条件表达式") },
-                                placeholder = { Text("例如 contains:成功") },
+                                label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.condition_expression")) },
+                                placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_contains_success")) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(Radius.SM),
                                 colors = workflowDialogFieldColors()
                             )
                             Text(
-                                "支持 contains:x / notContains:x / startsWith:x / endsWith:x / equals:x / matches:regex / isEmpty / isNotEmpty",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.supports_contains_x_notcontains_x_startswith_x_endswith_x_eq"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             BranchEditor(
-                                label = "满足时执行",
+                                label = net.xinkong.furagent.shared.i18n.Localization.t("ui.run_when_matched"),
                                 steps = trueBranch,
                                 onAdd = {
                                     editingBranch = "true"
@@ -451,7 +451,7 @@ fun StepEditorDialog(
                                 }
                             )
                             BranchEditor(
-                                label = "不满足时执行",
+                                label = net.xinkong.furagent.shared.i18n.Localization.t("ui.run_when_not_matched"),
                                 steps = falseBranch,
                                 onAdd = {
                                     editingBranch = "false"
@@ -487,8 +487,8 @@ fun StepEditorDialog(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = loopVar, onValueChange = { loopVar = it },
-                                label = { Text("循环变量名") },
-                                placeholder = { Text("例如 item") },
+                                label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.loop_variable_name")) },
+                                placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_item")) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(Radius.SM),
@@ -496,9 +496,9 @@ fun StepEditorDialog(
                             )
                             OutlinedTextField(
                                 value = loopItems, onValueChange = { loopItems = it },
-                                label = { Text("遍历项") },
+                                label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.items_to_iterate")) },
                                 placeholder = {
-                                    Text("a,b,c 或 1..5 或 " + $$"$listVar")
+                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.a_b_c_or_1_5_or") + $$"$listVar")
                                 },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
@@ -506,7 +506,7 @@ fun StepEditorDialog(
                                 colors = workflowDialogFieldColors()
                             )
                             BranchEditor(
-                                label = "循环体",
+                                label = net.xinkong.furagent.shared.i18n.Localization.t("ui.loop_body"),
                                 steps = loopBody,
                                 onAdd = {
                                     editingBranch = "loop"
@@ -542,7 +542,7 @@ fun StepEditorDialog(
                         OutlinedTextField(
                             value = delayText,
                             onValueChange = { delayText = it.filter { c -> c.isDigit() } },
-                            label = { Text("等待秒数") },
+                            label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.wait_seconds")) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(Radius.SM),
@@ -553,7 +553,7 @@ fun StepEditorDialog(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = varName, onValueChange = { varName = it },
-                                label = { Text("变量名") },
+                                label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.variable_name")) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(Radius.SM),
@@ -563,7 +563,7 @@ fun StepEditorDialog(
                                 value = varValue, onValueChange = { varValue = it },
                                 label = { Text("值") },
                                 placeholder = {
-                                    Text("可以是字面值或 " + $$"$prev 引用上一步结果")
+                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.can_be_a_literal_or") + $$"$prev 引用上一步结果")
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                                 minLines = 2,
@@ -607,10 +607,10 @@ fun StepEditorDialog(
                     else -> initial
                 }
                 onSave(newStep)
-            }) { Text("确定") }
+            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.ok")) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
         }
     )
 
@@ -727,7 +727,7 @@ private fun BranchEditor(
         TextButton(onClick = onAdd, contentPadding = PaddingValues(0.dp)) {
             Icon(Icons.Default.Add, null, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(4.dp))
-            Text("添加", fontSize = 12.sp)
+            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add"), fontSize = 12.sp)
         }
     }
 }
@@ -746,7 +746,7 @@ private fun CallStepForm(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "工具",
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.tools"),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -757,7 +757,7 @@ private fun CallStepForm(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    toolName.ifBlank { "选择工具" },
+                    toolName.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.select_tool_2") },
                     modifier = Modifier.weight(1f),
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -781,7 +781,7 @@ private fun CallStepForm(
         }
 
         Text(
-            "参数",
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.parameters_2"),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -795,7 +795,7 @@ private fun CallStepForm(
                     onValueChange = { newK ->
                         onArgsChange(argsList.toMutableList().also { it[idx] = newK to v })
                     },
-                    label = { Text("参数名") },
+                    label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.parameter_name")) },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(Radius.SM),
@@ -828,7 +828,7 @@ private fun CallStepForm(
         ) {
             Icon(Icons.Default.Add, null, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(4.dp))
-            Text("添加参数", fontSize = 12.sp)
+            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_parameter"), fontSize = 12.sp)
         }
 
         Text(

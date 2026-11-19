@@ -35,50 +35,74 @@ object ImagePathExtractor {
         RegexOption.IGNORE_CASE
     )
 
+    /** 单次最多探测多少个候选路径：工具输出里塞满路径时不至于把文件系统打爆。 */
+    private const val MAX_CANDIDATES = 24
+
+    /** 远程 URL 整体抹掉，避免 https://x.com/a.png 被当成 "/x.com/a.png" 去探测本地盘。 */
+    private val REMOTE_URL = Regex(
+        """(?i)(?:https?|ftp|ws|wss|sse)://[^\s)）"'`<>]+"""
+    )
+
+    private data class Exists(val value: Boolean, val at: Long)
+
+    /**
+     * File.exists() 结果缓存。
+     * true 长期有效；false 只留 15s —— 图片常常是 AI 刚生成的，
+     * 把「不存在」永久缓存会导致后来生成的图片永远不显示。
+     */
+    private val existsCache = java.util.concurrent.ConcurrentHashMap<String, Exists>()
+    private const val MISS_TTL_MS = 15_000L
+
+    /** 只允许本地绝对路径 + 图片后缀，URL / UNC / 网络盘一律不碰文件系统。 */
+    private fun isSafeLocal(p: String): Boolean {
+        if (p.isBlank() || p.length > 512) return false
+        if (p.contains("://")) return false
+        if (p.startsWith("//") || p.startsWith("\\\\")) return false
+        if (!IMAGE_EXT_REGEX.containsMatchIn(p)) return false
+        return p.startsWith("/") || WINDOWS_ABS.containsMatchIn(p)
+    }
+
+    private fun existsCached(p: String): Boolean {
+        val now = System.currentTimeMillis()
+        val hit = existsCache[p]
+        if (hit != null && (hit.value || now - hit.at < MISS_TTL_MS)) return hit.value
+        val v = try {
+            val f = File(p)
+            f.exists() && f.isFile
+        } catch (_: Exception) {
+            false
+        }
+        if (existsCache.size > 2048) existsCache.clear()
+        existsCache[p] = Exists(v, now)
+        return v
+    }
+
     fun extract(content: String): List<String> {
         if (content.isBlank()) return emptyList()
+        // 远程 URL 先整体替换成空格；Markdown ![](https://...) 也就不再命中。
+        val scan = REMOTE_URL.replace(content, " ")
         val out = linkedSetOf<String>()
+        var probed = 0
 
-        // Markdown ![alt](path)
-        // 路径里可能含括号（如 https://x.com/(y)/a.png），所以不能简单用 [^)]+，
-        // 改用平衡括号匹配：允许一层嵌套括号。
-        val mdRegex = Regex("""!\[[^\]]*]\(((?:[^()\s]|\([^()\s]*\))+)\)""")
-        mdRegex.findAll(content).forEach { m ->
-            val p = m.groupValues[1].trim()
-            if (p.isNotBlank() && IMAGE_EXT_REGEX.containsMatchIn(p)) {
-                out.add(p.removePrefix("file://"))
-            }
+        fun take(raw: String) {
+            if (probed >= MAX_CANDIDATES) return
+            val p = raw.trim().trim('`', '*', '"', '\'').removePrefix("file://")
+            if (!isSafeLocal(p)) return
+            probed++
+            if (existsCached(p)) out.add(p)
         }
+
+        // Markdown ![alt](path)：允许一层嵌套括号
+        val mdRegex = Regex("""!\[[^\]]*]\(((?:[^()\s]|\([^()\s]*\))+)\)""")
+        mdRegex.findAll(scan).forEach { m -> take(m.groupValues[1]) }
 
         // 独立成行的绝对路径
-        content.lineSequence().forEach { rawLine ->
-            val line = rawLine.trim().trim('`', '*', '"', '\'')
-            if (line.isBlank()) return@forEach
-            val cleaned = line.removePrefix("file://")
-            val isAbs = cleaned.startsWith("/") || WINDOWS_ABS.containsMatchIn(cleaned)
-            if (isAbs && IMAGE_EXT_REGEX.containsMatchIn(cleaned)) {
-                try {
-                    val f = File(cleaned)
-                    if (f.exists() && f.isFile) out.add(cleaned)
-                } catch (_: Exception) {
-                    // 路径检查失败，跳过
-                }
-            }
-        }
+        scan.lineSequence().forEach { line -> take(line) }
 
-        // 行内嵌的绝对路径（如“已生成图片：D:\a.png（12KB）”）。
-        // 只对尚未命中的行做，避免重复。
-        content.lineSequence().forEach { rawLine ->
+        // 行内嵌的绝对路径（如「已生成图片：D:\a.png（12KB）」）
+        scan.lineSequence().forEach { rawLine ->
             if (rawLine.isBlank()) return@forEach
-            INLINE_ABS.findAll(rawLine).forEach { m ->
-                val p = m.value.removePrefix("file://")
-                try {
-                    val f = File(p)
-                    if (f.exists() && f.isFile) out.add(p)
-                } catch (_: Exception) {
-                    // 路径检查失败，跳过
-                }
-            }
+            INLINE_ABS.findAll(rawLine).forEach { m -> take(m.value) }
         }
 
         return out.toList()

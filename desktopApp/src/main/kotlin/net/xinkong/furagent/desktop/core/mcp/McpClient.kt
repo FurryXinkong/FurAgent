@@ -1,8 +1,6 @@
 package net.xinkong.furagent.desktop.core.mcp
 
 import kotlinx.coroutines.*
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +19,8 @@ import java.io.BufferedWriter
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -109,6 +109,9 @@ class McpClient(val config: McpServerConfig) {
                 "[${config.name}] 已连接（${config.transport}，协议 $negotiatedVersion），工具 ${_tools.value.size} 个"
             )
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             DesktopLogger.error("MCP", "[${config.name}] 连接失败：${e.message}")
             disconnect()
             _state.value = State.Error(e.message ?: "连接失败")
@@ -330,6 +333,9 @@ class McpClient(val config: McpServerConfig) {
                         refreshTools()
                         DesktopLogger.info("MCP", "[${config.name}] 工具列表已刷新：${_tools.value.size} 个")
                     } catch (e: Exception) {
+                        if (e is CancellationException) {
+                            ensureActive()
+                        }
                         DesktopLogger.warn("MCP", "[${config.name}] 刷新工具列表失败：${e.message}")
                     }
                 }
@@ -406,6 +412,9 @@ class McpClient(val config: McpServerConfig) {
             val out = sb.toString().trim().ifBlank { "(空)" }
             if (isError) ToolResult.fail(out) else ToolResult.ok(out)
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             ToolResult.fail("MCP 调用失败：${e.message}")
         }
     }

@@ -49,9 +49,14 @@ enum class WorkMode(
          * AUTO 一律给 AGENT（全工具），意图判断完全交给 AI 与任务清单协议。
          * 只有用户显式锁定 plan/ask 时才改变行为。
          */
-        fun resolve(setting: String, @Suppress("UNUSED_PARAMETER") lastUserText: String = ""): WorkMode {
-            val forced = fromId(setting)
-            return if (forced == AUTO) AGENT else forced
+        fun resolve(
+            setting: String,
+            lastUserText: String = ""
+        ): WorkMode {
+            // 双端设置页已移除模式选择：永远只有「自动」（全工具 + AI 自主任务清单）。
+            // 保留参数只为兼容调用点与日志；旧配置里残留的 plan/ask 一律忽略，
+            // 避免老用户升级后被锁死在不能调用工具的模式里。
+            return AGENT
         }
     }
 }

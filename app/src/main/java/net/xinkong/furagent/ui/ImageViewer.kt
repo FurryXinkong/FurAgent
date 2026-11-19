@@ -4,16 +4,14 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import net.xinkong.furagent.shared.icons.Icons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,10 +22,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import net.xinkong.furagent.shared.icons.Icons
 
 /**
  * 内置图片查看器。
@@ -78,7 +78,7 @@ fun ImageViewerDialog(path: String, onDismiss: () -> Unit) {
                 }
                 state.isFailure || state.getOrNull() == null -> {
                     androidx.compose.material3.Text(
-                        text = "图片加载失败：$path",
+                        text = net.xinkong.furagent.shared.i18n.Localization.t("ui.failed_to_load_image_p_p1", path),
                         color = Color.White
                     )
                 }
@@ -103,10 +103,42 @@ fun ImageViewerDialog(path: String, onDismiss: () -> Unit) {
                 }
             }
 
+            // 顶部状态条：缩放百分比 + 重置（与桌面端查看器对齐）。
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(16.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "${(scale * 100).toInt()}%",
+                    color = Color.White,
+                    fontSize = 13.sp
+                )
+                if (scale != 1f || offsetX != 0f || offsetY != 0f) {
+                    Spacer(modifier = Modifier.size(12.dp))
+                    Text(
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.reset"),
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        modifier = Modifier.clickable {
+                            scale = 1f
+                            offsetX = 0f
+                            offsetY = 0f
+                        }
+                    )
+                }
+            }
+
             IconButton(
                 onClick = onDismiss,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
+                    .statusBarsPadding()
                     .padding(16.dp)
                     .size(40.dp)
                     .clip(CircleShape)
@@ -114,7 +146,7 @@ fun ImageViewerDialog(path: String, onDismiss: () -> Unit) {
             ) {
                 Icon(
                     Icons.Default.Close,
-                    contentDescription = "关闭",
+                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.close"),
                     tint = Color.White
                 )
             }

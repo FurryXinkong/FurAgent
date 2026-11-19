@@ -1,9 +1,10 @@
 package net.xinkong.furagent.shared.ui
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.*
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -63,7 +64,8 @@ private fun parseChart(body: String): ChartData? {
 }
 
 /** 把富内容块从正文里去掉，避免 Markdown 又把原始代码块显示一遍。 */
-fun stripInlineBlocks(text: String): String = CHART.replace(PlanTasks.strip(text), "").trim()
+fun stripInlineBlocks(text: String): String =
+    CHART.replace(PlanTasks.strip(PlanTasks.stripStreaming(text)), "").trim()
 
 @Composable
 fun InlineBlocks(content: String, modifier: Modifier = Modifier) {
@@ -98,25 +100,33 @@ fun InlineBlocks(content: String, modifier: Modifier = Modifier) {
 fun TaskProgressBanner(
     historyTexts: List<String>,
     sessionKey: String = "",
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** AI 正在等用户答复（请示/卡点）——横幅要提示用户去回复，否则清单会永远停在「待确认」。 */
+    waitingForUser: Boolean = false
 ) {
     val parsed = remember(historyTexts) { PlanTasks.latestForUi(historyTexts) }
+    val waiting = remember(historyTexts) { PlanTasks.isWaitingForUserInHistory(historyTexts) } || waitingForUser
 
     // 粘滞：只在解析到新清单时更新；解析不到时保持上一次进度。
     var sticky by remember(sessionKey) { mutableStateOf<List<PlanTasks.Task>>(emptyList()) }
     LaunchedEffect(sessionKey, parsed) {
         if (parsed.isNotEmpty()) sticky = parsed
     }
-    val tasks = if (parsed.isNotEmpty()) parsed else sticky
+    // sessionKey 为空（新会话未落库）时禁用粘滞：两个不同会话都传 "" 会串台。
+    val tasks = if (sessionKey.isBlank()) parsed
+        else if (parsed.isNotEmpty()) parsed else sticky
     if (tasks.isEmpty()) return
+    // 粘滞清单必须能手动收起：取消 / 改需求后旧进度不该一直挂着。
+    // 用内容签名而不是布尔值：AI 输出新清单时签名变化，横幅会重新出现。
+    val signature = tasks.joinToString("|") { "${it.status.name}:${it.title}" }
+    var dismissedSignature by remember(sessionKey) { mutableStateOf<String?>(null) }
+    // 历史提交新消息后重置关闭状态：否则同签名的新任务永远被拦住。
+    LaunchedEffect(historyTexts) { dismissedSignature = null }
+    if (signature == dismissedSignature) return
 
-    // 关闭判定只认「清单内容」，不认状态：任务每轮把 [ ] 改成 [x] 时
-    // 不该把用户手动关掉的进度条又弹出来；只有出现一份不同的新清单才重现。
-    // 展开状态同理，不随每轮进度刷新被重置。
-    val planKey = remember(tasks) { tasks.joinToString("|") { it.title } }
+    // 清单常驻显示，但用户可以点 × 收起；AI 输出新清单（签名变化）时会自动重现。
+    // 任务取消 / 改需求由提示词层的 PlanTasks.resumePrompt 让 AI 重新规划。
     var expanded by remember(sessionKey) { mutableStateOf(false) }
-    var dismissedKey by remember(sessionKey) { mutableStateOf("") }
-    if (dismissedKey == planKey) return
 
     val total = tasks.size
     val done = tasks.count { it.status == PlanTasks.Status.DONE }
@@ -124,11 +134,23 @@ fun TaskProgressBanner(
     val current = tasks.firstOrNull { it.status == PlanTasks.Status.DOING }
         ?: tasks.firstOrNull { it.status == PlanTasks.Status.PENDING }
     val ratio = if (total > 0) done.toFloat() / total else 0f
+    // 进度条平滑推进：每完成一项不再硬跳，300ms 补间。
+    val animatedRatio by animateFloatAsState(
+        targetValue = ratio,
+        animationSpec = tween(300, easing = FastOutSlowInEasing),
+        label = "taskProgress"
+    )
 
     val shape = RoundedCornerShape(12.dp)
     val bg = MaterialTheme.colorScheme.surfaceContainerHigh
     val borderColor = MaterialTheme.colorScheme.outlineVariant
-    val accent = if (allDone) Color(0xFF2E9E5B) else MaterialTheme.colorScheme.primary
+    // 等待用户答复时用醒目的橙色，提示『这项卡在你这里』而不是普通进行中。
+    val waitingAmber = Color(0xFFF5A623)
+    val accent = when {
+        waiting -> waitingAmber
+        allDone -> Color(0xFF2E9E5B)
+        else -> MaterialTheme.colorScheme.primary
+    }
     val onSurface = MaterialTheme.colorScheme.onSurface
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val track = MaterialTheme.colorScheme.surfaceVariant
@@ -147,12 +169,17 @@ fun TaskProgressBanner(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                if (allDone) "✓ 全部完成" else "任务  $done/$total",
+                when {
+                    waiting -> net.xinkong.furagent.shared.i18n.Localization.t("ui.waiting_for_your_reply")
+                    allDone -> net.xinkong.furagent.shared.i18n.Localization.t("ui.all_done")
+                    else -> "任务  $done/$total"
+                },
                 fontSize = 12.sp,
                 color = accent
             )
             Text(
-                text = current?.let { "▶ ${it.title}" } ?: "全部完成",
+                text = if (waiting) net.xinkong.furagent.shared.i18n.Localization.t("ui.reply_to_ai_in_the_chat_to_continue_the_task")
+                       else current?.let { "▶ ${it.title}" } ?: net.xinkong.furagent.shared.i18n.Localization.t("ui.all_done_2"),
                 fontSize = 11.sp,
                 color = muted,
                 maxLines = 1,
@@ -160,15 +187,15 @@ fun TaskProgressBanner(
                 modifier = Modifier.weight(1f)
             )
             Text(
-                if (expanded) "收起" else "展开",
+                if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                 fontSize = 11.sp,
                 color = accent
             )
             Text(
                 "×",
-                fontSize = 13.sp,
+                fontSize = 15.sp,
                 color = muted,
-                modifier = Modifier.clickable { dismissedKey = planKey }
+                modifier = Modifier.clickable { dismissedSignature = signature }
             )
         }
         Spacer(Modifier.height(7.dp))
@@ -177,12 +204,18 @@ fun TaskProgressBanner(
             drawRect(
                 color = accent,
                 topLeft = Offset.Zero,
-                size = Size(size.width * ratio, size.height)
+                size = Size(size.width * animatedRatio, size.height)
             )
         }
-        if (expanded) {
-            Spacer(Modifier.height(8.dp))
-            TaskLines(tasks)
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(animationSpec = tween(220)) + fadeIn(tween(160)),
+            exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(tween(140))
+        ) {
+            Column {
+                Spacer(Modifier.height(8.dp))
+                TaskLines(tasks)
+            }
         }
     }
 }
@@ -192,7 +225,10 @@ private fun TaskLines(tasks: List<PlanTasks.Task>) {
     val done = Color(0xFF34C759)
     val doing = MaterialTheme.colorScheme.primary
     val pending = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(
+        modifier = Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
         tasks.forEach { task ->
             val mark = when (task.status) {
                 PlanTasks.Status.DONE -> "✓"
@@ -204,7 +240,10 @@ private fun TaskLines(tasks: List<PlanTasks.Task>) {
                 PlanTasks.Status.DOING -> doing
                 PlanTasks.Status.PENDING -> pending
             }
-            Text("$mark  ${task.title}", fontSize = 12.sp, color = color)
+            Text(
+                "$mark  ${task.title}", fontSize = 12.sp, color = color,
+                maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

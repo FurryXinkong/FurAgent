@@ -1,7 +1,9 @@
 package net.xinkong.furagent.desktop.system
 
 import net.xinkong.furagent.desktop.data.DesktopPaths
+import net.xinkong.furagent.desktop.data.DesktopSessionStore
 import net.xinkong.furagent.desktop.system.TempCleaner.PROTECTED_NAMES
+import net.xinkong.furagent.shared.util.ImagePathExtractor
 import java.io.File
 import java.util.*
 import java.util.concurrent.TimeUnit
@@ -86,19 +88,21 @@ object TempCleaner {
         if (days <= 0) return Result(0, 0L, 0, 0)
 
         val cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days.toLong())
+        // 截图豁免：聊天记录还引用着的截图保留；会话删了、没人引用了就随 temp 正常清理。
+        val referenced = collectReferencedImagePaths()
 
-        // temp/：除受保护文件外全部清理
+        // temp/：除受保护文件与"仍被引用的截图"外全部清理
         val r1 = cleanupDir(
             dir = DesktopPaths.tempDir(),
             cutoff = cutoff,
-            shouldDelete = { name -> !isProtected(name) }
+            shouldDelete = { file -> !isProtected(file.name) && !isExemptScreenshot(file, referenced) }
         )
 
         // received/：只清 .part 残留（HttpFileServer 上传/下载中途中断留下的）
         val r2 = cleanupDir(
             dir = DesktopPaths.receivedDir(),
             cutoff = cutoff,
-            shouldDelete = { name -> name.endsWith(".part", ignoreCase = true) }
+            shouldDelete = { file -> file.name.endsWith(".part", ignoreCase = true) }
         )
 
         val total = Result(
@@ -130,23 +134,80 @@ object TempCleaner {
     fun generatedUsage(): Pair<Int, Long> {
         val dir = DesktopPaths.tempDir()
         if (!dir.exists()) return 0 to 0L
+        val referenced = collectReferencedImagePaths()
         var count = 0
         var bytes = 0L
-        dir.listFiles()?.forEach { f ->
-            if (f.isFile && !isProtected(f.name)) {
-                count++
-                bytes += f.length()
+        fun walk(d: File) {
+            d.listFiles()?.forEach { f ->
+                when {
+                    f.isDirectory -> walk(f)
+                    f.isFile && !isProtected(f.name) && !isExemptScreenshot(f, referenced) -> {
+                        count++
+                        bytes += f.length()
+                    }
+                }
             }
         }
+        walk(dir)
         return count to bytes
     }
 
     // 内部实现
 
+    /**
+     * 扫描所有会话的全部消息正文，提取仍被引用的图片绝对路径（规范化）。
+     * 截图路径写在消息文本里（工具返回「已截图：路径」或 Markdown ![](path)），
+     * 复用双端共用的 ImagePathExtractor，覆盖各种写法。
+     * 任何异常都返回空集——保守起见：扫不出来时按默认时间规则清理（不会导致 temp 无限膨胀）。
+     */
+    private fun collectReferencedImagePaths(): Set<String> {
+        val out = HashSet<String>()
+        // 目录规范化前，旧消息里的截图路径指向 ~/.furagent/screenshots/；
+        // 迁移后文件已复制到 temp/screenshots/，但消息文本不会自动改。
+        // 把引用到旧目录的路径同时映射到新目录，避免新位置的截图被误判为"无人引用"而删除。
+        val oldShots = File(DesktopPaths.rootDir(), "screenshots").absolutePath.replace('\\', '/')
+        val newShots = DesktopPaths.screenshotsDir().absolutePath.replace('\\', '/')
+        try {
+            for (meta in DesktopSessionStore.list()) {
+                val s = DesktopSessionStore.load(meta.id) ?: continue
+                for (m in s.messages) {
+                    if (m.content.isBlank()) continue
+                    ImagePathExtractor.extract(m.content).forEach { raw ->
+                        val norm = File(raw).absolutePath.replace('\\', '/')
+                        out.add(normalizePath(norm))
+                        if (norm.startsWith("$oldShots/")) {
+                            out.add(normalizePath(newShots + norm.removePrefix(oldShots)))
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            DesktopLogger.warn("TempCleaner", "扫描截图引用失败，按默认规则清理：${e.message}")
+            return emptySet()
+        }
+        return out
+    }
+
+    /** 路径规范化：绝对路径 + 统一分隔符 + 小写（Windows 大小写不敏感）。 */
+    private fun normalizePath(p: String): String = try {
+        File(p).absoluteFile.canonicalPath.replace('\\', '/').lowercase(Locale.ROOT)
+    } catch (_: Throwable) {
+        File(p).absolutePath.replace('\\', '/').lowercase(Locale.ROOT)
+    }
+
+    /** 截图文件是否被聊天记录引用（在 screenshots 子目录内才需要判断）。 */
+    private fun isExemptScreenshot(file: File, referenced: Set<String>): Boolean {
+        if (referenced.isEmpty()) return false
+        val shotsDir = DesktopPaths.screenshotsDir().absolutePath.replace('\\', '/')
+        val p = file.absolutePath.replace('\\', '/')
+        if (!p.startsWith("$shotsDir/")) return false
+        return normalizePath(file.absolutePath) in referenced
+    }
+
     private fun cleanupDir(
         dir: File,
         cutoff: Long,
-        shouldDelete: (name: String) -> Boolean
+        shouldDelete: (file: File) -> Boolean
     ): Result {
         if (!dir.exists() || !dir.isDirectory) return Result(0, 0L, 0, 0)
 
@@ -170,7 +231,7 @@ object TempCleaner {
                     continue
                 }
                 if (!f.isFile) continue
-                if (!shouldDelete(f.name)) { skipped++; continue }
+                if (!shouldDelete(f)) { skipped++; continue }
                 if (f.lastModified() >= cutoff) { skipped++; continue }
                 val size = f.length()
                 if (f.delete()) {

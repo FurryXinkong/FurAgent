@@ -12,7 +12,6 @@ import net.xinkong.furagent.desktop.tools.PythonTools
 import org.json.JSONObject
 import java.awt.Desktop
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 /**
  * 自定义脚本的手动操作通道（UI 用）。
@@ -62,7 +61,7 @@ object SkillRunBus {
                 val python = PythonTools.getPythonPath()
                 if (python == null) {
                     withContext(Dispatchers.Main) {
-                        ToastBus.error("Python 3 未安装或不在 PATH 中，无法运行脚本")
+                        ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.python_3_is_not_installed_or_not_on_path_cannot_run_scripts"))
                     }
                     return@launch
                 }
@@ -84,6 +83,9 @@ object SkillRunBus {
                     }
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 DesktopLogger.error("Skill", "手动执行 ${meta.name} 异常：${e.javaClass.simpleName}: ${e.message}")
                 withContext(Dispatchers.Main) { ToastBus.error("执行异常：${e.message}") }
             } finally {
@@ -178,7 +180,7 @@ object SkillRunBus {
         scope.launch {
             val err = SkillStore.createExample()
             withContext(Dispatchers.Main) {
-                if (err == null) ToastBus.info("已创建示例脚本 example_hello")
+                if (err == null) ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.created_sample_script_example_hello"))
                 else ToastBus.error(err)
                 onDone(err)
             }
@@ -195,7 +197,10 @@ object SkillRunBus {
             val err = SkillStore.saveConfig(name, cur.copy(enabled = enabled))
             withContext(Dispatchers.Main) {
                 if (err == null) {
-                    ToastBus.info(if (enabled) "已启用脚本 $name" else "已禁用脚本 $name")
+                    ToastBus.info(
+                        if (enabled) net.xinkong.furagent.shared.i18n.Localization.t("ui.script_enabled_toast", name)
+                        else net.xinkong.furagent.shared.i18n.Localization.t("ui.script_disabled_toast", name)
+                    )
                 } else {
                     ToastBus.error(err)
                 }
@@ -229,7 +234,7 @@ object SkillRunBus {
                 false
             }
             withContext(Dispatchers.Main) {
-                if (ok) ToastBus.info("已打开脚本目录")
+                if (ok) ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.opened_the_scripts_folder"))
                 else ToastBus.error("无法打开目录：$path")
             }
         }

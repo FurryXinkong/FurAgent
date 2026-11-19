@@ -1,9 +1,8 @@
 package net.xinkong.furagent.desktop.data
 
 import net.xinkong.furagent.desktop.system.DesktopLogger
-import net.xinkong.furagent.shared.util.FileRecovery
-import net.xinkong.furagent.shared.util.McpConfigCodec
 import net.xinkong.furagent.shared.util.JsonFile
+import net.xinkong.furagent.shared.util.McpConfigCodec
 import java.io.File
 
 // McpServerConfig 数据类已移入 shared/util/McpServerConfig.kt

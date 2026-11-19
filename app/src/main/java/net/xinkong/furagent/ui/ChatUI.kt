@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,18 +30,18 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import net.xinkong.furagent.data.ChatMessage
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.ui.InlineBlocks
-import net.xinkong.furagent.shared.ui.applyStreamingGradient
 import net.xinkong.furagent.shared.ui.stripInlineBlocks
 import net.xinkong.furagent.shared.util.*
 import net.xinkong.furagent.tools.ToolRegistry
@@ -62,29 +63,33 @@ fun EmptyStatePlaceholder(
     onPromptClick: ((String) -> Unit)? = null,
     messages: List<ChatMessage> = emptyList()
 ) {
-    // 动画清理 标题不再做呼吸缩放，静态展示
+    // 视觉重做：对齐 WorkBuddy 的克制风格（与桌面端一致）。
+    // 旧版 displaySmall 巨型标题 + 420dp 空白，视觉头重脚轻。
+    // 新版收敛字号、补引导语与可点的快捷 pill，让空态有方向感。
+    // 文案统一走 Strings（渐进式 i18n）。
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(420.dp),
+            .heightIn(min = 300.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                "FurAgent",
-                style = MaterialTheme.typography.displaySmall,
-                fontWeight = FontWeight.Black,
+                net.xinkong.furagent.shared.i18n.Localization.t("app.name"),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onBackground,
-                letterSpacing = (-1.5).sp
+                letterSpacing = (-0.5).sp
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                "你的 AI 助手，随时待命",
+                net.xinkong.furagent.shared.i18n.Localization.t("welcome.input_hint"),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(28.dp))
+
             if (!hasApiKey && onOpenSettings != null) {
+                Spacer(Modifier.height(20.dp))
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
                     shape = RoundedCornerShape(AppRadius.SM),
@@ -102,14 +107,13 @@ fun EmptyStatePlaceholder(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "未配置 API Key，点击设置",
+                            net.xinkong.furagent.shared.i18n.Localization.t("welcome.no_key_title"),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.error
                         )
                     }
                 }
-                Spacer(Modifier.height(20.dp))
             }
         }
     }
@@ -161,11 +165,18 @@ private fun SubSessionCard(message: ChatMessage) {
     val progressState by ToolRegistry.SubSessionProgress.state.collectAsState()
     val live = remember(progressState) { ToolRegistry.SubSessionProgress.snapshot()[subId] }
     val metaText = if (live != null) {
-        "子会话 · 进行中 · 已 ${live.steps} 步" +
-                (if (live.lastTool.isNotBlank()) " · 当前 ${live.lastTool}" else "")
+        buildString {
+            append(net.xinkong.furagent.shared.i18n.Localization.t("ui.sub_session_in_progress"))
+            if (live.phase.isNotBlank()) append(" · ${live.phase}")
+            append(" · 已 ${live.steps} 步")
+            if (live.elapsedMs > 0) append(" · ${live.elapsedMs / 1000}s")
+            if (live.lastTool.isNotBlank()) append(" · 当前 ${live.lastTool}")
+        }
     } else {
-        "子会话 · 已结束 · 点击查看"
+        net.xinkong.furagent.shared.i18n.Localization.t("team.sub_session_done")
     }
+    // 最新一行内容：并行时每个卡片各自显示，不用点进去就知道这个 agent 在干什么
+    val liveSnippet = live?.snippet?.takeIf { it.isNotBlank() }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -200,6 +211,15 @@ private fun SubSessionCard(message: ChatMessage) {
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (liveSnippet != null) {
+                        Text(
+                            liveSnippet,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(
@@ -295,7 +315,7 @@ fun CollapsiblePanel(
                 )
                 Icon(
                     Icons.Default.ExpandMore,
-                    contentDescription = if (expanded) "收起" else "展开",
+                    contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .size(16.dp)
@@ -460,7 +480,7 @@ internal fun LiveReasoningStep(text: String) {
             )
             Icon(
                 Icons.Default.ChevronRight,
-                contentDescription = if (expanded) "收起" else "展开",
+                contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
                     .size(14.dp)
@@ -470,7 +490,7 @@ internal fun LiveReasoningStep(text: String) {
             PulsingDot()
             Spacer(Modifier.width(6.dp))
             Text(
-                "思考中 · $lineCount 行",
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.wp_thinking_line", lineCount),
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
             )
@@ -498,7 +518,7 @@ internal fun LiveReasoningStep(text: String) {
 
 /** 思考中的呼吸点，给“还在跑”一个可感知的信号。 */
 @Composable
-private fun PulsingDot() {
+internal fun PulsingDot() {
     val transition = rememberInfiniteTransition(label = "pulse")
     val alpha by transition.animateFloat(
         initialValue = 0.25f,
@@ -533,7 +553,7 @@ private fun ParallelGroupHeader(count: Int) {
         )
         Spacer(Modifier.width(5.dp))
         Text(
-            "并行 $count 个",
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.parallel_n", count),
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
@@ -579,7 +599,12 @@ private fun WorkProcessResultItem(
 ) {
     var expanded by remember(result.id) { mutableStateOf(false) }
     val failed = remember(result.content) { isToolFailure(result.content) }
-    val images = remember(result.content) { ImagePathExtractor.extract(result.content) }
+    // 文件存在性探测必须在 IO 线程：早期在 remember 计算里同步 File.exists()，
+    // 动画期间 Compose 每帧重组都会重做，UNC/网络盘会直接把 UI 事件线程卡死。
+    var images by remember(result.content) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(result.content) {
+        images = withContext(Dispatchers.IO) { ImagePathExtractor.extract(result.content) }
+    }
     Column(Modifier.fillMaxWidth()) {
         Surface(
             color = MaterialTheme.colorScheme.surface,
@@ -611,9 +636,9 @@ private fun WorkProcessResultItem(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     if (failed) {
-                        val reason = extractFailureReason(result.content)
-                        if (reason.isNotBlank()) "失败：$reason" else "工具返回 · 失败"
-                    } else "工具返回",
+                        val reason = net.xinkong.furagent.shared.util.ProtocolDisplay.localizedFailureReason(result.content)
+                        if (reason.isNotBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.failed_reason", reason) else net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_result_failed")
+                    } else net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_result"),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -624,7 +649,7 @@ private fun WorkProcessResultItem(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "输出 ${toolResultLineCount(result.content)} 行",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.output_n_lines", toolResultLineCount(result.content)),
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -643,7 +668,7 @@ private fun WorkProcessResultItem(
                 }
                 Icon(
                     if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (expanded) "收起" else "展开",
+                    contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp)
                 )
@@ -729,7 +754,7 @@ fun WorkProcessBubble(
             Spacer(Modifier.width(8.dp))
             Text(
                 buildString {
-                    append("工作过程")
+                    append(net.xinkong.furagent.shared.i18n.Localization.t("ui.work_process"))
                     if (group.toolCallCount > 0) {
                         append(" · ${group.toolCallCount} 次工具调用")
                     }
@@ -868,7 +893,7 @@ private fun WorkProcessToolItem(
                     result?.content?.let { extractFailureReason(it) } ?: ""
                 }
                 Text(
-                    if (failReason.isNotBlank()) "失败：$failReason" else "失败",
+                    if (failReason.isNotBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.failed_reason", failReason) else net.xinkong.furagent.shared.i18n.Localization.t("ui.failed"),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.error,
@@ -880,7 +905,7 @@ private fun WorkProcessToolItem(
             Spacer(Modifier.width(4.dp))
             Icon(
                 if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = if (expanded) "收起" else "展开",
+                contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(16.dp)
             )
@@ -917,7 +942,7 @@ private fun WorkProcessToolItem(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "输出 ${toolResultLineCount(result.content)} 行",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.output_n_lines", toolResultLineCount(result.content)),
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
                             )
@@ -964,14 +989,14 @@ private fun WorkProcessToolItem(
  * 与普通消息气泡同款样式，默认限制 2 行，点击气泡展开/收起（右下倒三角指示）。
  */
 @Composable
-private fun WorkProcessText(message: ChatMessage, onLongPress: () -> Unit) {
+internal fun WorkProcessText(message: ChatMessage, onLongPress: () -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     val needsCollapse = remember(message.content) {
         shouldCollapseContent(message.content)
     }
     val context = LocalContext.current
     Text(
-        "中间回复",
+        net.xinkong.furagent.shared.i18n.Localization.t("ui.intermediate_reply"),
         fontSize = 11.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 8.dp, bottom = 2.dp)
@@ -1009,7 +1034,7 @@ private fun WorkProcessText(message: ChatMessage, onLongPress: () -> Unit) {
                         )
                         Icon(
                             Icons.Default.ExpandMore,
-                            contentDescription = if (expanded) "收起" else "展开",
+                            contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                             modifier = Modifier
                                 .size(16.dp)
@@ -1058,7 +1083,7 @@ private fun ReasoningStep(text: String) {
             )
             Icon(
                 Icons.Default.ChevronRight,
-                contentDescription = if (expanded) "收起" else "展开",
+                contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
                     .size(14.dp)
@@ -1066,7 +1091,7 @@ private fun ReasoningStep(text: String) {
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                "思考过程",
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.reasoning"),
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1178,8 +1203,11 @@ fun TextBubble(
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val maxBubbleWidth = (screenWidthDp * 0.72f).coerceAtMost(520f).dp
 
-    val contentImages = remember(message.content) {
-        ImagePathExtractor.extract(message.content)
+    // 文件存在性探测必须在 IO 线程：早期在 remember 计算里同步 File.exists()，
+    // 动画期间 Compose 每帧重组都会重做，UNC/网络盘会直接把 UI 事件线程卡死。
+    var contentImages by remember(message.content) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(message.content) {
+        contentImages = withContext(Dispatchers.IO) { ImagePathExtractor.extract(message.content) }
     }
     val allImages = (message.imagePaths + contentImages).distinct()
 
@@ -1192,10 +1220,17 @@ fun TextBubble(
         ) {
             if (isUser) {
                 // 用户消息：柔和浅色气泡
+                val latestUserLong by rememberUpdatedState(onLongPress)
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
                     shape = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp),
-                    modifier = Modifier.widthIn(max = maxBubbleWidth)
+                    // 长按挂顶层：整条消息（代码块/表格/图片/padding）都能触发。
+                    // key 只放稳定值，lambda 走 rememberUpdatedState，避免列表重组打断长按计时。
+                    modifier = Modifier
+                        .widthIn(max = maxBubbleWidth)
+                        .pointerInput(message.id) {
+                            detectTapGestures(onLongPress = { latestUserLong() })
+                        }
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)) {
                         SelectionContainer {
@@ -1205,7 +1240,8 @@ fun TextBubble(
                                     textColor = MaterialTheme.colorScheme.onSurface,
                                     isOnPrimary = false,
                                     context = context,
-                                    onLongPress = onLongPress,
+                                    // 长按已由顶层统一处理，不再挂到文本块，避免手势争用。
+                                    onLongPress = null,
                                     plainText = message.isStreaming
                                 )
                                 if (message.isStreaming) {
@@ -1237,7 +1273,7 @@ fun TextBubble(
                                         shape = RoundedCornerShape(AppRadius.MICRO)
                                     ) {
                                         Text(
-                                            "已中断",
+                                            net.xinkong.furagent.shared.i18n.Localization.t("ui.interrupted"),
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Medium,
                                             color = MaterialTheme.colorScheme.error,
@@ -1250,10 +1286,16 @@ fun TextBubble(
                     }
                 }
             } else {
+                val latestAiLong by rememberUpdatedState(onLongPress)
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
                     shape = RoundedCornerShape(4.dp, 16.dp, 16.dp, 16.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    // 同用户气泡：长按挂顶层，覆盖整条消息任意位置。
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(message.id) {
+                            detectTapGestures(onLongPress = { latestAiLong() })
+                        }
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)) {
                         SelectionContainer {
@@ -1263,7 +1305,7 @@ fun TextBubble(
                                     textColor = MaterialTheme.colorScheme.onSurface,
                                     isOnPrimary = false,
                                     context = context,
-                                    onLongPress = onLongPress,
+                                    onLongPress = null,
                                     plainText = message.isStreaming
                                 )
                                 if (message.isStreaming) {
@@ -1295,7 +1337,7 @@ fun TextBubble(
                                         shape = RoundedCornerShape(AppRadius.MICRO)
                                     ) {
                                         Text(
-                                            "已中断",
+                                            net.xinkong.furagent.shared.i18n.Localization.t("ui.interrupted"),
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Medium,
                                             color = MaterialTheme.colorScheme.error,
@@ -1321,7 +1363,7 @@ private val imageBitmapCache = object : android.util.LruCache<String, android.gr
 private fun MessageImage(path: String, onClick: () -> Unit) {
     val bitmap by produceState<android.graphics.Bitmap?>(initialValue = imageBitmapCache.get(path), path) {
         if (value == null) {
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            value = withContext(Dispatchers.IO) {
                 try {
                     val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
                     val bmp = android.graphics.BitmapFactory.decodeFile(path, opts)
@@ -1537,7 +1579,7 @@ fun ErrorBubble(
                 ) {
                     Icon(
                         Icons.Default.Refresh,
-                        contentDescription = "重试",
+                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.retry"),
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
@@ -1551,7 +1593,7 @@ fun ErrorBubble(
                 ) {
                     Icon(
                         Icons.Default.Close,
-                        contentDescription = "关闭",
+                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.close"),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp)
                     )
@@ -1592,14 +1634,14 @@ fun ReasoningPanel(text: String) {
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                "深度思考 · $lines 行",
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.deep_thinking_line", lines),
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.weight(1f))
             Icon(
                 if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = if (expanded) "收起" else "展开",
+                contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp)
             )
@@ -1671,7 +1713,7 @@ fun ToolCallBubble(message: ChatMessage, onLongPress: () -> Unit, status: Boolea
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(
-                        "调用", fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.call"), fontSize = 11.sp, fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
                     )
                     Spacer(Modifier.weight(1f))
@@ -1706,8 +1748,11 @@ fun ToolResultBubble(
 ) {
     var expanded by remember { mutableStateOf(false) }
 
-    val contentImages = remember(message.content) {
-        ImagePathExtractor.extract(message.content)
+    // 文件存在性探测必须在 IO 线程：早期在 remember 计算里同步 File.exists()，
+    // 动画期间 Compose 每帧重组都会重做，UNC/网络盘会直接把 UI 事件线程卡死。
+    var contentImages by remember(message.content) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(message.content) {
+        contentImages = withContext(Dispatchers.IO) { ImagePathExtractor.extract(message.content) }
     }
 
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
@@ -1739,7 +1784,7 @@ fun ToolResultBubble(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "返回", fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.back"), fontSize = 11.sp, fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.weight(1f))
@@ -1862,7 +1907,8 @@ fun RichMessageText(
     textColor: Color,
     isOnPrimary: Boolean = false,
     context: Context,
-    onLongPress: () -> Unit = {},
+    // 可空：长按可上移到气泡顶层统一处理，文本块不再重复挂载。
+    onLongPress: (() -> Unit)? = null,
     onTap: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     maxLines: Int = Int.MAX_VALUE,
@@ -1880,45 +1926,24 @@ fun RichMessageText(
     }
 
     if (plainText) {
-        // 流式输出：原有的 Text 渲染逻辑
-        // 流式过程中也去掉富内容块，避免 chart / tasks 原始代码闪现；
-        // 渲染完成（plainText=false）后由 InlineBlocks 单独出卡片。
+        // 流式输出：按行增量渲染 Markdown。
+        // 过去这里走纯文本 + 渐变，用户要等气泡结束才看到排版；
+        // 现在已换行的部分走块级 Markdown（缓存命中），只有当前行做轻量行内样式。
+        // 富内容块同样先剥离，避免 chart / tasks 原始代码闪现。
         val streamText = remember(content) { stripInlineBlocks(content) }
-        val annotatedString = remember(streamText, textColor) { applyStreamingGradient(streamText, textColor) }
-        var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-
-        Text(
-            text = annotatedString,
-            style = TextStyle(color = textColor, fontSize = 15.sp, lineHeight = 21.sp),
-            maxLines = maxLines,
-            overflow = TextOverflow.Ellipsis,
-            onTextLayout = { layoutResult = it },
-            modifier = modifier.pointerInput(content, textColor, onTap) {
-                detectTapGestures(
-                    onLongPress = { onLongPress() },
-                    onTap = { offset ->
-                        val layout = layoutResult
-                        val hitLink = if (layout != null) {
-                            try {
-                                val pos = layout.getOffsetForPosition(offset)
-                                annotatedString.getStringAnnotations("url", pos, pos).firstOrNull()
-                            } catch (_: Exception) { null }
-                        } else null
-
-                        if (hitLink != null) {
-                            try {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, hitLink.item.toUri()).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                )
-                            } catch (_: Exception) { }
-                        } else {
-                            onTap?.invoke()
-                        }
-                    }
-                )
-            }
+        val outlineVariant = MaterialTheme.colorScheme.outlineVariant
+        val streamColors = remember(textColor, linkColor, codeBg, outlineVariant) {
+            MarkdownColors(
+                textColor = textColor, linkColor = linkColor, codeBg = codeBg,
+                quoteColor = textColor.copy(alpha = 0.4f),
+                dividerColor = outlineVariant, tableBorderColor = outlineVariant
+            )
+        }
+        StreamingMarkdownRenderer(
+            text = streamText,
+            colors = streamColors,
+            modifier = modifier,
+            maxLines = maxLines
         )
     } else {
         // Markdown 渲染
@@ -1945,6 +1970,10 @@ fun RichMessageText(
                 colors = mdColors,
                 modifier = modifier,
                 maxLines = maxLines,
+                // 代码块右上角一键复制：复用 Android 剪贴板。
+                onCopyCode = { code ->
+                    net.xinkong.furagent.system.AndroidClipboard.copy(context, code, "code")
+                },
                 onLinkClick = { url ->
                     try {
                         context.startActivity(
@@ -1985,11 +2014,11 @@ fun MessageOptionsSheet(
         Column(modifier = Modifier.padding(bottom = 24.dp)) {
             Text(
                 text = when {
-                    message.role == "user" -> "用户消息"
-                    message.type == "tool_call" -> "工具调用"
-                    message.type == "tool_result" -> "工具返回"
-                    message.type == "system_note" -> "系统提示"
-                    else -> "AI 消息"
+                    message.role == "user" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.user_message")
+                    message.type == "tool_call" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_call")
+                    message.type == "tool_result" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_result")
+                    message.type == "system_note" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.system_prompt")
+                    else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.ai_message")
                 },
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
@@ -1997,24 +2026,24 @@ fun MessageOptionsSheet(
             )
 
             MessageMenuItem(
-                text = "复制",
+                text = net.xinkong.furagent.shared.i18n.Localization.t("ui.copy"),
                 icon = Icons.Default.ContentCopy,
                 onClick = {
                     onCopy()
-                    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.copied"), Toast.LENGTH_SHORT).show()
                 }
             )
 
             if (message.type == "tool_call" && onReExecute != null) {
                 MessageMenuItem(
-                    text = "再次执行",
+                    text = net.xinkong.furagent.shared.i18n.Localization.t("ui.re_run"),
                     icon = Icons.Default.Refresh,
                     onClick = onReExecute
                 )
             }
 
             MessageMenuItem(
-                text = "分享",
+                text = net.xinkong.furagent.shared.i18n.Localization.t("ui.share"),
                 icon = Icons.Default.Share,
                 onClick = onShare
             )
@@ -2024,21 +2053,21 @@ fun MessageOptionsSheet(
             //     （对话模型里 AI 不能直接发下一条，只能以用户身份追问）
             if (message.type == "text") {
                 MessageMenuItem(
-                    text = if (message.role == "user") "编辑并重新生成" else "编辑此消息内容",
+                    text = if (message.role == "user") net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_and_regenerate") else net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_this_message_content"),
                     icon = Icons.Default.Edit,
                     onClick = onEdit
                 )
             }
             if (message.role == "assistant" && message.type == "text") {
                 MessageMenuItem(
-                    text = "重新生成",
+                    text = net.xinkong.furagent.shared.i18n.Localization.t("ui.regenerate"),
                     icon = Icons.Default.Refresh,
                     onClick = onRegenerate
                 )
             }
             var showDeleteConfirm by remember { mutableStateOf(false) }
             MessageMenuItem(
-                text = "删除",
+                text = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
                 icon = Icons.Default.Delete,
                 onClick = { showDeleteConfirm = true },
                 tint = MaterialTheme.colorScheme.error
@@ -2046,9 +2075,9 @@ fun MessageOptionsSheet(
             if (showDeleteConfirm) {
                 PocoAlertDialog(
                     onDismiss = { showDeleteConfirm = false },
-                    title = "删除消息",
-                    text = { Text("确定要删除这条消息吗？此操作不可撤销。") },
-                    confirmText = "删除",
+                    title = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_message"),
+                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_this_message_this_cannot_be_undone")) },
+                    confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
                     confirmColor = MaterialTheme.colorScheme.error,
                     onConfirm = {
                         showDeleteConfirm = false
@@ -2092,14 +2121,17 @@ fun EditMessageDialog(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit
 ) {
-    var text by remember { mutableStateOf(initialContent) }
+    // 草稿用 rememberSaveable：切后台/旋屏重建后编辑内容不丢。
+    var text by rememberSaveable(initialContent) { mutableStateOf(initialContent) }
     AlertDialog(
+        // 点遮罩完全不响应：误触不该丢草稿。返回键仍可关（dismissOnBackPress 默认 true）。
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         shape = RoundedCornerShape(AppRadius.DIALOG),
         containerColor = MaterialTheme.colorScheme.surface,
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        title = { Text("编辑消息") },
+        title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_message")) },
         text = {
             OutlinedTextField(
                 value = text, onValueChange = { text = it },
@@ -2115,9 +2147,11 @@ fun EditMessageDialog(
         },
         confirmButton = {
             TextButton(onClick = { if (text.isNotBlank()) onSave(text.trim()) }) {
-                Text("保存并重新生成")
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save_and_regenerate"))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
+        }
     )
 }

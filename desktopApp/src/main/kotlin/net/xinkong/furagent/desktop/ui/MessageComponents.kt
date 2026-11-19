@@ -105,7 +105,7 @@ internal fun MessageItemWithMenu(
                 containerColor = CardColor()
             ) {
                 DropdownMenuItem(
-                    text = { Text("复制", fontSize = 12.sp, color = TextPrimary()) },
+                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy"), fontSize = 12.sp, color = TextPrimary()) },
                     onClick = { menuOpen = false; onCopy(msg) }
                 )
 
@@ -121,7 +121,7 @@ internal fun MessageItemWithMenu(
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                Text("朗读此消息", fontSize = 12.sp, color = TextPrimary())
+                                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.read_this_message_aloud"), fontSize = 12.sp, color = TextPrimary())
                             }
                         },
                         onClick = {
@@ -129,8 +129,8 @@ internal fun MessageItemWithMenu(
                             val clean = cleanForSpeech(msg.content)
                             if (clean.isNotBlank()) {
                                 val ok = DesktopSpeechHelper.speak(clean)
-                                if (ok) ToastBus.info("正在朗读")
-                                else ToastBus.warn("朗读失败，当前系统不支持")
+                                if (ok) ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.reading_aloud"))
+                                else ToastBus.warn(net.xinkong.furagent.shared.i18n.Localization.t("ui.read_aloud_failed_not_supported_by_this_system"))
                             }
                         }
                     )
@@ -138,7 +138,7 @@ internal fun MessageItemWithMenu(
 
                 if (msg.type == "tool_call") {
                     DropdownMenuItem(
-                        text = { Text("再次执行", fontSize = 12.sp, color = TextPrimary()) },
+                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.re_run"), fontSize = 12.sp, color = TextPrimary()) },
                         onClick = { menuOpen = false; onReExecute(msg) }
                     )
                 }
@@ -147,7 +147,7 @@ internal fun MessageItemWithMenu(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                if (msg.role == "user") "编辑并重新生成" else "编辑此消息内容",
+                                if (msg.role == "user") net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_and_regenerate") else net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_this_message_content"),
                                 fontSize = 12.sp, color = TextPrimary()
                             )
                         },
@@ -156,12 +156,12 @@ internal fun MessageItemWithMenu(
                 }
                 if (msg.role == "assistant" && msg.type == "text") {
                     DropdownMenuItem(
-                        text = { Text("重新生成", fontSize = 12.sp, color = TextPrimary()) },
+                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.regenerate"), fontSize = 12.sp, color = TextPrimary()) },
                         onClick = { menuOpen = false; onRegenerate(msg) }
                     )
                 }
                 DropdownMenuItem(
-                    text = { Text("删除", fontSize = 12.sp, color = ErrorColor()) },
+                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), fontSize = 12.sp, color = ErrorColor()) },
                     onClick = { menuOpen = false; showDeleteConfirm = true }
                 )
             }
@@ -171,16 +171,16 @@ internal fun MessageItemWithMenu(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("删除消息") },
-            text = { Text("确定要删除这条消息吗？此操作不可撤销。") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_message")) },
+            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_this_message_this_cannot_be_undone")) },
             confirmButton = {
                 TextButton(onClick = { showDeleteConfirm = false; onDelete(msg) }) {
-                    Text("删除", color = ErrorColor(), fontWeight = FontWeight.SemiBold)
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = ErrorColor(), fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text("取消", color = TextSecondary())
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary())
                 }
             },
             shape = RoundedCornerShape(Radius.DIALOG),
@@ -193,28 +193,31 @@ internal fun MessageItemWithMenu(
 
 @Composable
 internal fun EmptyChatState(hasApiKey: Boolean, onOpenSettings: () -> Unit, onPromptClick: ((String) -> Unit)? = null) {
-    // 动画清理 标题不再做呼吸缩放，静态展示
+    // 视觉重做：对齐 WorkBuddy 的克制风格。
+    // 旧版 42sp 巨型标题 + 60dp 上下留白，视觉头重脚轻、中间一大片空。
+    // 新版收敛字号、补引导语与快捷 pill，把"冷清的空白"变成"有方向感的起点"。
+    // 文案统一走 Strings（渐进式 i18n）。
     Column(
-        Modifier.fillMaxSize().padding(vertical = 60.dp),
+        Modifier.fillMaxSize().padding(vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Text(
-            "FurAgent",
-            fontSize = 42.sp,
-            fontWeight = FontWeight.Black,
-            letterSpacing = (-1.5).sp,
+            net.xinkong.furagent.shared.i18n.Localization.t("app.name"),
+            fontSize = 32.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.8).sp,
             color = TextPrimary()
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
-            "办公、创作、查资料，交给我就好",
-            fontSize = 14.sp,
+            net.xinkong.furagent.shared.i18n.Localization.t("welcome.input_hint"),
+            fontSize = 15.sp,
             color = TextSecondary()
         )
 
         if (!hasApiKey) {
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(28.dp))
             GlassShadow(elevation = Shadow.MD, shape = RoundedCornerShape(Radius.LG)) {
                 Surface(
                     color = CardColor(),
@@ -224,19 +227,19 @@ internal fun EmptyChatState(hasApiKey: Boolean, onOpenSettings: () -> Unit, onPr
                 ) {
                     Column(Modifier.padding(20.dp)) {
                         Text(
-                            "尚未配置 API Key",
+                            net.xinkong.furagent.shared.i18n.Localization.t("welcome.no_key_title"),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                             color = WarningColor()
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "请先在设置中填入模型服务的 API Key",
+                            net.xinkong.furagent.shared.i18n.Localization.t("welcome.no_key_body"),
                             fontSize = 12.sp,
                             color = TextSecondary()
                         )
                         Spacer(Modifier.height(14.dp))
-                        PrimaryButton(text = "打开设置") { onOpenSettings() }
+                        PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("welcome.no_key_action")) { onOpenSettings() }
                     }
                 }
             }
@@ -275,16 +278,21 @@ internal fun SubSessionCard(msg: DesktopMessage) {
     val info = remember(msg.content) { SubSessionInfo.parse(msg.content) } ?: return
     val subId = info.id
     val title = info.title
-    val summary = info.summary
     // 卡片原先固定显示「消息数：1」（派发瞬间写死的旧文本），永远不准。
     // 改为订阅子会话进度：运行中显示实时步数，结束后提示点击查看。
     val progressState by SubSessionProgress.state.collectAsState()
+    val summary = progressState.results[subId]?.summary?.takeIf { it.isNotBlank() } ?: info.summary
     val live = remember(progressState) { SubSessionProgress.snapshot()[subId] }
     val metaText = if (live != null) {
         "子会话 · 进行中 · 已 ${live.steps} 步" +
+                (if (live.elapsedMs > 0) " · ${live.elapsedMs / 1000}s" else "") +
                 (if (live.lastTool.isNotBlank()) " · 当前 ${live.lastTool}" else "")
     } else {
-        "子会话 · 已结束 · 点击查看"
+        val lastResult = progressState.results[subId]
+        when (lastResult?.status) {
+            "failed" -> net.xinkong.furagent.shared.i18n.Localization.t("team.failed")
+            else -> net.xinkong.furagent.shared.i18n.Localization.t("team.sub_session_done")
+        }
     }
 
     Surface(
@@ -347,8 +355,11 @@ internal fun TextMessageRow(
     val isUser = msg.role == "user"
     val shadowColor = glassShadowColor()
 
-    val contentImages = remember(msg.content) {
-        ImagePathExtractor.extract(msg.content)
+    // 文件存在性探测必须在 IO 线程：早期在 remember 计算里同步 File.exists()，
+    // 动画期间 Compose 每帧重组都会重做，UNC/网络盘会直接把 UI 事件线程卡死。
+    var contentImages by remember(msg.content) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(msg.content) {
+        contentImages = withContext(Dispatchers.IO) { ImagePathExtractor.extract(msg.content) }
     }
     val allImages = remember(msg.imagePaths, contentImages) {
         (msg.imagePaths + contentImages).distinct()
@@ -391,7 +402,8 @@ internal fun TextMessageRow(
                                     MarkdownText(
                                         text = stripInlineBlocks(displayContent),
                                         color = TextPrimary(),
-                                        plainText = isStreaming
+                                        plainText = isStreaming,
+                                        onCopyCode = { code -> SafeClipboard.setText(code) }
                                     )
                                     if (isStreaming) {
                                         Spacer(Modifier.width(4.dp))
@@ -423,7 +435,8 @@ internal fun TextMessageRow(
                                     MarkdownText(
                                         text = stripInlineBlocks(displayContent),
                                         color = TextPrimary(),
-                                        plainText = isStreaming
+                                        plainText = isStreaming,
+                                        onCopyCode = { code -> SafeClipboard.setText(code) }
                                     )
                                     if (isStreaming) {
                                         Spacer(Modifier.width(4.dp))
@@ -459,7 +472,7 @@ internal fun TextMessageRow(
                             shape = RoundedCornerShape(Radius.MICRO)
                         ) {
                             Text(
-                                "已中断",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.interrupted"),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = ErrorColor(),
@@ -597,7 +610,7 @@ internal fun ToolCallRow(msg: DesktopMessage, status: Boolean? = null) {
                             Spacer(Modifier.width(8.dp))
                         }
                         Text(
-                            "工具调用",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_call"),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = ToolColor()
@@ -627,7 +640,7 @@ internal fun ToolCallRow(msg: DesktopMessage, status: Boolean? = null) {
                             ) {
                                 Icon(
                                     Icons.Default.ExpandMore,
-                                    contentDescription = if (expanded) "收起" else "展开",
+                                    contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                                     tint = TextSecondary(),
                                     modifier = Modifier
                                         .size(16.dp)
@@ -658,7 +671,12 @@ internal fun ToolResultRow(msg: DesktopMessage, onImageClick: (String) -> Unit) 
     val shadowColor = glassShadowColor()
     var expanded by remember(msg.id) { mutableStateOf(false) }
 
-    val images = remember(msg.content) { ImagePathExtractor.extract(msg.content) }
+    // 文件存在性探测必须在 IO 线程：早期在 remember 计算里同步 File.exists()，
+    // 动画期间 Compose 每帧重组都会重做，UNC/网络盘会直接把 UI 事件线程卡死。
+    var images by remember(msg.content) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(msg.content) {
+        images = withContext(Dispatchers.IO) { ImagePathExtractor.extract(msg.content) }
+    }
     val displayContent = remember(msg.content, images) {
         if (images.isEmpty()) msg.content
         else {
@@ -693,7 +711,7 @@ internal fun ToolResultRow(msg: DesktopMessage, onImageClick: (String) -> Unit) 
                 Column(Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "工具返回",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_result"),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = ResultColor()
@@ -732,7 +750,7 @@ internal fun ToolResultRow(msg: DesktopMessage, onImageClick: (String) -> Unit) 
                             ) {
                                 Icon(
                                     Icons.Default.ExpandMore,
-                                    contentDescription = if (expanded) "收起" else "展开",
+                                    contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                                     tint = TextSecondary(),
                                     modifier = Modifier
                                         .size(16.dp)
@@ -822,14 +840,14 @@ internal fun ReasoningPanel(text: String) {
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                "深度思考 · $lines 行",
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.deep_thinking_line", lines),
                 fontSize = 11.sp,
                 color = TextMuted()
             )
             Spacer(Modifier.weight(1f))
             Icon(
                 if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = if (expanded) "收起" else "展开",
+                contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                 tint = TextSecondary(),
                 modifier = Modifier.size(14.dp)
             )
@@ -902,7 +920,7 @@ internal fun ThinkingBubble(text: String) {
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    "思考中...",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.thinking"),
                     fontSize = 12.sp,
                     color = TextSecondary().copy(alpha = alpha),
                     fontWeight = FontWeight.Medium
@@ -967,7 +985,7 @@ internal fun ErrorBubble(text: String, onRetry: (() -> Unit)? = null) {
                 ) {
                     Icon(
                         Icons.Default.Refresh,
-                        contentDescription = "重试",
+                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.retry"),
                         tint = AccentColor(),
                         modifier = Modifier.size(16.dp)
                     )
@@ -1096,11 +1114,11 @@ internal fun ModifiedFilesCard(files: List<SessionAnalytics.ModifiedFile>) {
                             )
                             Spacer(Modifier.width(8.dp))
                             val actionLabel = when (f.lastAction) {
-                                "write" -> "写入"
-                                "edit" -> "编辑"
-                                "delete" -> "删除"
-                                "move" -> "移动"
-                                "download" -> "下载"
+                                "write" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.write")
+                                "edit" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.edit")
+                                "delete" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.delete")
+                                "move" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.move")
+                                "download" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.download")
                                 else -> f.lastAction
                             }
                             Text(
@@ -1158,7 +1176,7 @@ internal fun ChatTopBar(
                     shape = RoundedCornerShape(Radius.TINY),
                     modifier = Modifier.height(26.dp)
                 ) {
-                    Text("← 返回", fontSize = 12.sp, color = AccentColor())
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.back_2"), fontSize = 12.sp, color = AccentColor())
                 }
                 Spacer(Modifier.width(10.dp))
             }
@@ -1169,7 +1187,7 @@ internal fun ChatTopBar(
                 shape = RoundedCornerShape(Radius.TINY),
                 modifier = Modifier.height(26.dp)
             ) {
-                Text("子代理 ▾", fontSize = 12.sp, color = TextSecondary())
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.sub_agents"), fontSize = 12.sp, color = TextSecondary())
             }
             Spacer(Modifier.width(6.dp))
             OutlinedButton(
@@ -1179,7 +1197,7 @@ internal fun ChatTopBar(
                 shape = RoundedCornerShape(Radius.TINY),
                 modifier = Modifier.height(26.dp)
             ) {
-                Text("修改历史", fontSize = 12.sp, color = TextSecondary())
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_history"), fontSize = 12.sp, color = TextSecondary())
             }
             // 会话专用提示词入口：已配置时高亮 ●，一眼可见当前会话带指令
             if (sessionId != null) {
@@ -1192,7 +1210,7 @@ internal fun ChatTopBar(
                     modifier = Modifier.height(26.dp)
                 ) {
                     Text(
-                        if (hasPrompt) "提示词 ●" else "提示词",
+                        if (hasPrompt) net.xinkong.furagent.shared.i18n.Localization.t("ui.prompt") else net.xinkong.furagent.shared.i18n.Localization.t("ui.prompt_2"),
                         fontSize = 12.sp,
                         color = if (hasPrompt) AccentColor() else TextSecondary()
                     )
@@ -1205,43 +1223,73 @@ internal fun ChatTopBar(
                 Box(Modifier.weight(1f).padding(end = 8.dp), contentAlignment = Alignment.CenterEnd) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f, fill = false)) {
-                            Text(
-                                if (progress.activeCount > 1) "并行 ${progress.activeCount} 个子会话执行中"
-                                else "子代理 · ${progress.title}",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = TextPrimary(),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                buildString {
-                                    if (progress.activeCount > 1) {
-                                        val snap = SubSessionProgress.snapshot()
-                                        append("共 ${snap.values.sumOf { it.steps }} 步")
-                                        val tools = snap.values.map { it.lastTool }
-                                            .filter { it.isNotBlank() }.distinct()
-                                        if (tools.isNotEmpty()) append(" · " + tools.joinToString("、"))
-                                    } else {
-                                        append("${progress.steps} 步")
-                                        if (progress.phase.isNotBlank()) append(" · ${progress.phase}")
-                                        if (progress.lastTool.isNotEmpty()) append(" · ${progress.lastTool}")
-                                    }
-                                },
-                                fontSize = 10.5.sp,
-                                color = TextSecondary(),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            // 关键 最新一行内容：不开子会话也能看到它在写什么
-                            if (progress.snippet.isNotBlank()) {
+                            if (progress.activeCount > 1 && progress.agents.isNotEmpty()) {
+                                // 并行时逐个展示每个子代理在干什么，而不是只显示聚合步数。
                                 Text(
-                                    progress.snippet,
-                                    fontSize = 10.sp,
-                                    color = TextMuted(),
+                                    "并行 ${progress.activeCount} 个子会话执行中",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextPrimary(),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                progress.agents.forEach { a ->
+                                    val line = buildString {
+                                        if (a.title.isNotBlank()) append(a.title)
+                                        if (a.phase.isNotBlank()) append(" · ${a.phase}")
+                                        if (a.steps > 0) append(" · ${a.steps}步")
+                                        if (a.elapsedMs > 0) append(" · ${a.elapsedMs / 1000}s")
+                                        if (a.lastTool.isNotBlank()) append(" · ${a.lastTool}")
+                                    }
+                                    Text(
+                                        line,
+                                        fontSize = 10.5.sp,
+                                        color = TextSecondary(),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (a.snippet.isNotBlank()) {
+                                        Text(
+                                            "    ${a.snippet}",
+                                            fontSize = 10.sp,
+                                            color = TextMuted(),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    "子代理 · ${progress.title}",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextPrimary(),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    buildString {
+                                        append("${progress.steps} 步")
+                                        if ((progress.agents.firstOrNull()?.elapsedMs ?: 0L) > 0) {
+                                            append(" · ${progress.agents.first().elapsedMs / 1000}s")
+                                        }
+                                        if (progress.phase.isNotBlank()) append(" · ${progress.phase}")
+                                        if (progress.lastTool.isNotEmpty()) append(" · ${progress.lastTool}")
+                                    },
+                                    fontSize = 10.5.sp,
+                                    color = TextSecondary(),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (progress.snippet.isNotBlank()) {
+                                    Text(
+                                        progress.snippet,
+                                        fontSize = 10.sp,
+                                        color = TextMuted(),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                         Spacer(Modifier.width(8.dp))
@@ -1260,11 +1308,10 @@ internal fun ChatTopBar(
             color = BorderColor()
         )
     }
-    if (subListOpen) SubSessionListDialog(onDismiss = { subListOpen = false })
+    if (subListOpen) SubSessionListDialog(sessionId = sessionId, onDismiss = { subListOpen = false })
     if (promptOpen && sessionId != null) {
-        val sid = sessionId
         SessionPromptDialog(
-            sessionId = sid,
+            sessionId = sessionId,
             onDismiss = { promptOpen = false },
             onSaved = { saved -> hasPrompt = saved.isNotBlank() }
         )
@@ -1292,23 +1339,23 @@ internal fun SessionPromptDialog(
         }
     }
     GlassDialog(
-        title = "会话专用提示词",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.session_prompt"),
         onDismiss = onDismiss,
         width = 560.dp,
         content = {
             Text(
-                "只作用于当前这个会话，追加在全局系统提示词之后；留空即不使用。保存后下一条消息生效。",
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.applies_only_to_this_conversation_appended_after_the_global_2"),
                 fontSize = 12.sp,
                 color = TextSecondary(),
                 lineHeight = 18.sp
             )
             Spacer(Modifier.height(10.dp))
             if (!loaded) {
-                Text("加载中…", fontSize = 12.sp, color = TextMuted())
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.loading_2"), fontSize = 12.sp, color = TextMuted())
             } else {
                 GlassTextField(
                     text, { text = it },
-                    placeholder = "例如：本会话始终用中文简洁回复；讨论代码时先给结论再给过程",
+                    placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_always_reply_concisely_in_chinese_for_code_give_the_conc"),
                     singleLine = false, minLines = 8, maxLines = 16
                 )
             }
@@ -1319,7 +1366,7 @@ internal fun SessionPromptDialog(
                 border = BorderStroke(1.dp, BorderSubtle()),
                 shape = RoundedCornerShape(Radius.TINY)
             ) {
-                Text("取消", fontSize = 13.sp, color = TextSecondary())
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), fontSize = 13.sp, color = TextSecondary())
             }
             OutlinedButton(
                 onClick = {
@@ -1336,7 +1383,7 @@ internal fun SessionPromptDialog(
                 border = BorderStroke(1.dp, AccentColor().copy(alpha = 0.6f)),
                 shape = RoundedCornerShape(Radius.TINY)
             ) {
-                Text("保存", fontSize = 13.sp, color = AccentColor())
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save"), fontSize = 13.sp, color = AccentColor())
             }
         }
     )
@@ -1344,44 +1391,52 @@ internal fun SessionPromptDialog(
 
 /** 子代理入口：历史子会话列表（title 以 ↳ 开头），点击切入。 */
 @Composable
-internal fun SubSessionListDialog(onDismiss: () -> Unit) {
+internal fun SubSessionListDialog(sessionId: String?, onDismiss: () -> Unit) {
     var items by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
+    var ownerId by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
+    LaunchedEffect(sessionId) {
         scope.launch(Dispatchers.IO) {
-            items = DesktopSessionStore.list()
-                .filter { it.parentId != null }
+            // 若当前会话本身是子会话，归属到母会话，展示同一批子代理
+            val self = sessionId?.let { DesktopSessionStore.load(it) }
+            val owner = self?.parentId ?: sessionId
+            ownerId = owner
+            items = if (owner == null) emptyList() else DesktopSessionStore.list()
+                .filter { it.parentId == owner }
                 .map { it.id to it.title }
         }
     }
 
     GlassDialog(
-        title = "子代理 · 子会话列表",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.sub_agents_sessions"),
         onDismiss = onDismiss,
         width = 560.dp,
         actions = {
             OutlinedButton(
                 onClick = {
                     scope.launch(Dispatchers.IO) {
-                        DesktopSessionStore.list()
-                            .filter { it.parentId != null }
-                            .forEach { DesktopSessionStore.delete(it.id) }
-                        items = DesktopSessionStore.list()
-                            .filter { it.parentId != null }
+                        val owner = ownerId
+                        if (owner != null) {
+                            DesktopSessionStore.list()
+                                .filter { it.parentId == owner }
+                                .forEach { DesktopSessionStore.delete(it.id) }
+                        }
+                        items = if (owner == null) emptyList() else DesktopSessionStore.list()
+                            .filter { it.parentId == owner }
                             .map { it.id to it.title }
                     }
                 },
                 border = BorderStroke(1.dp, BorderSubtle()),
                 shape = RoundedCornerShape(Radius.TINY)
             ) {
-                Text("清空子会话", fontSize = 12.sp, color = ErrorColor())
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_sub_sessions"), fontSize = 12.sp, color = ErrorColor())
             }
         },
         content = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 if (items.isEmpty()) {
                     Text(
-                        "暂无子会话。AI 需要以全新上下文执行子任务时会自动派生子会话（不带本对话历史），执行进度显示在顶部功能区。",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.no_sub_sessions_yet_when_ai_needs_a_fresh_context_for_a_subt"),
                         fontSize = 12.sp,
                         color = TextSecondary(),
                         modifier = Modifier.padding(vertical = 12.dp)
@@ -1456,7 +1511,7 @@ internal fun BackupHistoryDialog(onDismiss: () -> Unit) {
     }
 
     GlassDialog(
-        title = "修改历史",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_history"),
         onDismiss = onDismiss,
         width = 860.dp,
         actions = {},
@@ -1467,7 +1522,7 @@ internal fun BackupHistoryDialog(onDismiss: () -> Unit) {
                 val addTotal = entries.sumOf { it.added }
                 val delTotal = entries.sumOf { it.removed }
                 Text(
-                    if (entries.isEmpty()) "暂无修改记录"
+                    if (entries.isEmpty()) net.xinkong.furagent.shared.i18n.Localization.t("ui.no_change_history")
                     else "共 ${entries.size} 次修改 · $fileCount 个文件 · +$addTotal / -$delTotal",
                     fontSize = 12.sp,
                     color = TextSecondary(),
@@ -1475,8 +1530,8 @@ internal fun BackupHistoryDialog(onDismiss: () -> Unit) {
                 )
                 if (entries.isEmpty()) {
                     Text(
-                        "开启「写前备份与回档」后，AI 每次写入/编辑文件都会在这里留下 patch 记录：" +
-                                "能看到改了什么（+/- 行）、什么时候改的，也能一键回档。",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.after_enabling_pre_write_backup_restore_every_ai_write_edit") +
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.you_can_see_what_changed_lines_and_when_and_restore_with_one"),
                         fontSize = 12.sp,
                         color = TextSecondary(),
                         modifier = Modifier.padding(vertical = 12.dp)
@@ -1495,10 +1550,10 @@ internal fun BackupHistoryDialog(onDismiss: () -> Unit) {
                             onToggle = { expandedIdx = if (expandedIdx == i) -1 else i },
                             onRestore = {
                                 scope.launch(Dispatchers.IO) {
-                                    status = "正在回档…"
+                                    status = net.xinkong.furagent.shared.i18n.Localization.t("ui.restoring")
                                     val bytes = HistoryStore.readBackup(e)
                                     if (bytes == null) {
-                                        status = "回档失败：备份文件缺失"
+                                        status = net.xinkong.furagent.shared.i18n.Localization.t("ui.restore_failed_backup_file_missing")
                                         return@launch
                                     }
                                     try {
@@ -1537,9 +1592,9 @@ internal fun HistoryEntryRow(
     onRestore: () -> Unit
 ) {
     val actionLabel = when (entry.action) {
-        "write" -> "写入"
-        "append" -> "追加"
-        "code_edit" -> "编辑"
+        "write" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.write")
+        "append" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.append")
+        "code_edit" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.edit")
         else -> entry.action
     }
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
@@ -1584,7 +1639,7 @@ internal fun HistoryEntryRow(
             Text(actionLabel, fontSize = 11.sp, color = TextSecondary())
             Spacer(Modifier.width(10.dp))
             Text(
-                "回档",
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.restore"),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = AccentColor(),
@@ -1605,7 +1660,7 @@ internal fun HistoryEntryRow(
         if (expanded) {
             if (entry.patch.isBlank()) {
                 Text(
-                    "（无文本差异：二进制文件，或新建/删除文件）",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.no_text_diff_binary_file_or_file_created_deleted"),
                     fontSize = 11.sp,
                     color = TextMuted(),
                     modifier = Modifier.padding(top = 6.dp)

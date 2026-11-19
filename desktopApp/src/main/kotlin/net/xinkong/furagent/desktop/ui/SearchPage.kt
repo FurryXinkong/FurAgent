@@ -67,7 +67,7 @@ fun SearchPage(
     // collectLatest 保证新 query 到来时取消上一次未完成的搜索。
     LaunchedEffect(Unit) {
         snapshotFlow { query }
-            .debounce(300)
+            .debounce(300.milliseconds)
             .collectLatest { q ->
                 if (q.isBlank()) {
                     results = emptyList()
@@ -174,7 +174,7 @@ fun SearchPage(
                                 Box {
                                     if (query.isEmpty()) {
                                         Text(
-                                            "搜索所有会话中的消息…",
+                                            net.xinkong.furagent.shared.i18n.Localization.t("ui.search_messages_in_all_conversations"),
                                             fontSize = 15.sp,
                                             color = TextMuted()
                                         )
@@ -203,7 +203,7 @@ fun SearchPage(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    "输入关键词开始搜索",
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_a_keyword_to_start_searching"),
                                     fontSize = 13.sp, color = TextMuted()
                                 )
                             }
@@ -252,7 +252,7 @@ fun SearchPage(
                             )
                             Spacer(Modifier.weight(1f))
                             Text(
-                                "↑↓ 选择 · Enter 跳转 · Esc 关闭",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.select_enter_jump_esc_close"),
                                 fontSize = 11.sp, color = TextMuted()
                             )
                         }
@@ -280,10 +280,10 @@ private fun SearchResultRow(
 
     val timeFmt = DateFormats.shortDateTimeFormatter()
     val roleLabel = when {
-        hit.messageType == "title" -> "标题"
-        hit.messageRole == "user" -> "用户"
-        hit.messageType == "tool_call" -> "工具调用"
-        hit.messageType == "tool_result" -> "工具返回"
+        hit.messageType == "title" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.title")
+        hit.messageRole == "user" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.user")
+        hit.messageType == "tool_call" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_call")
+        hit.messageType == "tool_result" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_result")
         else -> "AI"
     }
 

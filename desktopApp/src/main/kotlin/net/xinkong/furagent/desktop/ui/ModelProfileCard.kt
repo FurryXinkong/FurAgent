@@ -90,7 +90,7 @@ fun ModelProfileCard(
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        profile.name.ifBlank { "未命名" },
+                        profile.name.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.unnamed") },
                         fontSize = 13.sp,
                         fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                         color = TextPrimary(),
@@ -105,7 +105,7 @@ fun ModelProfileCard(
                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                         ) {
                             Text(
-                                "使用中",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.in_use"),
                                 fontSize = 9.sp,
                                 color = AccentColor(),
                                 fontWeight = FontWeight.Medium
@@ -120,7 +120,7 @@ fun ModelProfileCard(
                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                         ) {
                             Text(
-                                "生图中",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.generating_image"),
                                 fontSize = 9.sp,
                                 color = AccentColor(),
                                 fontWeight = FontWeight.Medium
@@ -135,7 +135,7 @@ fun ModelProfileCard(
                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                         ) {
                             Text(
-                                "生图",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.image_generation"),
                                 fontSize = 9.sp,
                                 color = WarningColor(),
                                 fontWeight = FontWeight.Medium
@@ -147,9 +147,9 @@ fun ModelProfileCard(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     buildString {
-                        append(profile.model.ifBlank { "未设置模型" })
+                        append(profile.model.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.no_model_set") })
                         if (profile.apiKey.isBlank()) {
-                            append(" · 未配置 Key")
+                            append(net.xinkong.furagent.shared.i18n.Localization.t("ui.no_key_configured"))
                         }
                     },
                     fontSize = 11.sp,
@@ -217,19 +217,19 @@ fun EditModelProfileDialog(
                 if (isImageModel) {
                     // ===== 文生图模型：只填 名称 / 接口地址 / 模型名 / Key =====
                     Text(
-                        "文生图模型走 /images/generations 接口，不参与对话。",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.image_models_use_the_images_generations_endpoint_and_do_not"),
                         fontSize = 12.sp, color = TextSecondary()
                     )
                     Spacer(Modifier.height(4.dp))
-                    GlassTextField(name, { name = it }, label = "显示名称", placeholder = "例如：豆包生图")
+                    GlassTextField(name, { name = it }, label = net.xinkong.furagent.shared.i18n.Localization.t("ui.display_name"), placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_doubao_image_gen"))
                     GlassTextField(
                         baseUrl, { baseUrl = it },
-                        label = "接口地址",
+                        label = net.xinkong.furagent.shared.i18n.Localization.t("ui.endpoint_address"),
                         placeholder = "https://ark.cn-beijing.volces.com/api/v3/images/generations"
                     )
                     GlassTextField(
                         model, { model = it },
-                        label = "模型名",
+                        label = net.xinkong.furagent.shared.i18n.Localization.t("ui.model_id"),
                         placeholder = "doubao-seedream-5.0-pro"
                     )
                     GlassTextField(apiKey, { apiKey = it }, label = "API Key", placeholder = "sk-...",
@@ -238,14 +238,14 @@ fun EditModelProfileDialog(
                             IconButton(onClick = { keyRevealed = !keyRevealed }, modifier = Modifier.size(32.dp)) {
                                 Icon(
                                     if (keyRevealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (keyRevealed) "隐藏" else "显示",
+                                    contentDescription = if (keyRevealed) net.xinkong.furagent.shared.i18n.Localization.t("ui.hide") else net.xinkong.furagent.shared.i18n.Localization.t("ui.show"),
                                     tint = TextSecondary(), modifier = Modifier.size(16.dp)
                                 )
                             }
                         })
                 } else {
                     // ===== 对话模型 =====
-                    Text("快速填充预设", fontSize = 12.sp, color = TextSecondary())
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.quick_fill_presets"), fontSize = 12.sp, color = TextSecondary())
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         BUILTIN_MODEL_PRESETS.forEach { p ->
                             val sel = selectedPresetId == p.id
@@ -259,19 +259,19 @@ fun EditModelProfileDialog(
                     }
 
                     Spacer(Modifier.height(4.dp))
-                    GlassTextField(name, { name = it }, label = "显示名称", placeholder = "例如：DeepSeek")
+                    GlassTextField(name, { name = it }, label = net.xinkong.furagent.shared.i18n.Localization.t("ui.display_name"), placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_deepseek"))
                     GlassTextField(baseUrl, { baseUrl = it }, label = "Base URL", placeholder = "https://api.xiaomimimo.com/v1")
                     // 协议选择：同一个服务商可能同时提供两种兼容协议
                     Column(Modifier.fillMaxWidth()) {
-                        Text("API 协议", fontSize = 13.sp, color = TextPrimary())
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.api_protocol"), fontSize = 13.sp, color = TextPrimary())
                         Text(
-                            "OpenAI 走 /chat/completions，Anthropic 走 /v1/messages。" +
-                                    "只填到 /v1 这类版本号会自动补全路径。",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.openai_uses_chat_completions_anthropic_uses_v1_messages") +
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.filling_in_only_a_version_like_v1_auto_completes_the_path"),
                             fontSize = 11.sp, color = TextSecondary()
                         )
                         Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("openai" to "OpenAI 格式", "anthropic" to "Anthropic 格式")
+                            listOf("openai" to net.xinkong.furagent.shared.i18n.Localization.t("ui.openai_format"), "anthropic" to net.xinkong.furagent.shared.i18n.Localization.t("ui.anthropic_format"))
                                 .forEach { (value, label) ->
                                     val selected = protocol == value
                                     TextButton(
@@ -289,33 +289,33 @@ fun EditModelProfileDialog(
                                 }
                         }
                     }
-                    GlassTextField(model, { model = it }, label = "模型名", placeholder = "deepseek-chat")
+                    GlassTextField(model, { model = it }, label = net.xinkong.furagent.shared.i18n.Localization.t("ui.model_id"), placeholder = "deepseek-chat")
                     GlassTextField(apiKey, { apiKey = it }, label = "API Key", placeholder = "sk-...",
                         visualTransformation = if (keyRevealed) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingContent = {
                             IconButton(onClick = { keyRevealed = !keyRevealed }, modifier = Modifier.size(32.dp)) {
                                 Icon(
                                     if (keyRevealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (keyRevealed) "隐藏" else "显示",
+                                    contentDescription = if (keyRevealed) net.xinkong.furagent.shared.i18n.Localization.t("ui.hide") else net.xinkong.furagent.shared.i18n.Localization.t("ui.show"),
                                     tint = TextSecondary(), modifier = Modifier.size(16.dp)
                                 )
                             }
                         })
                     GlassSwitchRow(
-                        title = "支持深度思考",
-                        subtitle = "关闭后聊天页不显示「深度思考」开关（如 DeepSeek-V3 非思考版）",
+                        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.supports_deep_thinking"),
+                        subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.when_off_hides_the_deep_thinking_toggle_e_g_non_thinking_dee"),
                         checked = supportsThinking
                     ) { supportsThinking = it }
                     GlassSwitchRow(
-                        title = "支持图片输入（多模态）",
-                        subtitle = "关闭后禁用「截图」「查看图片」工具，并拒绝手动发送的图片",
+                        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.supports_image_input_multimodal"),
+                        subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.when_off_disables_screenshot_view_image_tools_and_rejects_ma"),
                         checked = supportsVision
                     ) { supportsVision = it }
 
                     // 采样温度
                     Column(Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("采样温度", fontSize = 13.sp, color = TextPrimary())
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.sampling_temperature"), fontSize = 13.sp, color = TextPrimary())
                             Spacer(Modifier.weight(1f))
                             Text(
                                 String.format(java.util.Locale.US, "%.2f", temperature),
@@ -323,7 +323,7 @@ fun EditModelProfileDialog(
                             )
                         }
                         Text(
-                            "越低越稳定（适合调工具），越高越有创意（适合写作）。默认 0.1",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.lower_is_more_stable_good_for_tool_use_higher_is_more_creati"),
                             fontSize = 11.sp, color = TextSecondary()
                         )
                         GradientSlider(
@@ -337,7 +337,7 @@ fun EditModelProfileDialog(
                     // 存在惩罚
                     Column(Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("存在惩罚", fontSize = 13.sp, color = TextPrimary())
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.presence_penalty"), fontSize = 13.sp, color = TextPrimary())
                             Spacer(Modifier.weight(1f))
                             Text(
                                 String.format(java.util.Locale.US, "%.2f", presencePenalty),
@@ -345,7 +345,7 @@ fun EditModelProfileDialog(
                             )
                         }
                         Text(
-                            "正值鼓励引入新话题，负值鼓励重复。默认 0（不干预）",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.positive_encourages_new_topics_negative_encourages_repetitio"),
                             fontSize = 11.sp, color = TextSecondary()
                         )
                         GradientSlider(
@@ -359,7 +359,7 @@ fun EditModelProfileDialog(
                     // 频率惩罚
                     Column(Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("频率惩罚", fontSize = 13.sp, color = TextPrimary())
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.frequency_penalty"), fontSize = 13.sp, color = TextPrimary())
                             Spacer(Modifier.weight(1f))
                             Text(
                                 String.format(java.util.Locale.US, "%.2f", frequencyPenalty),
@@ -367,7 +367,7 @@ fun EditModelProfileDialog(
                             )
                         }
                         Text(
-                            "正值抑制重复用词，负值鼓励重复。默认 0（不干预）",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.positive_suppresses_repeated_wording_negative_encourages_it"),
                             fontSize = 11.sp, color = TextSecondary()
                         )
                         GradientSlider(
@@ -381,7 +381,7 @@ fun EditModelProfileDialog(
             }
         },
         actions = {
-            TextButton(onClick = onDismiss) { Text("取消", color = TextSecondary()) }
+            TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary()) }
             TextButton(onClick = {
                 // 模型名允许为空：只填裸 base 时保存后会自动探测 /models
                 if (name.isNotBlank() && baseUrl.isNotBlank()) {
@@ -398,7 +398,7 @@ fun EditModelProfileDialog(
                         )
                         )
                 }
-            }) { Text("保存", color = AccentColor(), fontWeight = FontWeight.SemiBold) }
+            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save"), color = AccentColor(), fontWeight = FontWeight.SemiBold) }
         }
     )
 }

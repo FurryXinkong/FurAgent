@@ -12,7 +12,6 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import net.xinkong.furagent.shared.icons.Icons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -39,9 +38,12 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.isActive
 import net.xinkong.furagent.desktop.core.AgentControlBus
 import net.xinkong.furagent.desktop.core.AgentRuntimeState
+import net.xinkong.furagent.desktop.core.DownloadManager
 import net.xinkong.furagent.desktop.core.TaskRuntime
 import net.xinkong.furagent.desktop.data.DesktopPaths
 import net.xinkong.furagent.desktop.ui.theme.Radius
+import net.xinkong.furagent.shared.icons.Icons
+import net.xinkong.furagent.shared.util.DownloadSpeedTracker
 import org.json.JSONObject
 import java.awt.MouseInfo
 import java.awt.Point
@@ -345,11 +347,30 @@ fun FloatingStatusWindow(
 
 @Composable
 private fun FloatingStatusWindowInner(visible: Boolean, onOpenMainWindow: () -> Unit) {
-    val runtimeState by AgentRuntimeState.state.debounce(50).collectAsState(initial = AgentRuntimeState.state.value)
+    val runtimeState by AgentRuntimeState.state.debounce(50.milliseconds).collectAsState(initial = AgentRuntimeState.state.value)
     val taskList by TaskRuntime.tasks.collectAsState()
+    val downloads by DownloadManager.tasks.collectAsState()
+    // 下载结束后任务仍留在列表里：小窗再显示 12 秒完成/失败反馈，然后自动收起。
+    // 用一个低频 tick 触发重组，否则完成后没有新事件，这行会永远挂在面板上。
+    var tick by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            delay(2_000)
+            tick = System.currentTimeMillis()
+        }
+    }
+    val activeDownloads = downloads.filter { it.status == DownloadManager.Status.DOWNLOADING }
+    val recentFinished = downloads
+        .filter {
+            (it.status == DownloadManager.Status.COMPLETED || it.status == DownloadManager.Status.FAILED) &&
+                it.finishedAt > 0 && tick - it.finishedAt in 0..12_000L
+        }
+        .maxByOrNull { it.finishedAt }
+    val shownDownload = activeDownloads.firstOrNull() ?: recentFinished
 
     // 多会话并发 运行中的会话数决定卡片高度（最多额外 3 行）。
-    val extraRows = (runtimeState.runningCount - 1).coerceIn(0, MAX_EXTRA_ROWS)
+    val extraRows = (runtimeState.runningCount - 1).coerceIn(0, MAX_EXTRA_ROWS) +
+        if (shownDownload != null) 1 else 0
     val cardSize = CARD_SIZE.copy(height = CARD_SIZE.height + EXTRA_ROW_HEIGHT * extraRows)
 
     val saved = remember { FloatingWindowStore.load() }
@@ -576,6 +597,7 @@ private fun FloatingStatusWindowInner(visible: Boolean, onOpenMainWindow: () -> 
                 ExpandedCard(
                     runtimeState = runtimeState,
                     runningTasks = taskList.filter { it.running },
+                    download = shownDownload,
                     onStop = { AgentControlBus.stopAgent() },
                     onOpenMain = onOpenMainWindow,
                     modifier = dragModifier,
@@ -591,6 +613,7 @@ private fun FloatingStatusWindowInner(visible: Boolean, onOpenMainWindow: () -> 
 private fun ExpandedCard(
     runtimeState: AgentRuntimeState.State,
     runningTasks: List<TaskRuntime.RunningTask>,
+    download: DownloadManager.Task?,
     onStop: () -> Unit,
     onOpenMain: () -> Unit,
     modifier: Modifier = Modifier,
@@ -645,7 +668,7 @@ private fun ExpandedCard(
                     SmallButton(
                         icon = Icons.Default.Stop,
                         tint = ErrorColor(),
-                        contentDesc = "停止",
+                        contentDesc = net.xinkong.furagent.shared.i18n.Localization.t("ui.stop"),
                         onClick = onStop,
                     )
                     Spacer(Modifier.width(2.dp))
@@ -653,9 +676,54 @@ private fun ExpandedCard(
                 SmallButton(
                     icon = Icons.AutoMirrored.Filled.OpenInNew,
                     tint = TextSecondary(),
-                    contentDesc = "打开主窗口",
+                    contentDesc = net.xinkong.furagent.shared.i18n.Localization.t("ui.open_main_window"),
                     onClick = onOpenMain,
                 )
+            }
+
+            // 下载进度 / 结果由侧边小窗承载：不再钉在主窗口右上角挡内容。
+            download?.let { dl ->
+                val isActive = dl.status == DownloadManager.Status.DOWNLOADING
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${
+                            if (isActive) "↓"
+                            else if (dl.status == DownloadManager.Status.FAILED) "✗"
+                            else "✓"
+                        } ${dl.fileName}",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = TextPrimary(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (isActive) DownloadSpeedTracker.formatSpeed(dl.speedBps)
+                            else if (dl.status == DownloadManager.Status.FAILED) net.xinkong.furagent.shared.i18n.Localization.t("ui.failed") else net.xinkong.furagent.shared.i18n.Localization.t("ui.done"),
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = AccentColor(),
+                        maxLines = 1,
+                    )
+                }
+                if (isActive) {
+                    if (dl.totalBytes > 0) {
+                        LinearProgressIndicator(
+                            progress = { dl.progress },
+                            modifier = Modifier.fillMaxWidth().height(3.dp),
+                            color = AccentColor(),
+                            trackColor = BorderSubtle(),
+                        )
+                    } else {
+                        // 服务器没给 Content-Length：0% 空条会误导，用不确定进度动画
+                        IndeterminateBar()
+                    }
+                }
             }
 
             // 信息增强 多会话：每个会话两行（会话名 + 当前工具 / 最新输出）
@@ -689,7 +757,7 @@ private fun ExpandedCard(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = if (s.currentToolName.isNotBlank()) s.currentToolName else "生成中…",
+                                text = if (s.currentToolName.isNotBlank()) s.currentToolName else net.xinkong.furagent.shared.i18n.Localization.t("ui.generating"),
                                 fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = if (s.currentToolName.isNotBlank()) WarningColor() else TextMuted(),
@@ -711,7 +779,7 @@ private fun ExpandedCard(
                 val hidden = running.size - shown.size
                 if (hidden > 0) {
                     Text(
-                        text = "还有 $hidden 个会话在运行",
+                        text = net.xinkong.furagent.shared.i18n.Localization.t("ui.p_more_conversations_running_p1", hidden),
                         fontSize = 10.sp,
                         color = TextMuted(),
                         maxLines = 1,
@@ -896,9 +964,9 @@ private fun IndeterminateBar() {
 private fun headerText(state: AgentRuntimeState.State): String {
     return when {
         !state.isRunning -> "FurAgent"
-        state.runningCount > 1 -> "FurAgent · ${state.runningCount} 个会话运行中"
-        state.toolCallCount > 0 -> "FurAgent · 已调用 ${state.toolCallCount} 个工具"
-        else -> "FurAgent · 思考中"
+        state.runningCount > 1 -> net.xinkong.furagent.shared.i18n.Localization.t("ui.sessions_running", state.runningCount)
+        state.toolCallCount > 0 -> net.xinkong.furagent.shared.i18n.Localization.t("ui.called_n_tools", state.toolCallCount)
+        else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.furagent_thinking")
     }
 }
 
@@ -909,23 +977,23 @@ private fun sessionProgressText(s: AgentRuntimeState.SessionRuntime): String {
         s.streamingText.isNotBlank() -> {
             // 从 40 字符扩到 120
             val preview = s.streamingText.takeLast(120).replace("\n", " ").trim()
-            preview.ifBlank { "生成中…" }
+            preview.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.generating") }
         }
         s.thinking.isNotBlank() -> s.thinking.take(80)
-        else -> "处理中…"
+        else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.processing")
     }
 }
 
 private fun detailText(state: AgentRuntimeState.State): String {
     return when {
-        !state.isRunning -> "空闲"
+        !state.isRunning -> net.xinkong.furagent.shared.i18n.Localization.t("ui.idle")
         state.currentToolName.isNotBlank() -> "正在调用：${state.currentToolName}"
         state.streamingText.isNotBlank() -> {
             // 从 60 字符扩到 200，让悬浮窗能看到更多 AI 输出
             val preview = state.streamingText.takeLast(200).replace("\n", " ").trim()
-            preview.ifBlank { "生成中…" }
+            preview.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.generating") }
         }
         state.thinking.isNotBlank() -> state.thinking.take(120)
-        else -> "处理中…"
+        else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.processing")
     }
 }

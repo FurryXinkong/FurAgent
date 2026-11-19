@@ -1,13 +1,10 @@
 package net.xinkong.furagent.desktop.ui
 
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import net.xinkong.furagent.shared.icons.Icons
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -21,8 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import net.xinkong.furagent.desktop.ui.theme.Radius
-import net.xinkong.furagent.desktop.ui.theme.Shadow
+import net.xinkong.furagent.shared.icons.Icons
 import java.util.*
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -39,6 +35,9 @@ object ToastBus {
         val id: String,
         val text: String,
         val level: Level,
+        /** 可选动作：例如「打开文件夹」。有 action 的提示停留更久，且不点绝不触发。 */
+        val actionLabel: String? = null,
+        val action: (() -> Unit)? = null,
         val timestamp: Long = System.currentTimeMillis()
     )
 
@@ -47,18 +46,25 @@ object ToastBus {
     private val _messages = MutableStateFlow<List<Message>>(emptyList())
     val messages: StateFlow<List<Message>> = _messages.asStateFlow()
 
-    fun info(text: String) = push(text, Level.INFO)
-    fun warn(text: String) = push(text, Level.WARN)
+    fun info(text: String, actionLabel: String? = null, action: (() -> Unit)? = null) =
+        push(text, Level.INFO, actionLabel, action)
+    fun warn(text: String, actionLabel: String? = null, action: (() -> Unit)? = null) =
+        push(text, Level.WARN, actionLabel, action)
     fun error(text: String) = push(text, Level.ERROR)
 
-    fun push(text: String, level: Level = Level.INFO) {
+    fun push(
+        text: String,
+        level: Level = Level.INFO,
+        actionLabel: String? = null,
+        action: (() -> Unit)? = null
+    ) {
         if (text.isBlank()) return
         // 体验优化 5 秒内相同内容去重，避免密集报错时同一消息堆 3 条
         val now = System.currentTimeMillis()
         if (_messages.value.any { it.text == text && now - it.timestamp < 5000L }) {
             return
         }
-        val msg = Message(UUID.randomUUID().toString(), text, level)
+        val msg = Message(UUID.randomUUID().toString(), text, level, actionLabel, action)
         val newList = (_messages.value + msg).takeLast(MAX_VISIBLE)
         _messages.value = newList
     }
@@ -102,9 +108,13 @@ fun ToastHost(modifier: Modifier = Modifier) {
 @Composable
 private fun ToastItem(msg: ToastBus.Message, onDismiss: () -> Unit) {
     LaunchedEffect(msg.id) {
-        // 体验优化 错误级不自动消失（15s 兜底，避免永远堆着），
-        // 用户手动点 × 才会关，这样重要错误不会被后续消息顶掉。
-        val ttl = if (msg.level == ToastBus.Level.ERROR) 15_000L else 3_000L
+        // 带动作的提示停留更久（12s），给用户时间决定是否点击；不点则绝不执行动作。
+        // 错误级 15s 兜底，普通提示 3s。
+        val ttl = when {
+            msg.level == ToastBus.Level.ERROR -> 15_000L
+            msg.action != null -> 12_000L
+            else -> 3_000L
+        }
         delay(ttl.milliseconds)
         onDismiss()
     }
@@ -132,6 +142,18 @@ private fun ToastItem(msg: ToastBus.Message, onDismiss: () -> Unit) {
                 color = TextPrimary(),
                 modifier = Modifier.weight(1f).padding(top = 1.dp)
             )
+            if (msg.action != null && msg.actionLabel != null) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    msg.actionLabel,
+                    fontSize = 12.sp,
+                    color = AccentColor(),
+                    modifier = Modifier.clickable {
+                        msg.action()
+                        onDismiss()
+                    }.padding(horizontal = 2.dp, vertical = 1.dp)
+                )
+            }
             Spacer(Modifier.width(8.dp))
             IconActionButton(
                 Icons.Default.Close,

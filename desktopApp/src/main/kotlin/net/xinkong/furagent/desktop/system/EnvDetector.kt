@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
  *  - Agent 系统提示词注入"已安装工具"清单，让 AI 知道能用什么
  *
  * 只保留与 FurAgent 日常使用相关、且 AI 真的会用的工具：
- *   java / node / git / python / uv / ffmpeg
+ *   java / node / git / python / uv
  * 删掉工程化的 C/CPP/Rust/Go/Docker/CMake（用户反馈用不到，且占版面）。
  */
 object EnvDetector {
@@ -55,10 +55,7 @@ object EnvDetector {
             "sudo apt install python3"),
         ToolDef("uv", "uv", "极速 Python 包与环境管理器", listOf("uv", "--version"),
             "powershell -c \"irm https://astral.sh/uv/install.ps1 | iex\"", "brew install uv",
-            "curl -LsSf https://astral.sh/uv/install.sh | sh"),
-        ToolDef("ffmpeg", "FFmpeg", "音视频处理", listOf("ffmpeg", "-version"),
-            "winget install ffmpeg", "brew install ffmpeg",
-            "sudo apt install ffmpeg")
+            "curl -LsSf https://astral.sh/uv/install.sh | sh")
     )
 
     private val cache = ConcurrentHashMap<String, ToolStatus>()

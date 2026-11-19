@@ -44,17 +44,28 @@ import net.xinkong.furagent.desktop.ui.theme.Radius
 // 顺序决定侧边栏导航显示顺序（MEMORY 到 LOGS 是主功能区，SETTINGS 固定底部）。
 // CHAT 是主界面，不在侧边栏展示，但保留枚举值作为路由标识。
 
-enum class AppPage(val label: String) {
-    CHAT("聊天"),
-    MEMORY("长期记忆"),
-    DIARY("工作日记"),
-    HISTORY("修改历史"),
-    SCHEDULES("定时任务"),
-    MCP("MCP"),
-    SKILLS("自定义脚本"),
-    STATUS("状态面板"),
-    LOGS("日志"),
-    SETTINGS("设置")
+enum class AppPage {
+    CHAT, MEMORY, DIARY, KNOWLEDGE, FEATURES, HISTORY, SCHEDULES,
+    MCP, SKILLS, STATUS, LOGS, SETTINGS;
+
+    /** 侧边栏显示名，走 i18n 随语言切换。 */
+    val label: String
+        get() = net.xinkong.furagent.shared.i18n.Localization.t(
+            when (this) {
+                CHAT -> "ui.chat"
+                MEMORY -> "ui.long_term_memory"
+                DIARY -> "ui.work_diary"
+                KNOWLEDGE -> "ui.knowledge_base"
+                FEATURES -> "ui.features"
+                HISTORY -> "ui.edit_history"
+                SCHEDULES -> "ui.scheduled_tasks"
+                MCP -> "ui.nav_mcp"
+                SKILLS -> "ui.custom_scripts"
+                STATUS -> "ui.status_panel"
+                LOGS -> "ui.logs"
+                SETTINGS -> "ui.settings"
+            }
+        )
 }
 
 /** 侧边栏所有动画统一时长，避免各部件不同步 */
@@ -95,8 +106,14 @@ fun Sidebar(
     onImportSession: () -> Unit,
     onClearAllSessions: () -> Unit,
     sortMode: Int = 0,
-    onSortModeChange: (Int) -> Unit = {}
+    onSortModeChange: (Int) -> Unit = {},
+    // 全量会话（含子会话）：仅用于父会话展开显示子代理，历史主列表仍只传根会话。
+    allSessions: List<DesktopSessionMeta> = emptyList()
 ) {
+    // 子会话按母会话分组：子会话不单列在历史里，只在展开母会话时显示。
+    val childrenByParent = remember(allSessions) { allSessions.filter { it.parentId != null }.groupBy { it.parentId!! } }
+    val expandedParents = remember { mutableStateMapOf<String, Boolean>() }
+
     val width by animateDpAsState(
         targetValue = if (expanded) 240.dp else 60.dp,
         animationSpec = SIDEBAR_ANIM_SPEC,
@@ -142,20 +159,20 @@ fun Sidebar(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(6.dp))
         NewChatButton(expanded = expanded, onClick = onNewChat)
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(4.dp))
 
         // ============ 主导航 ============
         NavItem(Icons.Default.Memory, AppPage.MEMORY, currentPage, expanded, onNavigate)
         Spacer(Modifier.height(1.dp))
         NavItem(Icons.Default.Description, AppPage.DIARY, currentPage, expanded, onNavigate)
         Spacer(Modifier.height(1.dp))
+        NavItem(Icons.Default.Search, AppPage.KNOWLEDGE, currentPage, expanded, onNavigate)
+        Spacer(Modifier.height(1.dp))
+        NavItem(Icons.Default.Extension, AppPage.FEATURES, currentPage, expanded, onNavigate)
+        Spacer(Modifier.height(1.dp))
         NavItem(Icons.Default.Schedule, AppPage.SCHEDULES, currentPage, expanded, onNavigate)
-        Spacer(Modifier.height(1.dp))
-        NavItem(Icons.Default.Extension, AppPage.MCP, currentPage, expanded, onNavigate)
-        Spacer(Modifier.height(1.dp))
-        NavItem(Icons.Default.Terminal, AppPage.SKILLS, currentPage, expanded, onNavigate)
         Spacer(Modifier.height(1.dp))
         NavItem(Icons.Default.Dashboard, AppPage.STATUS, currentPage, expanded, onNavigate)
         Spacer(Modifier.height(1.dp))
@@ -174,7 +191,7 @@ fun Sidebar(
                 modifier = Modifier.fillMaxSize()
             ) {
                 Column(Modifier.fillMaxSize()) {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(6.dp))
                     HistorySectionHeader(
                         onNewChat = onNewChat,
                         onImportSession = onImportSession,
@@ -186,7 +203,7 @@ fun Sidebar(
 
                     if (sessions.isEmpty()) {
                         Text(
-                            "还没有会话",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.no_conversations_yet"),
                             fontSize = 12.sp,
                             color = TextMuted(),
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -202,26 +219,63 @@ fun Sidebar(
                                 sessions,
                                 key = { it.id }
                             ) { s ->
-                                Box(
-                                    Modifier.animateItem(
-                                        fadeInSpec = tween(Anim.NORMAL_MS),
-                                        placementSpec = tween(Anim.NORMAL_MS + 40),
-                                        fadeOutSpec = tween(Anim.QUICK_MS + 20)
-                                    )
-                                ) {
-                                    SessionItem(
-                                        session = s,
-                                        selected = s.id == currentSessionId && currentPage == AppPage.CHAT,
-                                        running = s.id in runningSessions,
-                                        onClick = {
-                                            if (currentPage != AppPage.CHAT) onNavigate(AppPage.CHAT)
-                                            onSelectSession(s.id)
-                                        },
-                                        onRename = { onRenameSession(s.id) },
-                                        onDelete = { onDeleteSession(s.id) },
-                                        onExport = { onExportSession(s.id) },
-                                        onDuplicate = { onDuplicateSession(s.id) }
-                                    )
+                                val children = childrenByParent[s.id].orEmpty()
+                                val kidsOpen = expandedParents[s.id] == true
+                                Column(Modifier.fillMaxWidth()) {
+                                    Box(
+                                        Modifier.animateItem(
+                                            fadeInSpec = tween(Anim.NORMAL_MS),
+                                            placementSpec = tween(Anim.NORMAL_MS + 40),
+                                            fadeOutSpec = tween(Anim.QUICK_MS + 20)
+                                        )
+                                    ) {
+                                        SessionItem(
+                                            session = s,
+                                            selected = s.id == currentSessionId && currentPage == AppPage.CHAT,
+                                            running = s.id in runningSessions,
+                                            childCount = children.size,
+                                            childrenExpanded = kidsOpen,
+                                            onToggleChildren = { expandedParents[s.id] = !kidsOpen },
+                                            onClick = {
+                                                if (currentPage != AppPage.CHAT) onNavigate(AppPage.CHAT)
+                                                onSelectSession(s.id)
+                                            },
+                                            onRename = { onRenameSession(s.id) },
+                                            onDelete = { onDeleteSession(s.id) },
+                                            onExport = { onExportSession(s.id) },
+                                            onDuplicate = { onDuplicateSession(s.id) }
+                                        )
+                                    }
+                                    // 展开的子代理会话：缩进显示，点进去即切换（不改主列表语义）。
+                                    if (kidsOpen && children.isNotEmpty()) {
+                                        children.forEach { child ->
+                                            Row(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 30.dp, end = 4.dp, top = 3.dp, bottom = 3.dp)
+                                                    .clip(ITEM_SHAPE)
+                                                    .background(
+                                                        if (child.id == currentSessionId && currentPage == AppPage.CHAT)
+                                                            SidebarItemActive() else Color.Transparent
+                                                    )
+                                                    .clickable {
+                                                        if (currentPage != AppPage.CHAT) onNavigate(AppPage.CHAT)
+                                                        onSelectSession(child.id)
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    child.title.removePrefix("↳ ").trim(),
+                                                    fontSize = 11.sp,
+                                                    color = if (child.id == currentSessionId) AccentColor() else TextSecondary(),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -255,7 +309,7 @@ private fun HistorySectionHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            "历史对话",
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_history"),
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             color = TextMuted(),
@@ -263,7 +317,7 @@ private fun HistorySectionHeader(
             modifier = Modifier.weight(1f)
         )
         Box {
-            HoverTip("更多操作") {
+            HoverTip(net.xinkong.furagent.shared.i18n.Localization.t("ui.more_actions")) {
                 Box(
                     Modifier
                         .size(26.dp)
@@ -278,7 +332,7 @@ private fun HistorySectionHeader(
                 ) {
                     Icon(
                         Icons.Default.MoreVert,
-                        contentDescription = "更多操作",
+                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.more_actions"),
                         tint = TextSecondary(),
                         modifier = Modifier.size(15.dp)
                     )
@@ -290,20 +344,20 @@ private fun HistorySectionHeader(
                 containerColor = CardColor()
             ) {
                 DropdownMenuItem(
-                    text = { Text("新建会话", fontSize = 12.sp, color = TextPrimary()) },
+                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.new_conversation"), fontSize = 12.sp, color = TextPrimary()) },
                     onClick = { menuOpen = false; onNewChat() }
                 )
                 DropdownMenuItem(
-                    text = { Text("导入会话 JSON…", fontSize = 12.sp, color = TextPrimary()) },
+                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.import_conversation_json"), fontSize = 12.sp, color = TextPrimary()) },
                     onClick = { menuOpen = false; onImportSession() }
                 )
-                val sortLabels = listOf("最新更新", "最旧优先", "名称 A-Z", "消息最多")
+                val sortLabels = listOf(net.xinkong.furagent.shared.i18n.Localization.t("ui.sort_recent"), net.xinkong.furagent.shared.i18n.Localization.t("ui.sort_oldest"), net.xinkong.furagent.shared.i18n.Localization.t("ui.sort_name_az"), net.xinkong.furagent.shared.i18n.Localization.t("ui.sort_most_messages"))
                 DropdownMenuItem(
-                    text = { Text("排序：${sortLabels[sortMode]}", fontSize = 12.sp, color = TextPrimary()) },
+                    text = { Text(sortLabels[sortMode], fontSize = 12.sp, color = TextPrimary()) },
                     onClick = { menuOpen = false; onSortModeChange((sortMode + 1) % 4) }
                 )
                 DropdownMenuItem(
-                    text = { Text("清空全部会话…", fontSize = 12.sp, color = ErrorColor()) },
+                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_all_conversations"), fontSize = 12.sp, color = ErrorColor()) },
                     onClick = { menuOpen = false; onClearAllSessions() }
                 )
             }
@@ -363,7 +417,7 @@ private fun NewChatButton(expanded: Boolean, onClick: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    "新建对话",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.new_conversation_2"),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     color = OnAccent(),
@@ -425,7 +479,7 @@ private fun NavItem(
                 interactionSource = interaction,
                 indication = null
             ) { onNavigate(page) }
-            .padding(start = startPadding, end = 8.dp, top = 7.dp, bottom = 7.dp),
+            .padding(start = startPadding, end = 8.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Start
     ) {
@@ -477,6 +531,9 @@ private fun SessionItem(
     session: DesktopSessionMeta,
     selected: Boolean,
     running: Boolean,
+    childCount: Int = 0,
+    childrenExpanded: Boolean = false,
+    onToggleChildren: () -> Unit = {},
     onClick: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
@@ -540,6 +597,19 @@ private fun SessionItem(
                 )
                 Spacer(Modifier.width(6.dp))
             }
+            // 有子会话时显示展开箭头：点它拉出该主会话下的子代理会话，
+            // 子会话本身不单列在历史列表里（它们只是 agent 进程）。
+            if (childCount > 0) {
+                Icon(
+                    if (childrenExpanded) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
+                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.expand_p_sub_sessions_p1", childCount),
+                    tint = TextSecondary(),
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clickable { onToggleChildren() }
+                )
+                Spacer(Modifier.width(3.dp))
+            }
             Text(
                 session.title,
                 fontSize = 12.sp,
@@ -575,19 +645,19 @@ private fun SessionItem(
             containerColor = CardColor()
         ) {
             DropdownMenuItem(
-                text = { Text("重命名", fontSize = 12.sp) },
+                text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.rename"), fontSize = 12.sp) },
                 onClick = { menuOpen = false; onRename() }
             )
             DropdownMenuItem(
-                text = { Text("复制会话", fontSize = 12.sp) },
+                text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.duplicate_conversation"), fontSize = 12.sp) },
                 onClick = { menuOpen = false; onDuplicate() }
             )
             DropdownMenuItem(
-                text = { Text("导出 Markdown", fontSize = 12.sp) },
+                text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.export_markdown"), fontSize = 12.sp) },
                 onClick = { menuOpen = false; onExport() }
             )
             DropdownMenuItem(
-                text = { Text("删除", fontSize = 12.sp, color = ErrorColor()) },
+                text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), fontSize = 12.sp, color = ErrorColor()) },
                 onClick = { menuOpen = false; onDelete() }
             )
         }

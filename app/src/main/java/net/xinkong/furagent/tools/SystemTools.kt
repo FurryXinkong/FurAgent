@@ -10,10 +10,7 @@ import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.ContactsContract
 import androidx.core.net.toUri
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.core.ConfirmationBroker
 import net.xinkong.furagent.data.*
@@ -34,8 +31,8 @@ object SystemTools {
     private val RE_NUM_OP = Regex("^(>=|<=|==|=|>|<)(-?\\d+(?:\\.\\d+)?)$")
 
     val TOOLS = setOf(
-        "app", "device", "calendar", "schedule", "workflow", "memory", "diary", "web",
-        "set_alarm", "execute_shell", "get_location", "add_contact", "notifications"
+        "app", "device", "calendar", "schedule", "workflow", "memory", "diary", "kb", "kb_search", "config_sync", "mcp_manage", "web",
+        "set_alarm", "execute_shell", "get_location", "add_contact", "notifications", "termux"
     )
 
     private fun requireShizuku(): String? {
@@ -54,9 +51,13 @@ object SystemTools {
         "workflow" -> doWorkflow(args, context, settings)
         "memory" -> doMemory(args, context)
         "diary" -> doDiary(args, context)
+        "kb", "kb_search" -> doKb(name, args, context)
+        "config_sync" -> doConfigSync(args, context)
+        "mcp_manage" -> McpManageTools.execute(args, context)
         "web" -> doWeb(args)
         "set_alarm" -> doSetAlarm(args, context)
         "execute_shell" -> doExecuteShell(args, settings)
+        "termux" -> TermuxTools.execute(name, args, context, settings)
         "get_location" -> doGetLocation(context)
         "add_contact" -> doAddContact(args, context)
         "notifications" -> doNotifications(args, context)
@@ -339,6 +340,29 @@ object SystemTools {
     }
 
     // calendar
+    /**
+     * 日历时间容错解析：AI 传来的时间格式五花八门，不能只认完整秒。
+     * 依次尝试 yyyy-MM-dd HH:mm:ss / yyyy-MM-dd HH:mm / yyyy-MM-dd / ISO8601，
+     * 全失败返回 null 让调用方走默认区间。
+     */
+    private fun parseCalendarTime(raw: String, primary: java.text.SimpleDateFormat): Long? {
+        if (raw.isBlank()) return null
+        val candidates = listOf(
+            primary,
+            java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()),
+            java.text.SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()),
+            java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.getDefault()),
+            java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.getDefault())
+        )
+        for (fmt in candidates) {
+            try {
+                fmt.isLenient = false
+                fmt.parse(raw)?.let { return it.time }
+            } catch (_: Exception) { /* 试下一个格式 */ }
+        }
+        return null
+    }
+
     private suspend fun doCalendar(args: JSONObject, context: Context): String {
         val op = args.optString("op", "").lowercase()
         return when (op) {
@@ -385,51 +409,57 @@ object SystemTools {
         val limit = args.optInt("limit", 500).coerceIn(1, 5000)
 
         val (startMs, endMs) = if (startStr.isBlank() && endStr.isBlank()) {
-            val cal = Calendar.getInstance()
-            cal.set(Calendar.HOUR_OF_DAY, 0)
-            cal.set(Calendar.MINUTE, 0)
-            cal.set(Calendar.SECOND, 0)
-            cal.set(Calendar.MILLISECOND, 0)
-            val start = cal.timeInMillis
-            cal.set(Calendar.HOUR_OF_DAY, 23)
-            cal.set(Calendar.MINUTE, 59)
-            cal.set(Calendar.SECOND, 59)
-            start to cal.timeInMillis
+            // 修复：默认不再只查「今天 00:00-23:59」——那样 AI 问「最近有什么安排」
+            // 时永远查不到明天及之后的日程，用户感知就是「日历功能坏了」。
+            // 改为以当前时刻为起点、未来 30 天为终点，覆盖「今天剩余 + 近期」。
+            val now = System.currentTimeMillis()
+            now to (now + 30L * 86_400_000L)
         } else {
-            val start = try { sdf.parse(startStr)?.time } catch (_: Exception) { null }
+            // 容错解析：AI 常传「2026-11-17」或 ISO，而不总是完整秒。
+            val start = parseCalendarTime(startStr, sdf)
                 ?: (System.currentTimeMillis() - 86_400_000L)
-            val end = try { sdf.parse(endStr)?.time } catch (_: Exception) { null }
+            var end = parseCalendarTime(endStr, sdf)
                 ?: (start + 7L * 86_400_000L)
+            if (end < start) end = start + 86_400_000L
             start to end
         }
 
+        // 修复核心：用 Instances 而不是 Events。
+        // Events 表里重复事件只有一条、DTSTART 是「首次」时间——用 DTSTART 过滤会把
+        // 所有重复事件、以及今天开始于昨天的跨天事件全部漏掉，这正是「什么都查不到」
+        // 的主因。Instances 会把重复事件在 [startMs, endMs] 内展开成一条条实例。
+        val uriBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+        android.content.ContentUris.appendId(uriBuilder, startMs)
+        android.content.ContentUris.appendId(uriBuilder, endMs)
+        val queryUri = uriBuilder.build()
         val projection = arrayOf(
-            CalendarContract.Events.TITLE,
-            CalendarContract.Events.DTSTART,
-            CalendarContract.Events.DTEND,
-            CalendarContract.Events.EVENT_LOCATION,
-            CalendarContract.Events.DESCRIPTION,
-            CalendarContract.Events.ALL_DAY,
-            CalendarContract.Events.CALENDAR_DISPLAY_NAME
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END,
+            CalendarContract.Instances.EVENT_LOCATION,
+            CalendarContract.Instances.DESCRIPTION,
+            CalendarContract.Instances.ALL_DAY,
+            CalendarContract.Instances.CALENDAR_DISPLAY_NAME
         )
-        val selection = "${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} <= ?"
-        val selectionArgs = arrayOf(startMs.toString(), endMs.toString())
-        val order = "${CalendarContract.Events.DTSTART} ASC"
+        // appendId 已把实例限定在时间窗内；Instances 视图不保证有 deleted 列，
+        // 不加 selection 最稳（系统默认不返回已删除实例）。
+        val selection: String? = null
+        val selectionArgs: Array<String>? = null
+        val order = "${CalendarContract.Instances.BEGIN} ASC"
 
         return try {
             val sb = StringBuilder()
             var count = 0
             context.contentResolver.query(
-                CalendarContract.Events.CONTENT_URI,
-                projection, selection, selectionArgs, order
+                queryUri, projection, selection, selectionArgs, order
             )?.use { cursor ->
-                val idxTitle = cursor.getColumnIndex(CalendarContract.Events.TITLE)
-                val idxStart = cursor.getColumnIndex(CalendarContract.Events.DTSTART)
-                val idxEnd = cursor.getColumnIndex(CalendarContract.Events.DTEND)
-                val idxLoc = cursor.getColumnIndex(CalendarContract.Events.EVENT_LOCATION)
-                val idxDesc = cursor.getColumnIndex(CalendarContract.Events.DESCRIPTION)
-                val idxAllDay = cursor.getColumnIndex(CalendarContract.Events.ALL_DAY)
-                val idxCal = cursor.getColumnIndex(CalendarContract.Events.CALENDAR_DISPLAY_NAME)
+                val idxTitle = cursor.getColumnIndex(CalendarContract.Instances.TITLE)
+                val idxStart = cursor.getColumnIndex(CalendarContract.Instances.BEGIN)
+                val idxEnd = cursor.getColumnIndex(CalendarContract.Instances.END)
+                val idxLoc = cursor.getColumnIndex(CalendarContract.Instances.EVENT_LOCATION)
+                val idxDesc = cursor.getColumnIndex(CalendarContract.Instances.DESCRIPTION)
+                val idxAllDay = cursor.getColumnIndex(CalendarContract.Instances.ALL_DAY)
+                val idxCal = cursor.getColumnIndex(CalendarContract.Instances.CALENDAR_DISPLAY_NAME)
 
                 val displaySdf = DateFormats.dateTimeNoSecFormatter()
                 while (cursor.moveToNext() && count < limit) {
@@ -454,13 +484,17 @@ object SystemTools {
                     count++
                 }
             }
-            if (count == 0) "该时间段内没有日程。" else "共 $count 条日程：\n\n$sb"
+            if (count == 0) {
+                val displaySdf = DateFormats.dateTimeNoSecFormatter()
+                "该时间段内没有日程（查询范围：${displaySdf.format(Date(startMs))} ~ " +
+                        "${displaySdf.format(Date(endMs))}）。若想查其它时段，请传 start_time / end_time。"
+            } else "共 $count 条日程：\n\n$sb"
         } catch (e: SecurityException) {
             // 不再只报错，弹一个引导框让用户去应用详情页开权限。
             AgentLogger.log("ERR", "读取日历权限被拒：${e.message}")
             val approved = PermissionRequestBroker.request(
-                title = "需要日历读取权限",
-                message = "AI 想读取你的日程，需要「读取日历」权限。是否前往应用设置授权？",
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.calendar_permission_needed"),
+                message = net.xinkong.furagent.shared.i18n.Localization.t("ui.ai_wants_to_read_your_calendar_and_needs_cale"),
                 permission = android.Manifest.permission.READ_CALENDAR
             ) { ctx ->
                 try {
@@ -595,7 +629,7 @@ object SystemTools {
                     "周期命令确认",
                     "AI 请求执行 shell：\n\n$preview\n\n是否允许？"
                 )
-                if (!approved) return "用户已拒绝"
+                if (!approved) return "User rejected"
             }
         }
         if (action == "run_tool" && task.toolName.isBlank()) {
@@ -822,6 +856,9 @@ object SystemTools {
                     val r = try {
                         ToolRegistry.execute(toolName, stepArgs, context, settings)
                     } catch (e: Exception) {
+                        if (e is CancellationException) {
+                            currentCoroutineContext().ensureActive()
+                        }
                         AgentLogger.log(
                             "ERR",
                             "工作流步骤 $toolName 异常：${e.javaClass.simpleName}: ${e.message}"
@@ -949,31 +986,68 @@ object SystemTools {
             "save" -> {
                 val content = args.optString("content", "").trim()
                 if (content.isBlank()) return "失败：未提供 content"
-                val m = MemoryStore.add(context, content)
-                "已记住：${m.content}"
+                // inject_mode 不传时按内容自动判断：身份/偏好常驻，项目/日志/摘要仅查询。
+                val mode = args.optString("inject_mode", "").trim().ifBlank { null }
+                val observedStr = args.optString("observed_at", "").trim()
+                // 严格校验：非法日期（如 2024-02-30）宁可丢弃也不伪造精度。
+                val observedAt = if (observedStr.isEmpty()) ""
+                                 else net.xinkong.furagent.shared.util.DateFormats.normalizeObservedAt(observedStr) ?: ""
+                val m = MemoryStore.add(context, content, mode, observedAt)
+                val policy = net.xinkong.furagent.shared.memory.MemoryPolicy
+                "已记住：${m.content}（${policy.label(m.injectMode)}）"
+            }
+            "set_mode" -> {
+                val id = args.optString("memory_id", "").trim()
+                val mode = args.optString("inject_mode", "").trim()
+                if (id.isBlank() || mode.isBlank()) return "失败：需要 memory_id 和 inject_mode"
+                val policy = net.xinkong.furagent.shared.memory.MemoryPolicy
+                if (mode.lowercase() !in setOf(policy.MODE_ALWAYS, policy.MODE_QUERY)) {
+                    return "失败：inject_mode 只能是 always 或 query"
+                }
+                if (MemoryStore.setMode(context, id, mode)) "已改为${policy.label(mode)}"
+                else {
+                    val exists = MemoryStore.list(context).any { it.id == id }
+                    if (!exists) "失败：没有找到 id 为 $id 的记忆（用 memory(op=list) 查正确 id）"
+                    else "该记忆已经是${policy.label(mode)}，无需修改（这不是失败）。保存时用 save(inject_mode=...) 可直接指定，不必事后 set_mode。"
+                }
             }
             "recall" -> {
                 val query = args.optString("query", "").trim()
                 // 只返回已启用的记忆：用户在记忆页关掉的条目，AI 不该看到。
                 // 之前直接调 MemoryStore.list()/search() 没过滤 enabled，
                 // 导致「关掉」的记忆照样被 AI 读出来，等于开关失效。
+                val verification = net.xinkong.furagent.shared.memory.MemoryVerification.read(context.filesDir)
                 val list = (if (query.isBlank()) MemoryStore.list(context)
-                else MemoryStore.search(context, query)).filter { it.enabled }
+                else MemoryStore.search(context, query)).filter {
+                    it.enabled && net.xinkong.furagent.shared.memory.MemoryVerification.isCurrentFact(verification[it.id])
+                }
                 if (list.isEmpty()) "暂无相关记忆"
                 else {
+                    // 与桌面端 MemoryTools 对齐：最多显示 30 条并提示剩余，
+                    // 否则记忆一多就整库灌进上下文。
                     val sb = StringBuilder("找到 ${list.size} 条记忆：\n")
-                    list.forEach { sb.append("- ${it.content}\n") }
+                    // 与桌面端对齐：每条带 ID + 时间，让 AI 能指名记忆、判断时效。
+                    list.take(30).forEach { m ->
+                        sb.append("- ${m.content}\n")
+                        sb.append("   ${net.xinkong.furagent.shared.util.DateFormats.memoryRef(m.id, m.createdAt, m.observedAt)}\n")
+                    }
+                    if (list.size > 30) {
+                        sb.append("\n（还有 ${list.size - 30} 条未显示，可缩小 query 范围）\n")
+                    }
                     sb.toString()
                 }
             }
             "list" -> {
-                val list = MemoryStore.list(context).filter { it.enabled }
+                val verification = net.xinkong.furagent.shared.memory.MemoryVerification.read(context.filesDir)
+                val list = MemoryStore.list(context).filter {
+                    it.enabled && net.xinkong.furagent.shared.memory.MemoryVerification.isCurrentFact(verification[it.id])
+                }
                 if (list.isEmpty()) "暂无记忆"
                 else {
                     val sb = StringBuilder("共 ${list.size} 条记忆：\n\n")
                     list.forEachIndexed { i, m ->
                         sb.append("${i + 1}. ${m.content}\n")
-                        sb.append("   ID：${m.id}\n\n")
+                        sb.append("   ${net.xinkong.furagent.shared.util.DateFormats.memoryRef(m.id, m.createdAt, m.observedAt)}\n\n")
                     }
                     sb.toString()
                 }
@@ -982,17 +1056,17 @@ object SystemTools {
                 val id = args.optString("memory_id", "").trim()
                 val keyword = args.optString("keyword", "").trim()
                 val list = MemoryStore.list(context)
-                val target = when {
-                    id.isNotBlank() -> list.firstOrNull { it.id == id }
-                    keyword.isNotBlank() -> list.firstOrNull {
-                        it.content.contains(keyword, ignoreCase = true)
-                    }
-                    else -> null
-                } ?: return "失败：未找到匹配的记忆（可用 op=list 查看 ID）"
-                MemoryStore.remove(context, target.id)
-                "已删除：${target.content}"
+                // keyword 删除按批量处理（与 kb op=remove 语义一致）。
+                val targets = when {
+                    id.isNotBlank() -> list.firstOrNull { it.id == id }?.let { listOf(it) } ?: emptyList()
+                    keyword.isNotBlank() -> list.filter { it.content.contains(keyword, ignoreCase = true) }
+                    else -> emptyList()
+                }
+                if (targets.isEmpty()) return "失败：未找到匹配的记忆（可用 op=list 查看 ID）"
+                targets.forEach { MemoryStore.remove(context, it.id) }
+                "已删除 ${targets.size} 条记忆：\n" + targets.joinToString("\n") { "- ${it.content}" }
             }
-            else -> "失败：op 只能是 save / recall / list / delete"
+            else -> "失败：op 只能是 save / set_mode / recall / list / delete"
         }
     }
 
@@ -1013,7 +1087,7 @@ object SystemTools {
                     }
                 }
                 try {
-                    val r = net.xinkong.furagent.shared.util.DiaryStore.write(
+                    val r = DiaryStore.write(
                         root = root,
                         title = title.ifBlank { "工作记录" },
                         content = content,
@@ -1028,7 +1102,7 @@ object SystemTools {
                 val date = args.optString("date", "").trim()
                 val keyword = args.optString("keyword", "").trim()
                 val days = args.optInt("days", 1)
-                val text = net.xinkong.furagent.shared.util.DiaryStore.read(
+                val text = DiaryStore.read(
                     root = root,
                     date = date.ifBlank { null },
                     keyword = keyword.ifBlank { null },
@@ -1041,7 +1115,7 @@ object SystemTools {
             }
             "list" -> {
                 val limit = args.optInt("limit", 30)
-                val days = net.xinkong.furagent.shared.util.DiaryStore.listDays(root, limit)
+                val days = DiaryStore.listDays(root, limit)
                 if (days.isEmpty()) "暂无日记记录"
                 else buildString {
                     appendLine("共 ${days.size} 天有日记（新 → 旧）：")
@@ -1052,6 +1126,44 @@ object SystemTools {
             }
             else -> "失败：op 只能是 write / read / list"
         }
+    }
+
+    // 知识库：双端共用 shared 的 KnowledgeTools / KnowledgeIndex，
+    // Android 的数据根目录就是 context.filesDir（与 MemoryStore / DiaryStore 一致）。
+    private suspend fun doKb(name: String, args: JSONObject, context: Context): String {
+        // 带混合检索：启用向量检索时先按 query 预热，再走统一分发；
+        // 未启用时 warmup 直接跳过，行为与纯 BM25 完全一致。
+        val embCfg = net.xinkong.furagent.shared.knowledge.EmbeddingConfigStore
+            .load(context.filesDir)
+        val r = net.xinkong.furagent.shared.knowledge.KnowledgeTools.executeWithHybrid(
+            name, args, context.filesDir, embCfg
+        ) ?: return "失败：未知知识库工具 $name"
+        return if (r.success) r.output
+        else if (r.output.startsWith("失败")) r.output
+        else "失败：${r.output}"
+    }
+
+    // 配置同步：双端共用 shared 的 ConfigBundle / ConfigTools。
+    // Android 的 mcp.json 在 filesDir，scripts 目录由 SkillRuntime 决定（可能落外部存储）。
+    private fun doConfigSync(args: JSONObject, context: Context): String {
+        val root = context.filesDir
+        val scripts = try {
+            net.xinkong.furagent.shared.skill.SkillStore.scriptsDir()
+        } catch (_: Exception) {
+            java.io.File(root, "scripts")
+        }
+        val paths = net.xinkong.furagent.shared.config.ConfigBundle.Paths(
+            root = root,
+            mcpFile = java.io.File(root, "mcp.json"),
+            scriptsDir = scripts,
+            exportsDir = AndroidPaths.exportsDir(context)
+        )
+        val r = net.xinkong.furagent.shared.config.ConfigTools.execute(
+            "config_sync", args, paths, "android"
+        ) ?: return "失败：未知配置同步工具"
+        return if (r.success) r.output
+        else if (r.output.startsWith("失败")) r.output
+        else "失败：${r.output}"
     }
 
     // web
@@ -1087,7 +1199,7 @@ object SystemTools {
                 if (!MediaSessionListenerService.connected) {
                     return "失败：通知使用权未授权。请在系统设置 → 通知 → 通知使用权 中开启 FurAgent。"
                 }
-                val limit = args.optInt("limit", 100).coerceIn(1, 100)
+                val limit = args.optInt("limit", 30).coerceIn(1, 100)
                 val list = MediaSessionListenerService.listRecent(limit)
                 if (list.isEmpty()) {
                     "暂无通知（缓存 ${MediaSessionListenerService.size()} 条）"
@@ -1149,7 +1261,7 @@ object SystemTools {
                 "执行 Shell 命令确认",
                 "AI 请求执行以下命令：\n\n$preview\n\n是否允许？"
             )
-            if (!approved) return "用户已拒绝执行命令"
+            if (!approved) return "User rejected the command execution"
         }
         return withContext(Dispatchers.IO) {
             val ctx = kotlinx.coroutines.currentCoroutineContext()
@@ -1178,32 +1290,13 @@ object SystemTools {
      *
      * 返回 null 表示安全；非 null 是拒绝文案。
      */
-    private fun detectDestructiveShell(command: String): String? {
-        val c = command.lowercase()
-        val patterns = listOf(
-            Regex("""(^|[\s&|;(])(rm|rmdir|rd)(\s|$)"""),
-            Regex("""(^|[\s&|;(])(del|erase)(\s|$)"""),
-            Regex("""(^|[\s&|;(])remove-item(\s|$)"""),
-            Regex("""(^|[\s&|;(])ri(\s|$)"""),
-            // 补充：清空/截断文件（> file / truncate -s 0）
-            Regex("""(^|[\s&|;(])truncate(\s|$)"""),
-            Regex(""">\s*[^\s|&>]"""),
-            // find -delete / find -exec rm
-            Regex("""(^|[\s&|;(])find\b.*\s-delete"""),
-            Regex("""(^|[\s&|;(])find\b.*\s-exec\s+(rm|rmdir|shred)\b"""),
-            // shred（不可恢复的删除）
-            Regex("""(^|[\s&|;(])shred(\s|$)"""),
-            // 补全绕过写法：绝对路径调用、toybox/busybox 前缀、unlink、
-            // find -exec sh -c 内嵌删除、以及把文件 mv 到 /dev/null 丢弃。
-            Regex("""(^|[\s&|;(])/[\w/.-]+/(rm|rmdir|shred|unlink)(\s|$)"""),
-            Regex("""(^|[\s&|;(])(toybox|busybox)\s+(rm|rmdir|shred|unlink)\b"""),
-            Regex("""(^|[\s&|;(])unlink(\s|$)"""),
-            Regex("""find\b.*\s-exec\b.*\bsh\s+-c"""),
-            Regex("""(^|[\s&|;(])mv\b.*\s/dev/null(\s|$)"""),
-            Regex("""(^|[\s&|;(])cp\b\s+/dev/null\b""")
-        )
-        val hit = patterns.firstOrNull { it.containsMatchIn(c) } ?: return null
-        return "失败：已拦截，命令包含删除/覆盖操作（${hit.pattern}）。\n" +
+    // internal 而非 private：Termux 工具复用同一套危险命令拦截，
+    // 两条执行通道的护栏必须完全一致，不能各写一份。
+    internal fun detectDestructiveShell(command: String): String? {
+        // 规则统一放在共享 ShellGuard（可单测）。
+        val hit = net.xinkong.furagent.shared.util.ShellGuard.destructivePattern(command)
+            ?: return null
+        return "失败：已拦截，命令包含删除操作（$hit）。\n" +
                 "AI 不得直接删除文件。如需删除，请改用 file_op（op=delete），" +
                 "文件会被移入回收站，由用户决定何时清空。"
     }
@@ -1217,8 +1310,8 @@ object SystemTools {
                 ) == PackageManager.PERMISSION_GRANTED
         if (!hasLocation) {
             val approved = PermissionRequestBroker.request(
-                title = "需要定位权限",
-                message = "AI 想获取你的位置，需要定位权限。是否前往设置授权？",
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.location_permission_needed"),
+                message = net.xinkong.furagent.shared.i18n.Localization.t("ui.ai_wants_your_location_and_needs_location_per"),
                 permission = android.Manifest.permission.ACCESS_FINE_LOCATION
             ) { ctx ->
                 try {
@@ -1235,6 +1328,9 @@ object SystemTools {
                 }
             }
             if (!approved) return "用户未授予定位权限，操作取消"
+            // 已打开设置页，但用户尚未完成授权；立刻查询必然抛 SecurityException。
+            // 与 readCalendar 的授权分支一致：结束本次调用，让用户授权后重试。
+            return "已打开定位权限设置页，请在系统中授予权限后再次调用 get_location。"
         }
         return try {
             val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager

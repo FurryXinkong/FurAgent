@@ -1,4 +1,3 @@
-@file:OptIn(ExperimentalAnimationApi::class)
 package net.xinkong.furagent.desktop.ui
 
 import androidx.compose.animation.*
@@ -46,10 +45,10 @@ fun SchedulesPage() {
 
     Column(Modifier.fillMaxSize()) {
         PageTitleBar(
-            title = "定时任务",
-            subtitle = "${tasks.size} 个任务 · 支持秒级轮询",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.scheduled_tasks"),
+            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.p_tasks_supports_second_level_polling_p1", tasks.size),
             actions = {
-                PrimaryButton(text = "新建任务", icon = Icons.Default.Add) {
+                PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.new_task"), icon = Icons.Default.Add) {
                     editingTask = null; showEditor = true
                 }
             }
@@ -97,9 +96,9 @@ fun SchedulesPage() {
     pendingDeleteId?.let { id ->
         val t = ScheduleStore.list().firstOrNull { it.id == id }
         ConfirmDialog(
-            title = "取消定时任务",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel_scheduled_task"),
             message = "确定取消「${t?.description ?: id}」？",
-            confirmText = "取消任务", danger = true,
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel_task"), danger = true,
             onConfirm = { ScheduleStore.delete(id); refreshKey++; pendingDeleteId = null },
             onDismiss = { pendingDeleteId = null }
         )
@@ -128,17 +127,17 @@ private fun EmptyScheduleState(onCreate: () -> Unit) {
             modifier = Modifier.size(56.dp)
         )
         Spacer(Modifier.height(16.dp))
-        Text("暂无定时任务", fontSize = 15.sp, color = TextSecondary())
+        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.no_scheduled_tasks"), fontSize = 15.sp, color = TextSecondary())
         Spacer(Modifier.height(8.dp))
         Text(
-            "点击下方按钮新建，或在聊天里对 AI 说：\n· 每 3 秒给我弹一个通知\n· 每天早上 9 点执行某个工作流",
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.schedule_empty_hint"),
             fontSize = 12.sp,
             color = TextMuted(),
             lineHeight = 20.sp,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center
         )
         Spacer(Modifier.height(20.dp))
-        PrimaryButton(text = "新建任务", icon = Icons.Default.Add) { onCreate() }
+        PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.new_task"), icon = Icons.Default.Add) { onCreate() }
     }
 }
 
@@ -151,15 +150,15 @@ private fun ScheduleCard(
 ) {
     val repeatLabel = when (task.repeatMode) {
         "interval" -> ScheduleStore.formatInterval(task.intervalSeconds)
-        "daily" -> "每天"
+        "daily" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.daily")
         "cron" -> "cron: ${task.cronExpression}"
-        else -> "单次"
+        else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.one_time")
     }
     val actionLabel = when (task.action) {
-        "notify" -> "发送通知"
+        "notify" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.send_notification")
         "run_tool" -> "调用工具：${DesktopTools.displayName(task.toolName)}"
         "run_workflow" -> "执行工作流：${task.workflowName}"
-        "open_app" -> "打开应用"
+        "open_app" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.open_app")
         "run_command" -> "执行命令：${task.command.take(30)}"
         else -> task.action
     }
@@ -183,7 +182,7 @@ private fun ScheduleCard(
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        task.description.ifBlank { "(无描述)" },
+                        task.description.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.no_description") },
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (task.enabled) TextPrimary() else TextSecondary(),
@@ -199,7 +198,7 @@ private fun ScheduleCard(
                                 .padding(horizontal = 6.dp, vertical = 1.dp)
                         ) {
                             Text(
-                                "已禁用",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.disabled_2"),
                                 fontSize = 9.sp,
                                 color = TextMuted(),
                                 fontWeight = FontWeight.Medium

@@ -332,6 +332,9 @@ object AnthropicCompat {
         val blockToTool = mutableMapOf<Int, Int>()
         var nextToolIdx = 0
         var finishReason = ""
+        var inputTokens = 0
+        var outputTokens = 0
+        var sawUsage = false
 
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -386,6 +389,15 @@ object AnthropicCompat {
                     }
                 }
 
+                "message_start" -> {
+                    // 真实输入 token 在这里给（含 cache 相关字段，忽略即可）。
+                    val u = chunk.optJSONObject("message")?.optJSONObject("usage")
+                    if (u != null) {
+                        inputTokens = u.optInt("input_tokens", inputTokens)
+                        sawUsage = true
+                    }
+                }
+
                 "message_delta" -> {
                     // stop_reason 在 message_delta.delta.stop_reason
                     // max_tokens 表示被截断，tool_use 的 input_json 可能是半截
@@ -394,14 +406,23 @@ object AnthropicCompat {
                         d.optString("stop_reason", "").takeIf { it.isNotEmpty() }
                             ?.let { finishReason = it }
                     }
+                    // 真实输出 token 在 message_delta.usage.output_tokens
+                    val u = chunk.optJSONObject("usage")
+                    if (u != null) {
+                        outputTokens = u.optInt("output_tokens", outputTokens)
+                        sawUsage = true
+                    }
                 }
 
-                "message_stop", "message_start", "content_block_stop", "ping" -> {
+                "message_stop", "content_block_stop", "ping" -> {
                     // 不需要处理
                 }
             }
         }
-        return SseParseResult(toolCalls, finishReason)
+        val usage = if (sawUsage) {
+            ApiUsage(inputTokens, outputTokens, inputTokens + outputTokens, "anthropic")
+        } else null
+        return SseParseResult(toolCalls, finishReason, usage)
     }
 
     /**

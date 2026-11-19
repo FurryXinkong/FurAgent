@@ -4,7 +4,9 @@ import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
 import android.webkit.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import net.xinkong.furagent.shared.tools.ToolLogger
 import java.util.concurrent.CountDownLatch
@@ -30,6 +32,9 @@ actual suspend fun renderPageHtml(url: String, timeoutMs: Long): String? = withC
     try {
         renderWithWebView(context, url, timeoutMs)
     } catch (e: Exception) {
+        if (e is CancellationException) {
+            ensureActive()
+        }
         // 用 Exception 而非 Throwable：避免吞 OutOfMemoryError / StackOverflowError，
         // 那会让 JVM / ART 处于不确定状态。
         ToolLogger.log("FETCH", "WebView 渲染异常：${e.message}")

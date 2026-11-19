@@ -68,7 +68,7 @@ object ScheduleStore {
     const val MIN_INTERVAL_SECONDS = net.xinkong.furagent.shared.data.ScheduleLimits.MIN_INTERVAL_SECONDS
     const val MAX_INTERVAL_SECONDS = net.xinkong.furagent.shared.data.ScheduleLimits.MAX_INTERVAL_SECONDS
 
-    private fun file(): File = File(DesktopPaths.rootDir(), FILE_NAME)
+    private fun file(): File = File(DesktopPaths.stateDir(), FILE_NAME)
 
     private fun atomicWrite(target: File, content: String) {
         net.xinkong.furagent.shared.util.JsonFile.atomicWrite(target, content)

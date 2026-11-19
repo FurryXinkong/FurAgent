@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import net.xinkong.furagent.shared.icons.Icons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -22,6 +21,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import net.xinkong.furagent.desktop.ui.theme.Radius
+import net.xinkong.furagent.shared.icons.Icons
 
 /**
  * 桌面端功能导览（一页，可跳过）。
@@ -56,14 +56,14 @@ fun OnboardingGuideDialog(onFinished: () -> Unit) {
                         .verticalScroll(rememberScrollState())
                 ) {
                     Text(
-                        "欢迎使用 FurAgent",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.welcome_to_furagent"),
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Black,
                         color = TextPrimary()
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "这里是桌面端各功能的位置，看一遍就记住了。",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.this_shows_where_each_feature_is_on_desktop_one_look_and_you"),
                         fontSize = 12.sp,
                         color = TextSecondary()
                     )
@@ -71,33 +71,33 @@ fun OnboardingGuideDialog(onFinished: () -> Unit) {
 
                     GuideItem(
                         Icons.AutoMirrored.Filled.ViewSidebar,
-                        "侧边栏",
-                        "左侧是全部页面入口：长期记忆、定时任务、MCP、自定义脚本、状态面板、日志。"
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.sidebar"),
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.the_left_side_holds_all_page_entries_long_term_memory_schedu")
                     )
                     GuideItem(
                         Icons.Default.Forum,
-                        "会话历史",
-                        "侧边栏中段。右键任意会话可重命名 / 复制 / 导出 Markdown。"
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_history_3"),
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.middle_of_the_sidebar_right_click_any_conversation_to_rename")
                     )
                     GuideItem(
                         Icons.Default.Code,
-                        "自定义脚本（Skill）",
-                        "侧边栏 → 自定义脚本。把 Python 脚本放进 ~/.furagent/scripts/，AI 就能调用。"
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.custom_scripts_skill"),
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.sidebar_custom_scripts_put_python_scripts_in_furagent_script")
                     )
                     GuideItem(
                         Icons.Default.Extension,
-                        "MCP 服务器",
-                        "侧边栏 → MCP。接入第三方工具（文件系统、数据库、浏览器等）。"
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.mcp_server"),
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.sidebar_mcp_connect_third_party_tools_filesystem_database_br")
                     )
                     GuideItem(
                         Icons.Default.PictureInPicture,
-                        "桌面悬浮窗",
-                        "设置 → 外观 → 桌面悬浮窗。独立置顶窗口，实时显示 AI 状态。"
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.desktop_overlay"),
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.settings_appearance_desktop_floating_window_a_separate_alway")
                     )
                     GuideItem(
                         Icons.Default.Terminal,
-                        "日志 / 状态",
-                        "侧边栏 → 日志 / 状态面板。日志按天分文件保留 7 天，状态面板显示连接情况。"
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.logs_status"),
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.sidebar_logs_status_panel_logs_are_kept_per_day_for_7_days_t")
                     )
 
                     Spacer(Modifier.height(20.dp))
@@ -106,7 +106,7 @@ fun OnboardingGuideDialog(onFinished: () -> Unit) {
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
                     ) {
-                        PrimaryButton(text = "开始使用", onClick = onFinished)
+                        PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.get_started"), onClick = onFinished)
                     }
                 }
             }

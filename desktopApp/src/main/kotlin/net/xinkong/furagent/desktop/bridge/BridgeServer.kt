@@ -102,6 +102,7 @@ object BridgeServer {
         _port.value = port
         _status.value = Status.STARTING
         _lastError.value = ""
+        initConfirmBridge()
 
         scope.launch {
             try {
@@ -132,6 +133,25 @@ object BridgeServer {
         relayPathMap.clear()
         _clients.value = emptyList()
         _status.value = Status.STOPPED
+    }
+
+    /**
+     * 注入跨端确认回调：桌面产生确认时广播给所有在线手机，
+     * 手机端弹通知；任一端回答后通过 CONFIRM_ANSWER 回传。
+     */
+    private fun initConfirmBridge() {
+        net.xinkong.furagent.desktop.core.DesktopConfirmation.onRequestToPeer = { rid, title, message, rk ->
+            broadcast(BridgeMessage.confirmRequest(EndpointId.PC, rid, title, message, rk))
+        }
+        net.xinkong.furagent.desktop.core.DesktopConfirmation.onAnswerToPeer = { rid, approved, remember ->
+            broadcast(BridgeMessage.confirmAnswer(EndpointId.PC, rid, approved, remember))
+        }
+        net.xinkong.furagent.desktop.core.DesktopAskUserBroker.onRequestToPeer = { rid, header, question, options ->
+            broadcast(BridgeMessage.askUserRequest(EndpointId.PC, rid, header, question, options))
+        }
+        net.xinkong.furagent.desktop.core.DesktopAskUserBroker.onAnswerToPeer = { rid, answer ->
+            broadcast(BridgeMessage.askUserAnswer(EndpointId.PC, rid, answer))
+        }
     }
 
     fun broadcast(msg: BridgeMessage) {
@@ -178,6 +198,31 @@ object BridgeServer {
                 mac = connMacMap[id] ?: ""
             )
         }
+    }
+
+    /**
+     * 把 HTTP 远端地址映射到已握手的桥接设备，供日志回答「谁发来的请求」。
+     *
+     * HTTP 与 WebSocket 用同一个 token，但没有逐请求身份；这里用 IP 反查
+     * HELLO/DEVICE_INFO 阶段缓存的设备名与 clientId，查不到就退回原始地址。
+     */
+    fun deviceLabelForAddress(remote: String?): String {
+        if (remote.isNullOrBlank()) return "unknown"
+        val ip = remote.substringAfterLast('/').substringBefore(':')
+        val c = _clients.value.firstOrNull { cli ->
+            cli.remote.substringAfterLast('/').substringBefore(':') == ip
+        }
+        return if (c == null) remote
+        else "${c.deviceName.ifBlank { "(unnamed device)" }} [${c.id.take(8)}] @ $ip"
+    }
+
+    /** WebSocket 连接的同类标签，用于工具调用日志。 */
+    private fun deviceLabelFor(conn: WebSocket): String {
+        val id = connIdMap[conn]
+        val name = id?.let { connDeviceNameMap[it] }?.takeIf { it.isNotBlank() }
+        val ip = getRemoteIp(conn)
+        return if (id == null) "$ip (unhandshaked)"
+        else "${name ?: "(unnamed device)"} [${id.take(8)}] @ $ip"
     }
 
     private fun classifyError(e: Throwable): ErrorType {
@@ -481,6 +526,43 @@ object BridgeServer {
                 )
             }
 
+            MessageType.CONFIRM_REQUEST -> {
+                // 对端（手机）发起的确认：入桌面确认队列，和本地确认一样弹窗。
+                val rid = msg.payload["requestId"] ?: msg.id
+                val title = msg.payload["title"] ?: "确认请求"
+                val message = msg.payload["message"] ?: ""
+                val rk = msg.payload["rememberKey"] ?: ""
+                // 来自手机的确认：标记来源，让用户在电脑上知道这是手机请求的
+                net.xinkong.furagent.desktop.core.DesktopConfirmation.onPeerRequest(rid, "手机 · $title", message, rk)
+                DesktopLogger.info("Bridge", "收到对端确认请求：$rid $title")
+            }
+            MessageType.ASK_USER_REQUEST -> {
+                val rid = msg.payload["requestId"] ?: msg.id
+                val header = msg.payload["header"] ?: "问题"
+                val question = msg.payload["question"] ?: ""
+                val options = msg.payload["options"] ?: "[]"
+                net.xinkong.furagent.desktop.core.DesktopAskUserBroker.onPeerRequest(rid, header, question, options)
+                DesktopLogger.info("Bridge", "收到对端问答请求：$rid")
+            }
+            MessageType.ASK_USER_ANSWER -> {
+                val rid = msg.payload["requestId"] ?: msg.id
+                val answer = msg.payload["answer"] ?: ""
+                net.xinkong.furagent.desktop.core.DesktopAskUserBroker.onPeerAnswer(rid, answer)
+                // 多设备收敛：把答案转广播给其它手机，让所有镜像问答/通知一起关。
+                // 手机端 onPeerAnswer 只 resolve 不回发，不会形成环。
+                broadcast(BridgeMessage.askUserAnswer(EndpointId.PC, rid, answer))
+                DesktopLogger.info("Bridge", "收到对端问答回答：$rid（已转发收敛）")
+            }
+            MessageType.CONFIRM_ANSWER -> {
+                // 对端点了允许/拒绝：按 requestId 精确关掉本地对应确认。
+                val rid = msg.payload["requestId"] ?: msg.id
+                val approved = msg.payload["approved"]?.toBoolean() ?: false
+                val remember = msg.payload["remember"]?.toBoolean() ?: false
+                net.xinkong.furagent.desktop.core.DesktopConfirmation.onPeerAnswer(rid, approved, remember)
+                // 多设备收敛：转广播给其它手机，避免它们的镜像确认挂到超时。
+                broadcast(BridgeMessage.confirmAnswer(EndpointId.PC, rid, approved, remember))
+                DesktopLogger.info("Bridge", "收到对端确认回答：$rid approved=$approved（已转发收敛）")
+            }
             else -> DesktopLogger.debug("Bridge", "未处理的消息类型：${msg.type}")
         }
     }
@@ -526,31 +608,39 @@ object BridgeServer {
         val tool = msg.payload["tool"] ?: ""
         val rawArgs = msg.payload["args"] ?: "{}"
         val rewrittenArgs = rewriteIfWrite(tool, rawArgs)
-        DesktopLogger.info("Bridge", "收到工具调用：$tool")
+        val peer = deviceLabelFor(conn)
+        DesktopLogger.info("Bridge", "收到工具调用：$tool | 来源设备=$peer")
 
         scope.launch {
-            val result: net.xinkong.furagent.shared.tools.ToolResult =
-                if (tool in PhoneTools.TOOLS.map { it.name }) {
-                    net.xinkong.furagent.shared.tools.ToolResult.fail("不允许通过桥接调用 $tool")
+            val result: net.xinkong.furagent.shared.tools.ToolResult = try {
+                // phone_* tools are valid bridge targets too: the PC forwards them
+                // to the connected phone over the existing websocket channel.
+                if (PhoneTools.TOOLS.any { it.name == tool }) {
+                    PhoneTools.execute(tool, rewrittenArgs)
                 } else {
-                    try {
-                        DesktopTools.execute(tool, rewrittenArgs)
-                    } catch (e: Exception) {
-                        DesktopLogger.error(
-                            "Bridge",
-                            "桥接执行工具 $tool 异常：${e.javaClass.simpleName}: ${e.message}"
-                        )
-                        net.xinkong.furagent.shared.tools.ToolResult.fail(
-                            "执行异常：${e.javaClass.simpleName}: ${e.message}"
-                        )
-                    }
+                    DesktopTools.execute(tool, rewrittenArgs)
                 }
+            } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
+                DesktopLogger.error(
+                    "Bridge",
+                    "桥接执行工具 $tool 异常：${e.javaClass.simpleName}: ${e.message} | 来源设备=$peer"
+                )
+                net.xinkong.furagent.shared.tools.ToolResult.fail(
+                    "执行异常：${e.javaClass.simpleName}: ${e.message}"
+                )
+            }
             _toolCallCount.update { it + 1 }
             try {
                 conn.send(BridgeMessage.toolResult(
                     msg.id, EndpointId.PC, result.success, result.output
                 ).encodeToString())
-                DesktopLogger.info("Bridge", "工具 $tool 完成，success=${result.success}")
+                DesktopLogger.info(
+                    "Bridge",
+                    "工具 $tool 完成，success=${result.success} | 来源设备=$peer"
+                )
             } catch (e: Exception) {
                 DesktopLogger.error("Bridge", "返回工具结果失败：${e.javaClass.simpleName}: ${e.message}")
             }

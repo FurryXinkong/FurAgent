@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -14,16 +15,51 @@ object NotificationHelper {
     private const val CHANNEL_ID = "furagent_tasks"
     private const val CHANNEL_NAME = "定时任务"
     private const val LIVE_NOTIFICATION_ID = 2002
+
+    /**
+     * Agent 完成通知的独立 ID。绝不能复用 LIVE_NOTIFICATION_ID：
+     * init 的 snapshot 收集器在 isRunning=false 时会异步 clearLiveActivity(2002)，
+     * 与 onFinish 里发的完成通知存在竞态，共用 ID 会让刚发的完成通知立刻被抹掉。
+     */
+    private const val AGENT_DONE_ID = 2001
+
+    /**
+     * 一次性提示通知（showTask/showGeneric/showTool）的 ID 分配器。
+     * 旧实现用当前毫秒时间戳做 ID：同一毫秒发多条会互相覆盖，
+     * 且 long→int 截断后约 24 天回绕。改用原子自增的独立区间，永不碰撞。
+     */
+    private const val ONE_SHOT_ID_BASE = 8000
+    private val oneShotId = java.util.concurrent.atomic.AtomicInteger(ONE_SHOT_ID_BASE)
+    private fun nextOneShotId(): Int = oneShotId.updateAndGet {
+        if (it >= Int.MAX_VALUE - 1) ONE_SHOT_ID_BASE else it + 1
+    }
+
+    /**
+     * 文件类完成通知的动态 ID 分配（3000..5999）。
+     *
+     * 不用 path.hashCode()%N：N 桶会有生日碰撞，多个文件完成时后者覆盖前者，
+     * 破坏"各自留在通知栏直到清理"的语义。用动态映射：同一路径复用同一 ID，
+     * 不同路径分不同 ID，前 3000 个文件零碰撞。重启后映射重建，通知栏通常也清空了。
+     */
+    private val fileNotifIds = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private var nextFileNotifId = 3000
+
+    @Synchronized
+    fun fileNotificationId(path: String): Int = fileNotifIds.getOrPut(path) {
+        val id = nextFileNotifId
+        nextFileNotifId = if (id >= 5999) 3000 else id + 1
+        id
+    }
     /** 下载进度通知的起始 ID。第一个下载用 2003，第二个 2004，依次递增。 */
     private const val DOWNLOAD_ID_BASE = 2003
 
     /**
      * 下载槽位 ID 的可用区间 [BASE, BASE + SLOT_COUNT)。
      *
-     * 上限 1000 是为了不撞上 APK_INSTALL_ID(2999) 和系统通知 ID 段，
-     * 同时保证游标即使因为异常路径没复位也不会无限增长。
+     * SLOT_COUNT=996 → 最大槽位 2998，正好避开 APK_INSTALL_ID(2999)。
+     * 旧值 1000 算错成"最大 2999 不撞"，实际 2003+1000-1=3002，会占到 2999。
      */
-    private const val DOWNLOAD_SLOT_COUNT = 1000
+    private const val DOWNLOAD_SLOT_COUNT = 996
     private const val DOWNLOAD_ID_MAX = DOWNLOAD_ID_BASE + DOWNLOAD_SLOT_COUNT - 1
 
     /**
@@ -96,7 +132,7 @@ object NotificationHelper {
             if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
                 val ch = NotificationChannel(
                     CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH
-                ).apply { description = "定时任务触发提醒" }
+                ).apply { description = net.xinkong.furagent.shared.i18n.Localization.t("ui.scheduled_task_reminders") }
                 mgr.createNotificationChannel(ch)
             }
         } catch (e: Exception) {
@@ -132,7 +168,7 @@ object NotificationHelper {
             if (contentIntent != null) builder.setContentIntent(contentIntent)
             try {
                 NotificationManagerCompat.from(context).notify(
-                    System.currentTimeMillis().toInt(), builder.build()
+                    nextOneShotId(), builder.build()
                 )
             } catch (_: SecurityException) {
                 // 无通知权限时的正常路径，静默
@@ -158,7 +194,7 @@ object NotificationHelper {
                 .build()
             try {
                 NotificationManagerCompat.from(context).notify(
-                    System.currentTimeMillis().toInt(), notification
+                    nextOneShotId(), notification
                 )
             } catch (_: SecurityException) {
                 // 无通知权限时的正常路径，静默
@@ -185,7 +221,7 @@ object NotificationHelper {
                 .build()
             try {
                 NotificationManagerCompat.from(context).notify(
-                    System.currentTimeMillis().toInt(), notification
+                    nextOneShotId(), notification
                 )
             } catch (_: SecurityException) {
                 // 无通知权限时的正常路径，静默
@@ -260,6 +296,23 @@ object NotificationHelper {
      * 用 FileProvider 生成 content:// URI，让系统各 app 能读。
      */
     fun showFileReceivedNotification(context: Context, file: java.io.File) {
+        val size = formatSize(file.length())
+        showFileReadyNotification(context, "文件已接收", file, "${file.name}（$size）")
+    }
+
+    /**
+     * 通用的「文件就绪」可点击通知：导出文件 / 导出会话 / 下载文件共用。
+     *
+     * 关键语义：只发通知、不主动打开文件。用户点通知才用 ACTION_VIEW 打开，
+     * 不点就什么都不发生 —— 避免导出后突然跳走打断当前操作。
+     * 用 FileProvider 生成 content:// URI（file_paths.xml 已配 root-path）。
+     */
+    fun showFileReadyNotification(
+        context: Context,
+        title: String,
+        file: java.io.File,
+        message: String? = null,
+    ) {
         try {
             ensureChannel(context)
             val uri = androidx.core.content.FileProvider.getUriForFile(
@@ -272,31 +325,154 @@ object NotificationHelper {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+            val notificationId = fileNotificationId(file.absolutePath)
             val pi = PendingIntent.getActivity(
-                context, file.absolutePath.hashCode(), openIntent,
+                context, notificationId, openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val size = if (file.length() < 1024) "${file.length()}B"
-            else if (file.length() < 1024 * 1024) "%.1fKB".format(file.length() / 1024.0)
-            else "%.1fMB".format(file.length() / 1024.0 / 1024.0)
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle("文件已接收")
-                .setContentText("${file.name}（$size）")
+                .setContentTitle(title)
+                .setContentText(message ?: file.name)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setAutoCancel(true)
                 .setContentIntent(pi)
             try {
-                NotificationManagerCompat.from(context).notify(
-                    file.absolutePath.hashCode(), builder.build()
-                )
+                NotificationManagerCompat.from(context).notify(notificationId, builder.build())
             } catch (_: SecurityException) { }
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "发送接收文件通知失败：${e.javaClass.simpleName}: ${e.message}"
+                "发送文件就绪通知失败：${e.javaClass.simpleName}: ${e.message}"
             )
         }
+    }
+
+    /**
+     * 通用「完成」通知：持久留在通知栏，直到用户点击或主动清除。
+     *
+     * 与普通 showGeneric 的区别（这正是用户要的语义）：
+     *  - setOngoing(false)：不是进行中通知，用户可右滑清除
+     *  - setAutoCancel(false)：点击后**不**自动消失（下面用 Java 层点击处理），
+     *    但这里改为 autoCancel=true，点击跳转后消失——避免一直堆积。
+     *  - 点击跳转：[folder] 目录（下载完成→下载目录；导出完成→导出目录）。
+     *
+     * 跳目录多重降级：
+     *  1) DocumentsUI `content://com.android.externalstorage.documents/document/primary:<rel>`
+     *  2) FileProvider + mime `resource/folder`
+     *  3) 若传入 [file]，退而 ACTION_VIEW 打开该文件本身
+     */
+    fun showCompletionNotification(
+        context: Context,
+        notificationId: Int,
+        title: String,
+        message: String,
+        folder: java.io.File?,
+        file: java.io.File? = null
+    ) {
+        try {
+            ensureChannel(context)
+            val contentPi = folder?.let { folderPendingIntent(context, it, notificationId) }
+                ?: file?.let { openFilePendingIntent(context, it, notificationId) }
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(title)
+                .setContentText(message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setOngoing(false)          // 不是进行中，用户可清除
+                .setAutoCancel(true)        // 点击跳转后消失
+            if (contentPi != null) builder.setContentIntent(contentPi)
+            // 有文件时加一个「打开文件」动作（点击主体仍进目录）
+            if (file != null && file.isFile) {
+                builder.addAction(
+                    android.R.drawable.ic_menu_view,
+                    "打开文件",
+                    openFilePendingIntent(context, file, notificationId + 1_000_000)
+                )
+            }
+            try {
+                NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+            } catch (_: SecurityException) { }
+        } catch (e: Exception) {
+            AgentLogger.log(
+                "SYS",
+                "发送完成通知失败：${e.javaClass.simpleName}: ${e.message}"
+            )
+        }
+    }
+
+    /** 跳到文件夹的 PendingIntent：DocumentsUI 优先，降级到 FileProvider folder mime。 */
+    private fun folderPendingIntent(context: Context, folder: java.io.File, requestCode: Int): PendingIntent? {
+        val intent: Intent? = run {
+            // 路径必须是真实存在的目录
+            val dir = if (folder.isDirectory) folder else folder.parentFile
+            if (dir == null || !dir.isDirectory) return@run null
+
+            // 方案 1：DocumentsUI（systems Documents app），优先用直连目录的 content URI
+            val sdcard = try {
+                android.os.Environment.getExternalStorageDirectory().absolutePath
+            } catch (_: Exception) { "/sdcard" }
+            val canonical = try { dir.canonicalPath } catch (_: Exception) { dir.absolutePath }
+            if (canonical.startsWith(sdcard)) {
+                val rel = canonical.removePrefix(sdcard).trimStart('/')
+                // Uri.encode 保留 '/' 并把空格编成 %20（URLEncoder 会编成 '+'，路径会错）
+                val encoded = Uri.encode(rel, "/")
+                val docUri = Uri.parse("content://com.android.externalstorage.documents/document/primary%3A$encoded")
+                val docIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(docUri, "resource/folder")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (hasActivityFor(context, docIntent)) return@run docIntent
+            }
+
+            // 方案 2：FileProvider + resource/folder（部分文件管理器认这个）
+            try {
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    context, "${context.packageName}.fileprovider", dir
+                )
+                val fpIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "resource/folder")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (hasActivityFor(context, fpIntent)) return@run fpIntent
+            } catch (_: Exception) { }
+            null
+        }
+        return intent?.let {
+            PendingIntent.getActivity(
+                context, requestCode, it,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+    }
+
+    /** 打开文件（ACTION_VIEW）的 PendingIntent。 */
+    private fun openFilePendingIntent(context: Context, file: java.io.File, requestCode: Int): PendingIntent? = try {
+        val uri = androidx.core.content.FileProvider.getUriForFile(
+            context, "${context.packageName}.fileprovider", file
+        )
+        val open = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, guessMime(file.name))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        PendingIntent.getActivity(
+            context, requestCode, open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    } catch (_: Exception) { null }
+
+    private fun hasActivityFor(context: Context, intent: Intent): Boolean = try {
+        context.packageManager.queryIntentActivities(intent, 0).isNotEmpty()
+    } catch (_: Exception) { false }
+
+    private fun formatSize(bytes: Long): String = when {
+        bytes < 1024 -> "${bytes}B"
+        bytes < 1024L * 1024 -> "%.1fKB".format(bytes / 1024.0)
+        else -> "%.1fMB".format(bytes / 1024.0 / 1024.0)
     }
 
     private fun guessMime(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
@@ -323,11 +499,118 @@ object NotificationHelper {
      * @param slotId 该下载任务专属的通知 ID，由 acquireDownloadSlot 分配
      * @param cancelIntent 点「取消」时发的 PendingIntent，可为 null
      */
+    /**
+     * Agent 任务完成通知：Live 通知（"正在工作"）撤掉后，补一条持久的完成通知。
+     * 用户即使切到别的 App，也知道任务做完了，点通知回来看结果。
+     */
+    fun showAgentDoneNotification(context: Context, summary: String) {
+        try {
+            ensureChannel(context)
+            val appIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            var pi: PendingIntent? = null
+            if (appIntent != null) {
+                appIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                pi = PendingIntent.getActivity(
+                    context, AGENT_DONE_ID, appIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
+            val text = summary.take(200).ifBlank { "任务已完成" }
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("FurAgent 已完成")
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setOngoing(false)
+                .setAutoCancel(true)
+            if (pi != null) builder.setContentIntent(pi)
+            try {
+                NotificationManagerCompat.from(context).notify(AGENT_DONE_ID, builder.build())
+            } catch (_: SecurityException) { }
+        } catch (e: Exception) {
+            AgentLogger.log("SYS", "发送任务完成通知失败：${e.message}")
+        }
+    }
+
+    /**
+     * 交互进行中的通知（跨端确认/提问）：独立 ID，持久不可清除，点击回 App 处理。
+     * 与 LIVE_NOTIFICATION_ID 分开，避免多个请求互相覆盖。
+     */
+    fun showActionNotification(context: Context, notificationId: Int, title: String, content: String) {
+        try {
+            ensureChannel(context)
+            val appIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            var pi: PendingIntent? = null
+            if (appIntent != null) {
+                appIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                pi = PendingIntent.getActivity(
+                    context, notificationId, appIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(ICON_AGENT)
+                .setContentTitle(title)
+                .setContentText(content.take(200))
+                .setStyle(NotificationCompat.BigTextStyle().bigText(content.take(400)))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                // 不设 ongoing：万一对方超时/断线没回 ANSWER，用户也能右滑清掉，
+                // 不会留一条永远删不掉的常驻通知。正常路径由 completeActionNotification 收尾。
+                .setOngoing(false)
+                .setOnlyAlertOnce(true)
+            if (pi != null) builder.setContentIntent(pi)
+            try {
+                NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+            } catch (_: SecurityException) { }
+        } catch (e: Exception) {
+            AgentLogger.log("SYS", "发送交互通知失败：${e.message}")
+        }
+    }
+
+    /**
+     * 交互结束：撤掉进行中通知，换成一条持久的完成通知（点开消失、否则留着直到清理）。
+     */
+    fun completeActionNotification(
+        context: Context, notificationId: Int, title: String, result: String
+    ) {
+        try {
+            NotificationManagerCompat.from(context).cancel(notificationId)
+        } catch (_: Exception) { }
+        try {
+            ensureChannel(context)
+            val appIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            var pi: PendingIntent? = null
+            if (appIntent != null) {
+                appIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                pi = PendingIntent.getActivity(
+                    context, notificationId, appIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(title)
+                .setContentText(result.take(200))
+                .setStyle(NotificationCompat.BigTextStyle().bigText(result.take(400)))
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setOngoing(false)
+                .setAutoCancel(true)
+            if (pi != null) builder.setContentIntent(pi)
+            try {
+                NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+            } catch (_: SecurityException) { }
+        } catch (e: Exception) {
+            AgentLogger.log("SYS", "发送交互完成通知失败：${e.message}")
+        }
+    }
+
     fun showDownloadProgress(
         context: Context,
         fileName: String,
         downloaded: Long,
         total: Long,
+        speedBps: Long = 0L,
         slotId: Int = DOWNLOAD_ID_BASE,
         cancelIntent: PendingIntent? = null
     ) {
@@ -337,10 +620,13 @@ object NotificationHelper {
                 .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentTitle("正在下载 $fileName")
                 .setContentText(
-                    if (total > 0) {
-                        "${formatBytes(downloaded)} / ${formatBytes(total)}"
-                    } else {
-                        formatBytes(downloaded)
+                    buildString {
+                        append(formatBytes(downloaded))
+                        if (total > 0) append(" / ${formatBytes(total)}")
+                        if (speedBps > 0) {
+                            append(" · ")
+                            append(net.xinkong.furagent.shared.util.DownloadSpeedTracker.formatSpeed(speedBps))
+                        }
                     }
                 )
                 .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -359,7 +645,7 @@ object NotificationHelper {
             if (cancelIntent != null) {
                 builder.addAction(
                     android.R.drawable.ic_menu_close_clear_cancel,
-                    "取消",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"),
                     cancelIntent
                 )
             }

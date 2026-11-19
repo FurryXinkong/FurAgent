@@ -11,21 +11,27 @@ import javax.imageio.ImageIO
 /**
  * 应用图标。
  *
- * 图标文件在 `desktopApp/src/main/resources/icon.ico`（多尺寸 ICO，含 256×256）。
+ * 图标文件在 `desktopApp/src/main/resources/icon.png`（256×256，由 icon.ico 导出）。
+ * `icon.ico` 仍保留给 jpackage 安装包使用。
  *
  * 两套接口：
- *  - [painter]：给 Compose 的 Window(icon = ...) 用
+ *  - [painter]：给 Compose 的 Window(icon = ...) / Tray(icon = ...) 用
  *  - [awtImage]：给 AWT 的 TrayIcon 用
  *
  * 统一走 AWT 的 ImageIO 加载，再转成 Compose 的 ImageBitmap。
  * 不用 painterResource 是因为它是 @Composable，不能包 try-catch，
  * 而图标缺失不该让应用起不来。
  *
+ * 注意：不要用 ImageIO 直接读 .ico——JDK 内置 reader 只有
+ * JPG/PNG/GIF/BMP/WBMP/TIFF，读 ICO 返回 null，托盘会退化成
+ * 紫色 ColorPainter 占位块。PNG 是 JDK 原生支持格式，托盘图标
+ * 才能真正显示出来。
+ *
  * 加载失败时返回 null / 占位图，不抛异常。
  */
 object AppIcon {
 
-    private const val RES_PATH = "icon.ico"
+    private const val RES_PATH = "icon.png"
 
     @Volatile
     private var cachedBuffered: BufferedImage? = null
@@ -36,7 +42,7 @@ object AppIcon {
     @Volatile
     private var painterResolved = false
 
-    /** 从 classpath 读 icon.ico，失败返回 null。 */
+    /** 从 classpath 读 icon.png，失败返回 null。 */
     private fun loadBuffered(): BufferedImage? {
         cachedBuffered?.let { return it }
         synchronized(this) {
@@ -87,7 +93,7 @@ object AppIcon {
     /**
      * AWT 图标（托盘用）。
      *
-     * 优先从 classpath 读 icon.ico；读不到就退回代码画的占位图，
+     * 优先从 classpath 读 icon.png；读不到就退回代码画的占位图，
      * 保证托盘永远有图标可显示。
      */
     fun awtImage(): Image = loadBuffered() ?: buildPlaceholder()

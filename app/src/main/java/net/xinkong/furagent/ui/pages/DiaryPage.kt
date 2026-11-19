@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package net.xinkong.furagent.ui.pages
 
 import androidx.compose.foundation.horizontalScroll
@@ -55,8 +53,8 @@ fun DiaryPage(onBack: () -> Unit) {
     Scaffold(
         topBar = {
             PocoPageTopBar(
-                title = "工作日记",
-                subtitle = if (status.isNotBlank()) status else "按天归档 · 修改即时保存",
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.work_diary"),
+                subtitle = if (status.isNotBlank()) status else net.xinkong.furagent.shared.i18n.Localization.t("ui.archived_by_day_edits_saved_instantly"),
                 onBack = onBack,
                 actions = {
                     TextButton(onClick = {
@@ -65,7 +63,7 @@ fun DiaryPage(onBack: () -> Unit) {
                             DiaryStore.overwrite(root, today, "# $today 工作日记\n\n")
                         }
                         refreshKey++
-                    }) { Text("今天") }
+                    }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.today")) }
                 }
             )
         }
@@ -79,8 +77,8 @@ fun DiaryPage(onBack: () -> Unit) {
             if (days.isEmpty()) {
                 PocoEmptyState(
                     icon = Icons.Default.Description,
-                    title = "还没有工作日记",
-                    subtitle = "AI 每完成一个任务会自动写一篇，也可以点右上角「今天」手动开始",
+                    title = net.xinkong.furagent.shared.i18n.Localization.t("ui.no_diary_entries_yet"),
+                    subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.ai_auto_writes_a_diary_entry_after_each_task_tap_today_at_to"),
                     modifier = Modifier.weight(1f)
                 )
             } else {

@@ -20,7 +20,7 @@ import java.io.File
  */
 object SubSessionRegistry {
 
-    private fun file(): File = File(DesktopPaths.rootDir(), "sub_sessions.json")
+    private fun file(): File = File(DesktopPaths.stateDir(), "sub_sessions.json")
 
     /** 一条运行中的子会话记录。 */
     data class Entry(
@@ -76,6 +76,11 @@ object SubSessionRegistry {
             file().writeText(arr.toString(), Charsets.UTF_8)
         } catch (_: Exception) { }
     }
+
+    /** 查询某母会话下当前登记的子会话 id（用于点停止时级联取消；不消费记录）。 */
+    @Synchronized
+    fun idsByParent(parentId: String): List<String> =
+        readAll().filter { it.parentId == parentId }.map { it.id }
 
     /** 子会话启动时登记。 */
     @Synchronized

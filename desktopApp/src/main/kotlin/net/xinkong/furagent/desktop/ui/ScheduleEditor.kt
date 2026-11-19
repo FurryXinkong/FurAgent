@@ -1,31 +1,29 @@
 package net.xinkong.furagent.desktop.ui
 
-import net.xinkong.furagent.shared.util.DateFormats
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import net.xinkong.furagent.shared.icons.Icons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import net.xinkong.furagent.desktop.data.ScheduleStore
-import net.xinkong.furagent.shared.util.TaskCondition
 import net.xinkong.furagent.desktop.data.DesktopSessionStore
+import net.xinkong.furagent.desktop.data.ScheduleStore
 import net.xinkong.furagent.desktop.data.ScheduledTask
 import net.xinkong.furagent.desktop.data.WorkflowStore
 import net.xinkong.furagent.desktop.tools.DesktopTools
 import net.xinkong.furagent.desktop.ui.theme.Radius
-import java.text.SimpleDateFormat
+import net.xinkong.furagent.shared.icons.Icons
+import net.xinkong.furagent.shared.util.DateFormats
+import net.xinkong.furagent.shared.util.TaskCondition
 import java.util.*
 
 // 定时任务编辑器
@@ -74,7 +72,7 @@ fun ScheduleEditorDialog(
     var editingCondition by remember { mutableStateOf<TaskCondition?>(null) }
 
     GlassDialog(
-        title = if (initial == null) "新建定时任务" else "编辑定时任务",
+        title = if (initial == null) net.xinkong.furagent.shared.i18n.Localization.t("ui.new_scheduled_task") else net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_scheduled_task"),
         onDismiss = onDismiss,
         width = 640.dp,
         content = {
@@ -84,22 +82,22 @@ fun ScheduleEditorDialog(
             ) {
                 GlassTextField(
                     description, { description = it; errorMsg = null },
-                    label = "任务描述", placeholder = "例如：每小时提醒我喝水"
+                    label = net.xinkong.furagent.shared.i18n.Localization.t("ui.task_description"), placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_remind_me_to_drink_water_every_hour")
                 )
 
                 // 启用开关
                 GlassSwitchRow(
-                    "启用此任务",
-                    if (enabled) "任务会按计划执行" else "任务暂时不执行，但仍保留在列表里",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.enable_this_task"),
+                    if (enabled) net.xinkong.furagent.shared.i18n.Localization.t("ui.the_task_will_run_as_scheduled") else "任务暂时不执行，但仍保留在列表里",
                     enabled
                 ) { enabled = it }
 
                 Spacer(Modifier.height(4.dp))
-                SectionLabel("触发方式")
+                SectionLabel(net.xinkong.furagent.shared.i18n.Localization.t("ui.trigger_method"))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    RepeatChip("单次", "once", repeatMode) { repeatMode = it }
-                    RepeatChip("间隔", "interval", repeatMode) { repeatMode = it }
-                    RepeatChip("每天", "daily", repeatMode) { repeatMode = it }
+                    RepeatChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.one_time"), "once", repeatMode) { repeatMode = it }
+                    RepeatChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.interval"), "interval", repeatMode) { repeatMode = it }
+                    RepeatChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.daily"), "daily", repeatMode) { repeatMode = it }
                     RepeatChip("cron", "cron", repeatMode) { repeatMode = it }
                 }
 
@@ -107,38 +105,38 @@ fun ScheduleEditorDialog(
                     GlassTextField(
                         intervalText,
                         { intervalText = it.filter { c -> c.isDigit() } },
-                        label = "间隔秒数（最小 1）",
+                        label = net.xinkong.furagent.shared.i18n.Localization.t("ui.interval_seconds_min_1"),
                         placeholder = "60"
                     )
                     val sec = intervalText.toIntOrNull() ?: 0
                     if (sec > 0) {
-                        HintText("即：${ScheduleStore.formatInterval(sec)}")
+                        HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.i_e_p_p1", ScheduleStore.formatInterval(sec)))
                     }
                 }
 
                 if (repeatMode == "cron") {
                     GlassTextField(
                         cronText, { cronText = it },
-                        label = "cron 表达式（5 段：分 时 日 月 周）",
+                        label = net.xinkong.furagent.shared.i18n.Localization.t("ui.cron_expression_5_fields_min_hour_day_month_weekday"),
                         placeholder = "0 9 * * *"
                     )
-                    HintText("示例：0 9 * * * = 每天 9:00；*/5 * * * * = 每 5 分钟")
+                    HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.example_0_9_9_00_daily_5_every_5_min"))
                 } else {
                     GlassTextField(
                         triggerText, { triggerText = it },
-                        label = if (repeatMode == "interval") "首次触发时间" else "触发时间",
+                        label = if (repeatMode == "interval") net.xinkong.furagent.shared.i18n.Localization.t("ui.first_trigger_time") else net.xinkong.furagent.shared.i18n.Localization.t("ui.trigger_time"),
                         placeholder = "yyyy-MM-dd HH:mm:ss"
                     )
                 }
 
                 Spacer(Modifier.height(4.dp))
-                SectionLabel("执行动作")
+                SectionLabel(net.xinkong.furagent.shared.i18n.Localization.t("ui.action_2"))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ActionChip("通知", "notify", action) { action = it }
-                    ActionChip("工具", "run_tool", action) { action = it }
-                    ActionChip("工作流", "run_workflow", action) { action = it }
-                    ActionChip("应用", "open_app", action) { action = it }
-                    ActionChip("命令", "run_command", action) { action = it }
+                    ActionChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.notification"), "notify", action) { action = it }
+                    ActionChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.tools"), "run_tool", action) { action = it }
+                    ActionChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.workflow"), "run_workflow", action) { action = it }
+                    ActionChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.app"), "open_app", action) { action = it }
+                    ActionChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.command"), "run_command", action) { action = it }
                     ActionChip("AI", "run_agent", action) { action = it }
                 }
 
@@ -146,11 +144,11 @@ fun ScheduleEditorDialog(
                     "notify" -> {
                         GlassTextField(
                             notifTitle, { notifTitle = it },
-                            label = "通知标题", placeholder = "FurAgent 提醒"
+                            label = net.xinkong.furagent.shared.i18n.Localization.t("ui.notification_title"), placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.furagent_reminder")
                         )
                         GlassTextField(
                             notifContent, { notifContent = it },
-                            label = "通知内容", placeholder = "该喝水了",
+                            label = net.xinkong.furagent.shared.i18n.Localization.t("ui.notification_content"), placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.time_to_drink_water"),
                             singleLine = false, minLines = 2
                         )
                     }
@@ -158,7 +156,7 @@ fun ScheduleEditorDialog(
                         ToolPicker(toolName) { toolName = it }
                         GlassTextField(
                             toolArgs, { toolArgs = it },
-                            label = "工具参数（JSON）",
+                            label = net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_parameters_json"),
                             placeholder = "{}",
                             singleLine = false, minLines = 2, maxLines = 4, monospace = true
                         )
@@ -167,13 +165,13 @@ fun ScheduleEditorDialog(
                     "run_workflow" -> {
                         val workflows = remember { WorkflowStore.list() }
                         if (workflows.isEmpty()) {
-                            HintText("还没有工作流，请先到设置页创建工作流")
+                            HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.no_workflows_yet_create_one_in_settings"))
                         } else {
                             var expanded by remember { mutableStateOf(false) }
-                            Text("选择工作流", fontSize = 12.sp, color = TextSecondary())
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.choose_workflow"), fontSize = 12.sp, color = TextSecondary())
                             Box {
                                 SecondaryButton(
-                                    workflowName.ifBlank { "选择…" },
+                                    workflowName.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.select") },
                                     onClick = { expanded = true },
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -195,15 +193,15 @@ fun ScheduleEditorDialog(
                     "open_app" -> {
                         GlassTextField(
                             appPath, { appPath = it },
-                            label = "应用路径或命令",
+                            label = net.xinkong.furagent.shared.i18n.Localization.t("ui.app_path_or_command"),
                             placeholder = "C:\\Program Files\\...\\app.exe"
                         )
-                        HintText("Windows 可填完整 exe 路径；也可填 notepad 等系统命令")
+                        HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.on_windows_use_a_full_exe_path_or_a_system_command_like_note"))
                     }
                     "run_command" -> {
                         GlassTextField(
                             command, { command = it },
-                            label = "Shell 命令",
+                            label = net.xinkong.furagent.shared.i18n.Localization.t("ui.shell_command"),
                             placeholder = "echo hello >> log.txt",
                             singleLine = false, minLines = 2, maxLines = 4, monospace = true
                         )
@@ -211,17 +209,17 @@ fun ScheduleEditorDialog(
                     "run_agent" -> {
                         GlassTextField(
                             agentPrompt, { agentPrompt = it },
-                            label = "发给 AI 的内容（prompt）",
-                            placeholder = "例如：总结今天的待办并提醒我",
+                            label = net.xinkong.furagent.shared.i18n.Localization.t("ui.content_to_send_to_ai_prompt"),
+                            placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_summarize_today_tasks_and_remind_me"),
                             singleLine = false, minLines = 2, maxLines = 4
                         )
                         val sessions = remember { DesktopSessionStore.list() }
-                        Text("结果写入会话（可选）", fontSize = 12.sp, color = TextSecondary())
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.write_result_to_conversation_optional"), fontSize = 12.sp, color = TextSecondary())
                         Box {
                             var sessionExpanded by remember { mutableStateOf(false) }
                             val boundTitle = sessions.firstOrNull { it.id == agentSessionId }?.title
                             SecondaryButton(
-                                boundTitle?.let { "已绑定：$it" } ?: "不绑定（只发通知）",
+                                boundTitle?.let { "已绑定：$it" } ?: net.xinkong.furagent.shared.i18n.Localization.t("ui.unbound_notification_only"),
                                 onClick = { sessionExpanded = true },
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -231,7 +229,7 @@ fun ScheduleEditorDialog(
                                 containerColor = CardColor()
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("不绑定（只发通知）", fontSize = 12.sp) },
+                                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.unbound_notification_only"), fontSize = 12.sp) },
                                     onClick = { agentSessionId = ""; sessionExpanded = false }
                                 )
                                 sessions.forEach { s ->
@@ -242,26 +240,26 @@ fun ScheduleEditorDialog(
                                 }
                             }
                         }
-                        HintText("绑定会话后，AI 回复会追加为该会话的 assistant 消息；不绑定则只发系统通知")
+                        HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.when_bound_ai_replies_are_appended_as_assistant_messages_oth"))
                     }
                 }
 
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    SectionLabel("触发条件")
+                    SectionLabel(net.xinkong.furagent.shared.i18n.Localization.t("ui.trigger_condition"))
                     Spacer(Modifier.weight(1f))
-                    SecondaryButton("添加", onClick = {
+                    SecondaryButton(net.xinkong.furagent.shared.i18n.Localization.t("common.add"), onClick = {
                         editingConditionIndex = -1
                         editingCondition = TaskCondition(type = "time_between")
                     })
                 }
 
                 if (conditions.isEmpty()) {
-                    HintText("无条件，每次触发都执行")
+                    HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.no_condition_run_on_every_trigger"))
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        RepeatChip("全部满足", "and", conditionMode) { conditionMode = it }
-                        RepeatChip("任一满足", "or", conditionMode) { conditionMode = it }
+                        RepeatChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.all_satisfied"), "and", conditionMode) { conditionMode = it }
+                        RepeatChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.any_satisfied"), "or", conditionMode) { conditionMode = it }
                     }
                     conditions.forEachIndexed { i, c ->
                         key("cond_$i") {
@@ -295,7 +293,7 @@ fun ScheduleEditorDialog(
                             }
                         }
                     }
-                    GlassSwitchRow("条件不满足时跳过本次", null, skipIfNotMet) { skipIfNotMet = it }
+                    GlassSwitchRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.skip_this_run_when_conditions_are_not_met"), null, skipIfNotMet) { skipIfNotMet = it }
                 }
 
                 AnimatedVisibility(
@@ -308,22 +306,22 @@ fun ScheduleEditorDialog(
             }
         },
         actions = {
-            TextButton(onClick = onDismiss) { Text("取消", color = TextSecondary()) }
+            TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary()) }
             TextButton(onClick = {
                 val parsed = try { sdf.parse(triggerText)?.time } catch (_: Exception) { null }
                 val intervalSec = intervalText.toIntOrNull() ?: 0
 
                 when {
-                    description.isBlank() -> errorMsg = "描述不能为空"
-                    repeatMode != "cron" && parsed == null -> errorMsg = "时间格式不正确"
+                    description.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.description_cannot_be_empty")
+                    repeatMode != "cron" && parsed == null -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.invalid_time_format")
                     repeatMode == "interval" && intervalSec < ScheduleStore.MIN_INTERVAL_SECONDS ->
                         errorMsg = "间隔不能小于 ${ScheduleStore.MIN_INTERVAL_SECONDS} 秒"
-                    repeatMode == "cron" && cronText.isBlank() -> errorMsg = "请输入 cron 表达式"
-                    action == "run_tool" && toolName.isBlank() -> errorMsg = "请选择工具"
-                    action == "run_workflow" && workflowName.isBlank() -> errorMsg = "请选择工作流"
-                    action == "open_app" && appPath.isBlank() -> errorMsg = "请输入应用路径"
-                    action == "run_command" && command.isBlank() -> errorMsg = "请输入命令"
-                    action == "run_agent" && agentPrompt.isBlank() -> errorMsg = "请输入发给 AI 的内容"
+                    repeatMode == "cron" && cronText.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_a_cron_expression")
+                    action == "run_tool" && toolName.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.select_a_tool")
+                    action == "run_workflow" && workflowName.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.select_a_workflow")
+                    action == "open_app" && appPath.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_the_app_path")
+                    action == "run_command" && command.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_a_command_2")
+                    action == "run_agent" && agentPrompt.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_the_content_to_send_to_ai")
                     else -> {
                         val triggerTime = when (repeatMode) {
                             "interval" -> parsed ?: System.currentTimeMillis()
@@ -356,7 +354,7 @@ fun ScheduleEditorDialog(
                     }
                 }
             }) {
-                Text("保存", color = AccentColor(), fontWeight = FontWeight.SemiBold)
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save"), color = AccentColor(), fontWeight = FontWeight.SemiBold)
             }
         }
     )
@@ -397,10 +395,10 @@ private fun RowScope.ActionChip(
 @Composable
 private fun ToolPicker(currentTool: String, onChange: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    Text("工具", fontSize = 12.sp, color = TextSecondary())
+    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.tools"), fontSize = 12.sp, color = TextSecondary())
     Box {
         SecondaryButton(
-            if (currentTool.isBlank()) "选择工具…" else DesktopTools.displayName(currentTool),
+            if (currentTool.isBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.select_tool") else DesktopTools.displayName(currentTool),
             onClick = { expanded = true },
             modifier = Modifier.fillMaxWidth()
         )
@@ -454,23 +452,23 @@ private fun ConditionEditorDialog(
     var operator by remember { mutableStateOf(initial.operator) }
 
     GlassDialog(
-        title = "编辑条件",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_condition"),
         onDismiss = onDismiss,
         width = 500.dp,
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("条件类型", fontSize = 12.sp, color = TextSecondary())
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.condition_type"), fontSize = 12.sp, color = TextSecondary())
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ConditionTypeRow("时间范围", "time_between", "如 09:00-18:00", type) { type = it }
-                    ConditionTypeRow("星期几", "weekday_in", "如 1,2,3,4,5", type) { type = it }
-                    ConditionTypeRow("网络可用", "network_available", "true / false", type) { type = it }
-                    ConditionTypeRow("进程运行中", "process_running", "进程名，如 QQ.exe", type) { type = it }
-                    ConditionTypeRow("命令输出匹配", "command_matches", "命令|正则", type) { type = it }
+                    ConditionTypeRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.time_range"), "time_between", net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_09_00_18_00"), type) { type = it }
+                    ConditionTypeRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.day_of_week"), "weekday_in", net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_1_2_3_4_5"), type) { type = it }
+                    ConditionTypeRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.network_available"), "network_available", "true / false", type) { type = it }
+                    ConditionTypeRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.process_running"), "process_running", net.xinkong.furagent.shared.i18n.Localization.t("ui.process_name_e_g_qq_exe"), type) { type = it }
+                    ConditionTypeRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.command_output_matches"), "command_matches", net.xinkong.furagent.shared.i18n.Localization.t("ui.command_regex"), type) { type = it }
                 }
 
                 GlassTextField(
                     value, { value = it },
-                    label = "条件值",
+                    label = net.xinkong.furagent.shared.i18n.Localization.t("ui.condition_value"),
                     placeholder = when (type) {
                         "time_between" -> "09:00-18:00"
                         "weekday_in" -> "1,2,3,4,5"
@@ -483,12 +481,12 @@ private fun ConditionEditorDialog(
             }
         },
         actions = {
-            TextButton(onClick = onDismiss) { Text("取消", color = TextSecondary()) }
+            TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary()) }
             TextButton(onClick = {
                 if (value.isNotBlank()) {
                     onSave(TaskCondition(type = type, operator = operator, value = value))
                 }
-            }) { Text("确定", color = AccentColor(), fontWeight = FontWeight.SemiBold) }
+            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.ok"), color = AccentColor(), fontWeight = FontWeight.SemiBold) }
         }
     )
 }

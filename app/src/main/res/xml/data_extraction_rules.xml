@@ -1,29 +1,66 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
+    <!-- 隐私红线：所有用户数据不上云、不随设备迁移。cloud-backup 与 device-transfer 同一套规则。 -->
     <cloud-backup>
         <exclude domain="sharedpref" path="FurAgentPrefs.xml" />
         <exclude domain="sharedpref" path="FurAgentEnv.xml" />
+        <exclude domain="sharedpref" path="session_drafts.xml" />
+        <exclude domain="sharedpref" path="notification_sync.xml" />
         <exclude domain="file" path="sessions" />
+        <exclude domain="database" path="history.db" />
+        <exclude domain="file" path="imported_images" />
         <exclude domain="file" path="memory.json" />
-        <exclude domain="file" path="schedules.json" />
-        <exclude domain="file" path="workflows.json" />
+        <exclude domain="file" path="memory-digest.json" />
+        <exclude domain="file" path="memory-digest.meta.json" />
+        <exclude domain="file" path="verification.json" />
+        <exclude domain="file" path="profile.md" />
+        <exclude domain="file" path="profile.json" />
+        <exclude domain="file" path="profile.meta.json" />
+        <exclude domain="file" path="project-profile.md" />
+        <exclude domain="file" path="project-profile.meta.json" />
+        <exclude domain="file" path="playbook.json" />
+        <exclude domain="file" path="playbook.state.json" />
+        <exclude domain="file" path="kb" />
+        <exclude domain="file" path="diary" />
         <exclude domain="file" path="mcp.json" />
+        <exclude domain="file" path="http_token.txt" />
+        <exclude domain="file" path="termux_http_token" />
         <exclude domain="file" path="known_pcs.json" />
         <exclude domain="file" path="direct_devices.json" />
-        <exclude domain="file" path="imported_images" />
+        <exclude domain="file" path="schedules.json" />
+        <exclude domain="file" path="workflows.json" />
+        <exclude domain="file" path="session_summary_state.json" />
         <exclude domain="file" path="logs" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="FurAgentPrefs.xml" />
         <exclude domain="sharedpref" path="FurAgentEnv.xml" />
+        <exclude domain="sharedpref" path="session_drafts.xml" />
+        <exclude domain="sharedpref" path="notification_sync.xml" />
         <exclude domain="file" path="sessions" />
+        <exclude domain="database" path="history.db" />
+        <exclude domain="file" path="imported_images" />
         <exclude domain="file" path="memory.json" />
-        <exclude domain="file" path="schedules.json" />
-        <exclude domain="file" path="workflows.json" />
+        <exclude domain="file" path="memory-digest.json" />
+        <exclude domain="file" path="memory-digest.meta.json" />
+        <exclude domain="file" path="verification.json" />
+        <exclude domain="file" path="profile.md" />
+        <exclude domain="file" path="profile.json" />
+        <exclude domain="file" path="profile.meta.json" />
+        <exclude domain="file" path="project-profile.md" />
+        <exclude domain="file" path="project-profile.meta.json" />
+        <exclude domain="file" path="playbook.json" />
+        <exclude domain="file" path="playbook.state.json" />
+        <exclude domain="file" path="kb" />
+        <exclude domain="file" path="diary" />
         <exclude domain="file" path="mcp.json" />
+        <exclude domain="file" path="http_token.txt" />
+        <exclude domain="file" path="termux_http_token" />
         <exclude domain="file" path="known_pcs.json" />
         <exclude domain="file" path="direct_devices.json" />
-        <exclude domain="file" path="imported_images" />
+        <exclude domain="file" path="schedules.json" />
+        <exclude domain="file" path="workflows.json" />
+        <exclude domain="file" path="session_summary_state.json" />
         <exclude domain="file" path="logs" />
     </device-transfer>
 </data-extraction-rules>

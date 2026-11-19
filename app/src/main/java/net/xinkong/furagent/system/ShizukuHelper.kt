@@ -1,8 +1,7 @@
 package net.xinkong.furagent.system
 
 import android.content.pm.PackageManager
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.*
 import net.xinkong.furagent.core.AgentLogger
 import rikka.shizuku.Shizuku
 import java.util.concurrent.CountDownLatch
@@ -59,6 +58,9 @@ object ShizukuHelper {
             Shizuku.requestPermission(PERMISSION_REQUEST_CODE)
             withTimeoutOrNull(60_000L.milliseconds) { deferred.await() } ?: false
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             AgentLogger.log("ERR", "Shizuku 权限请求失败：${e.message}")
             false
         } finally {

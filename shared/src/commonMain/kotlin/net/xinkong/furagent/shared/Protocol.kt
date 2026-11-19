@@ -22,6 +22,14 @@ object MessageType {
 
     /** 手机端通知同步到电脑（单向）。 */
     const val NOTIFICATION = "notification"
+
+    /** 跨端确认：任一端发起的确认请求同步到对端，任一端回答两端一起关。 */
+    const val CONFIRM_REQUEST = "confirm_request"
+    const val CONFIRM_ANSWER = "confirm_answer"
+
+    /** 跨端结构化问答（ask_user）：选项卡片同步到对端，任一端回答两端一起关。 */
+    const val ASK_USER_REQUEST = "ask_user_request"
+    const val ASK_USER_ANSWER = "ask_user_answer"
 }
 
 object EndpointId {
@@ -234,7 +242,58 @@ data class BridgeMessage(
                 "notifKey" to notifKey
             )
         )
-    }
+
+        /** 跨端确认请求：title/message 同步到对端，任一端回答后两端一起关。 */
+        fun confirmRequest(
+            from: String, requestId: String, title: String, message: String,
+            rememberKey: String = ""
+        ): BridgeMessage = BridgeMessage(
+            MessageType.CONFIRM_REQUEST, id = requestId, from = from,
+            timestamp = currentTimeMillis(),
+            payload = mapOf(
+                "requestId" to requestId,
+                "title" to title,
+                "message" to message,
+                "rememberKey" to rememberKey
+            )
+        )
+
+        /** 跨端确认回答：approved/remember 回传，对端按 requestId 精确关闭对应确认。 */
+        fun confirmAnswer(
+            from: String, requestId: String, approved: Boolean, remember: Boolean = false
+        ): BridgeMessage = BridgeMessage(
+            MessageType.CONFIRM_ANSWER, id = requestId, from = from,
+            timestamp = currentTimeMillis(),
+            payload = mapOf(
+                "requestId" to requestId,
+                "approved" to approved.toString(),
+                "remember" to remember.toString()
+            )
+        )
+
+        /** 跨端问答请求：header/question/optionsJson 同步到对端。 */
+        fun askUserRequest(
+            from: String, requestId: String, header: String, question: String, optionsJson: String
+        ): BridgeMessage = BridgeMessage(
+            MessageType.ASK_USER_REQUEST, id = requestId, from = from,
+            timestamp = currentTimeMillis(),
+            payload = mapOf(
+                "requestId" to requestId,
+                "header" to header,
+                "question" to question,
+                "options" to optionsJson
+            )
+        )
+
+        /** 跨端问答回答：answer 回传，对端按 requestId 精确关掉对应问题。 */
+        fun askUserAnswer(
+            from: String, requestId: String, answer: String
+        ): BridgeMessage = BridgeMessage(
+            MessageType.ASK_USER_ANSWER, id = requestId, from = from,
+            timestamp = currentTimeMillis(),
+            payload = mapOf("requestId" to requestId, "answer" to answer)
+        )
+}
 }
 
 expect fun currentTimeMillis(): Long

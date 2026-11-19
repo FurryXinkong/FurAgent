@@ -1,12 +1,18 @@
 package net.xinkong.furagent.tools
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.core.ConfirmationBroker
 import net.xinkong.furagent.core.runAgentTurn
 import net.xinkong.furagent.data.*
 import net.xinkong.furagent.shared.tools.*
+import net.xinkong.furagent.shared.util.ChatHistorySearch
+import net.xinkong.furagent.shared.util.McpManageContract
+import net.xinkong.furagent.shared.util.WaitSubAgentsContract
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -36,7 +42,7 @@ val SDCARD_PATH: String by lazy {
  * @param context 用于拿私有目录
  * @param sub 子目录名，如 "images" / "exports" / "temp"
  */
-fun outputDir(context: android.content.Context, sub: String): java.io.File {
+fun outputDir(context: Context, sub: String): java.io.File {
     val external = java.io.File(SDCARD_PATH, "FurAgent/$sub")
     if (external.isDirectory || external.mkdirs()) return external
     val fallback = java.io.File(context.filesDir, "FurAgent/$sub")
@@ -55,7 +61,8 @@ fun outputDir(context: android.content.Context, sub: String): java.io.File {
     private val SPECIAL_DISPLAY_NAMES: Map<String, String> = mapOf(
         "pytool" to "自定义脚本",
         "python" to "执行 Python 代码",
-        "history" to "修改历史"
+        "history" to "修改历史",
+        "reexecute" to "再执行"
     )
 
     private val PRIVATE_TOOL_DISPLAY_NAMES: Map<String, String> = mapOf(
@@ -66,11 +73,14 @@ fun outputDir(context: android.content.Context, sub: String): java.io.File {
     "workflow" to "工作流",
     "memory" to "记忆",
     "diary" to "工作日记",
+    "kb" to "知识库管理",
+    "kb_search" to "知识库检索",
+    "config_sync" to "配置同步",
+    "mcp_manage" to "MCP 管理",
     "web" to "联网",
     "file_op" to "文件操作",
     "zip" to "压缩包",
     "base64" to "Base64",
-    "ffmpeg" to "音视频",
     "pc" to "电脑互联",
     "set_alarm" to "设置闹钟",
     "execute_shell" to "执行 Shell",
@@ -82,35 +92,38 @@ fun outputDir(context: android.content.Context, sub: String): java.io.File {
     "media_session" to "媒体控制",
     "notifications" to "通知",
     "ui" to "屏幕控制",
+    "termux" to "Termux",
     "generate_image" to "AI 生图"
 )
 
-private const val RAW_PRIVATE_TOOLS_JSON = """
+private val RAW_PRIVATE_TOOLS_JSON = $$"""
 [
-  {"type":"function","function":{"name":"app","description":"应用管理。op=list 列出已安装应用（可 keyword 过滤）；op=open 打开应用（需要 package_name，不确定时先 list）；op=open_url 用浏览器打开网址；op=running 列出当前运行中的应用（需要 Shizuku 权限）。","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["list","open","open_url","running"]},"keyword":{"type":"string"},"limit":{"type":"integer"},"package_name":{"type":"string"},"app_name":{"type":"string"},"url":{"type":"string"}},"required":["op"]}}},
-  {"type":"function","function":{"name":"device","description":"设备信息与通知。op=status 读取设备状态（电量/存储/内存/网络）；op=info 读取详细设备信息（机型/Android 版本/ABI/屏幕等，需要详细机型信息时用它）；op=clipboard_read 读取剪贴板；op=clipboard_write 写入剪贴板（需要 text）；op=notify 发送系统通知（需要 title 和 content）。","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["status","info","clipboard_read","clipboard_write","notify"]},"text":{"type":"string"},"title":{"type":"string"},"content":{"type":"string"}},"required":["op"]}}},
-  {"type":"function","function":{"name":"calendar","description":"日历日程。op=add 打开系统新建日程页面（title + start_time，可选 end_time，用户需手动确认保存）；op=read 读取指定时间段日程（可选 start_time / end_time / limit）。","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["add","read"]},"title":{"type":"string"},"start_time":{"type":"string"},"end_time":{"type":"string"},"limit":{"type":"integer"}},"required":["op"]}}},
-  {"type":"function","function":{"name":"schedule","description":"定时任务（秒级轮询 / cron / 条件触发）。op=create 创建任务（action 支持 open_app / run_command / notify / run_workflow / run_tool / run_agent，可带 repeat_mode / interval_seconds / cron_expression / conditions；run_agent 让 AI 定时主动说话，需要 prompt，可带 session_id 写回会话；run_tool 需要 tool_name）；op=list 列出所有任务；op=cancel 按 task_id 或 keyword 取消。所有时间/周期/条件触发需求优先使用。","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["create","list","cancel"]},"action":{"type":"string"},"description":{"type":"string"},"package_name":{"type":"string"},"app_name":{"type":"string"},"command":{"type":"string"},"tool_name":{"type":"string"},"tool_args":{"type":"string"},"prompt":{"type":"string"},"session_id":{"type":"string"},"notification_title":{"type":"string"},"notification_content":{"type":"string"},"workflow_name":{"type":"string"},"trigger_time":{"type":"string"},"delay_seconds":{"type":"integer"},"repeat_mode":{"type":"string"},"interval_seconds":{"type":"integer"},"cron_expression":{"type":"string"},"repeat_days":{"type":"string"},"conditions":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"},"operator":{"type":"string"},"value":{"type":"string"},"value2":{"type":"string"}}}},"condition_mode":{"type":"string"},"skip_if_not_met":{"type":"boolean"},"task_id":{"type":"string"},"keyword":{"type":"string"}},"required":["op"]}}},
-  {"type":"function","function":{"name":"workflow","description":"工作流管理。op=create 创建或更新工作流（需要 name 和 steps_json）；op=delete 按名称删除；op=list 列出所有工作流；op=run 执行指定工作流（需要 name，可选 params）。","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["create","delete","list","run"]},"name":{"type":"string"},"description":{"type":"string"},"params":{"type":"object"},"steps_json":{"type":"string"}},"required":["op"]}}},
-  {"type":"function","function":{"name":"memory","description":"长期记忆管理。op=save 保存一条记忆（需要 content）；op=recall 按 query 检索（query 为空则列出全部）；op=list 列出所有记忆（带 ID）；op=delete 按 memory_id 或 keyword 删除。保存项目/工作区资料时以 [项目] 开头、近期工作日志以 [日志] 开头，系统会在提示词里分层呈现。当用户透露姓名、职业、偏好、习惯、忌讳或明确纠正你的事实时主动保存，不要等用户说「记住」。","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["save","recall","list","delete"]},"content":{"type":"string"},"query":{"type":"string"},"memory_id":{"type":"string"},"keyword":{"type":"string"}},"required":["op"]}}},
-  {"type":"function","function":{"name":"diary","description":"工作日记（按天归档，一天一篇）。op=write 写一条日记（需要 title 和 content，可选 tags 数组）：一个任务真正做完后调用一次，内容写清「用户要什么→怎么做的→改了哪些文件/命令→结果→坑与结论→下次接着做什么」，不要写空话。op=read 读日记（date=yyyy-MM-dd 指定某天，省略则读最近 days 天，默认 1 天；可选 keyword 只取含该词的条目）。op=list 列出有日记的日期。用户问「上次做到哪」或接续跨天任务时先 op=read。","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["write","read","list"]},"title":{"type":"string"},"content":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"date":{"type":"string"},"keyword":{"type":"string"},"days":{"type":"integer"},"limit":{"type":"integer"}},"required":["op"]}}},
-  {"type":"function","function":{"name":"web","description":"联网工具。op=search 搜索（最多 8 条结果，可 page 翻页；可选 engine=bing/baidu/360 指定搜索源，不填按 360→百度→必应 顺序自动回退）；op=fetch 抓取指定 URL 的网页正文（可 max_length 控制长度，默认 8000，支持传 selector 用 CSS 选择器精准提取网页节点）。用户提供 URL 且要求总结或查看内容时，直接用 fetch 抓正文，不要只依赖搜索摘要。","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["search","fetch","research"]},"query":{"type":"string"},"page":{"type":"integer"},"engine":{"type":"string"},"url":{"type":"string"},"max_length":{"type":"integer"},"selector":{"type":"string"}},"required":["op"]}}},
-  {"type":"function","function":{"name":"file_op","description":"文件操作（写操作，需确认）。op=create 创建新文件（path + content）；op=delete 删除文件（path）；op=rename 重命名或移动（old_path + new_path）；op=copy 复制（source + dest）；op=edit 覆盖已存在文件（path + content）。","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["create","delete","rename","copy","edit"]},"path":{"type":"string"},"content":{"type":"string"},"old_path":{"type":"string"},"new_path":{"type":"string"},"source":{"type":"string"},"dest":{"type":"string"}},"required":["op"]}}},
-  {"type":"function","function":{"name":"zip","description":"压缩与解压。op=zip 把目录压缩为 zip（source_dir + output_zip）；op=unzip 解压 zip（zip_path + target_dir）。需确认。","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["zip","unzip"]},"source_dir":{"type":"string"},"output_zip":{"type":"string"},"zip_path":{"type":"string"},"target_dir":{"type":"string"}},"required":["op"]}}},
-  {"type":"function","function":{"name":"base64","description":"Base64 编解码。op=decode 把 base64 字符串解码为文件（content + save_path）；op=encode 把本地文件编码为 base64（path，可选 max_size_kb 默认 512）。","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["decode","encode"]},"content":{"type":"string"},"save_path":{"type":"string"},"path":{"type":"string"},"max_size_kb":{"type":"integer"}},"required":["op"]}}},
-  {"type":"function","function":{"name":"ffmpeg","description":"音视频处理。mode=probe 读取媒体文件信息（path，可选 format=text/json）；mode=run 执行 FFmpeg 命令（args，可选 timeout）；mode=preset 使用预设处理（preset + input + output，可选 options）；mode=capabilities 查询 FFmpeg 能力（type=version/codecs/formats/hwaccels，可选 filter）。需确认。手机编解码能力有限：换容器不换内容（mkv→mp4、提取音轨、裁剪不改码）必须用 -c copy；需重编码时优先硬件编码（预设内置 h264_mediacodec）；长视频先截片段再编码；默认 crf=28、preset=veryfast、分辨率 960:-2 或 1280:-2、音频 aac 128k；输出默认 /sdcard/FurAgent/media/。","parameters":{"type":"object","properties":{"mode":{"type":"string","enum":["probe","run","preset","capabilities"]},"path":{"type":"string"},"format":{"type":"string"},"args":{"type":"string"},"timeout":{"type":"integer"},"preset":{"type":"string"},"input":{"type":"string"},"output":{"type":"string"},"options":{"type":"object"},"type":{"type":"string"},"filter":{"type":"string"}},"required":["mode"]}}},
-  {"type":"function","function":{"name":"pc","description":"与电脑端 FurAgent 互联（需先在设置里启用并连接）。op=status 查看连接状态；op=list_tools 列出电脑端工具；op=call 让电脑执行工具；op=send_file 发送文件到电脑；op=receive_file 从电脑接收文件；op=wake 通过 WOL 唤醒电脑；op=known 列出曾连接过的电脑；op=relay 通过电脑中转文件给另一台设备；op=relay_status 查询 relay 结果；op=peers 列出通过电脑看到的在线设备。各 op 的参数见 parameters。","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["status","list_tools","call","send_file","receive_file","wake","known","relay","relay_status","peers"]},"tool":{"type":"string"},"args":{"type":"object"},"timeout":{"type":"integer"},"local_path":{"type":"string"},"remote_path":{"type":"string"},"mac":{"type":"string"},"broadcast":{"type":"string"},"target":{"type":"string"},"relay_id":{"type":"string"}},"required":["op"]}}},
-  {"type":"function","function":{"name":"set_alarm","description":"设置系统闹钟。","parameters":{"type":"object","properties":{"hour":{"type":"integer"},"minute":{"type":"integer"},"label":{"type":"string"}},"required":["hour","minute"]}}},
-  {"type":"function","function":{"name":"execute_shell","description":"通过 Shizuku 执行 shell 命令。需确认。","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer"}},"required":["command"]}}},
-  {"type":"function","function":{"name":"get_location","description":"获取当前经纬度和可读地址。","parameters":{"type":"object","properties":{}}}},
-  {"type":"function","function":{"name":"add_contact","description":"打开系统新建联系人页面。","parameters":{"type":"object","properties":{"name":{"type":"string"},"phone":{"type":"string"}},"required":["name"]}}},
-  {"type":"function","function":{"name":"download_file","description":"从 URL 下载文件。支持多线程分片加速、断点续传、代理（走梯子）。【线程数】threads 参数由你（AI）按情况判断：小文件（<1MB）用 1；大文件（>10MB）且服务器支持 Range 时可用 4~8；不确定就用 1（最稳）。服务器不支持 Range 时会自动降级为单线程。【代理】需要走梯子时传 proxy，如 http://127.0.0.1:7890；不传则自动读环境变量 HTTP_PROXY/HTTPS_PROXY。需确认。","parameters":{"type":"object","properties":{"url":{"type":"string","description":"下载地址"},"save_path":{"type":"string","description":"保存路径"},"threads":{"type":"integer","description":"下载线程数，由 AI 判断。默认 1。大文件可 4~8，服务器不支持 Range 时自动降级为 1"},"proxy":{"type":"string","description":"可选代理，如 http://127.0.0.1:7890（走梯子）。不传则读环境变量 HTTP_PROXY/HTTPS_PROXY"},"resume":{"type":"boolean","description":"断点续传，默认 false"}},"required":["url","save_path"]}}},
-  {"type":"function","function":{"name":"generate_image","description":"用 AI 生成图片并保存到本地。需要先在「设置 → 文生图模型」里选中一个生图模型。生成后返回图片路径，可用 view_image 查看。【保存位置】建议存到 /sdcard/FurAgent/images/。save_path 可省略，省略时自动存到 /sdcard/FurAgent/images/ 下（时间戳命名）。","parameters":{"type":"object","properties":{"prompt":{"type":"string","description":"图片描述（越具体越好）"},"save_path":{"type":"string","description":"保存路径。推荐存到 /sdcard/FurAgent/images/xxx.png。可省略"},"size":{"type":"string","description":"尺寸，如 1024x1024 / 1024x1536 / 1792x1024，默认 1024x1024"},"model":{"type":"string","description":"可选，覆盖配置里的生图模型名"}},"required":["prompt"]}}},
-  {"type":"function","function":{"name":"screenshot","description":"截取当前屏幕并附加到下一轮上下文。需要 Shizuku 权限 + 当前模型支持图片输入。","parameters":{"type":"object","properties":{}}}},
-  {"type":"function","function":{"name":"view_image","description":"加载本地图片并附加到下一轮上下文。需要当前模型支持图片输入。","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
-  {"type":"function","function":{"name":"media_session","description":"读取和控制手机上的媒体播放（音乐/播客/视频）。op=status 列出活跃媒体会话；op=now 读当前播放信息；op=play/pause/toggle 播放暂停；op=next/prev 切歌；op=stop 停止；op=seek 跳转。可选 target 指定包名，不填自动选当前播放的。首次使用前需用户在系统设置里开启「通知使用权」给 FurAgent。","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["status","now","play","pause","toggle","next","prev","stop","seek"]},"target":{"type":"string"},"include_art":{"type":"boolean"},"position_seconds":{"type":"number"}},"required":["op"]}}},
-  {"type":"function","function":{"name":"notifications","description":"读取手机上的通知。op=list 列出最近的通知（limit 默认 30，最多 100，含应用名/标题/内容/时间）；op=clear 清空已缓存的通知。首次使用前需用户在系统设置里开启「通知使用权」给 FurAgent（与 media_session 是同一个权限）。","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["list","clear"]},"limit":{"type":"integer"}},"required":["op"]}}},
-  {"type":"function","function":{"name":"ui","description":"屏幕控制。直接读取屏幕 UI 元素树并操作，不依赖截图，Token 消耗低，坐标不受窗口移动影响。需要用户先在系统设置里开启「FurAgent 屏幕控制」无障碍服务。op=status 查服务状态；op=dump 获取当前 UI 树；op=find 按条件查找元素（AND 语义）；op=action 对元素操作（需 node_id）；op=gesture 手势；op=global 系统动作。各 op 的参数见 parameters。node_id 只在下一次 dump/find 之前有效，UI 变化后需重新获取。典型工作流：先 dump 或 find 拿 id，再 action。UI 树中标记 (invisible) 的元素当前不可见（可能在屏幕外、被折叠、或在其它 Tab 里），不要直接对 (invisible) 元素执行 action，先确认它已变为可见再操作。标记 {gN} 表示这几个节点来自同一个被压平的父容器（如 RecyclerView 里的一行、TabLayout 里的一组 Tab），同一组内的节点通常有并列关系，按顺序或按 text 区分。","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["status","dump","find","action","gesture","global"]},"max_depth":{"type":"integer"},"max_nodes":{"type":"integer"},"text":{"type":"string"},"text_exact":{"type":"boolean"},"regex":{"type":"string"},"class_name":{"type":"string"},"resource_id":{"type":"string"},"clickable":{"type":"boolean"},"editable":{"type":"boolean"},"scrollable":{"type":"boolean"},"enabled":{"type":"boolean"},"max_results":{"type":"integer"},"node_id":{"type":"string"},"action":{"type":"string"},"type":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"},"start_x":{"type":"integer"},"start_y":{"type":"integer"},"end_x":{"type":"integer"},"end_y":{"type":"integer"},"duration_ms":{"type":"integer"}},"required":["op"]}}}
+  {"type":"function","function":{"name":"config_sync","description":"Two-device config sync: transfer memory / work diary / knowledge base materials / custom scripts / MCP config between phone and PC. op=export packages the local config into a JSON bundle (path can be omitted, defaults to exports/); op=preview views a config bundle; op=import imports (path required, preview only by default, must pass confirm=true to actually write, merge=true merges by id and timestamp without overwriting newer data, auto-backup before changes); op=list lists local config bundles. sections can limit to memory/diary/kb/mcp/scripts. Sync flow: device A export → transfer to device B via phone_send_file / pc send_file → device B preview → import(confirm=true). Note: config bundles may contain credentials such as MCP headers / token and are plaintext files; only transfer between your own two devices, do not share externally.","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["export","preview","import","list"]},"path":{"type":"string"},"confirm":{"type":"boolean"},"merge":{"type":"boolean"},"sections":{"type":"array","items":{"type":"string"}}},"required":["op"]}}},
+  {"type":"function","function":{"name":"app","description":"App management. op=list lists installed apps (can filter by keyword); op=open launches an app (requires package_name, list first if unsure); op=open_url opens a URL in the browser; op=running lists currently running apps (requires Shizuku permission).","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["list","open","open_url","running"]},"keyword":{"type":"string"},"limit":{"type":"integer"},"package_name":{"type":"string"},"app_name":{"type":"string"},"url":{"type":"string"}},"required":["op"]}}},
+  {"type":"function","function":{"name":"device","description":"Device info and notifications. op=status reads device status (battery/storage/memory/network); op=info reads detailed device info (model/Android version/ABI/screen etc., use this when detailed model info is needed); op=clipboard_read reads the clipboard; op=clipboard_write writes to the clipboard (requires text); op=notify sends a system notification (requires title and content).","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["status","info","clipboard_read","clipboard_write","notify"]},"text":{"type":"string"},"title":{"type":"string"},"content":{"type":"string"}},"required":["op"]}}},
+  {"type":"function","function":{"name":"calendar","description":"Calendar events. op=add opens the system new-event page (title + start_time, optional end_time, user must manually confirm to save); op=read reads events in a specified time range (optional start_time / end_time / limit).","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["add","read"]},"title":{"type":"string"},"start_time":{"type":"string"},"end_time":{"type":"string"},"limit":{"type":"integer"}},"required":["op"]}}},
+  {"type":"function","function":{"name":"schedule","description":"Scheduled tasks (second-level polling / cron / condition-triggered). op=create creates a task (action supports open_app / run_command / notify / run_workflow / run_tool / run_agent, can include repeat_mode / interval_seconds / cron_expression / conditions; run_agent makes the AI proactively speak on a schedule, requires prompt, can include session_id to write back to the session; run_tool requires tool_name); op=list lists all tasks; op=cancel cancels by task_id or keyword. Prefer this for all time/interval/condition-triggered needs.","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["create","list","cancel"]},"action":{"type":"string"},"description":{"type":"string"},"package_name":{"type":"string"},"app_name":{"type":"string"},"command":{"type":"string"},"tool_name":{"type":"string"},"tool_args":{"type":"string"},"prompt":{"type":"string"},"session_id":{"type":"string"},"notification_title":{"type":"string"},"notification_content":{"type":"string"},"workflow_name":{"type":"string"},"trigger_time":{"type":"string"},"delay_seconds":{"type":"integer"},"repeat_mode":{"type":"string"},"interval_seconds":{"type":"integer"},"cron_expression":{"type":"string"},"repeat_days":{"type":"string"},"conditions":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"},"operator":{"type":"string"},"value":{"type":"string"},"value2":{"type":"string"}}}},"condition_mode":{"type":"string"},"skip_if_not_met":{"type":"boolean"},"task_id":{"type":"string"},"keyword":{"type":"string"}},"required":["op"]}}},
+  {"type":"function","function":{"name":"workflow","description":"Workflow management. op=create creates or updates a workflow (requires name and steps_json); op=delete deletes by name; op=list lists all workflows; op=run executes a specified workflow (requires name, optional params).","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["create","delete","list","run"]},"name":{"type":"string"},"description":{"type":"string"},"params":{"type":"object"},"steps_json":{"type":"string"}},"required":["op"]}}},
+  {"type":"function","function":{"name":"memory","description":"Long-term memory management. op=save saves a memory (content, optional inject_mode=always|query, observed_at=information time point); op=set_mode changes the injection mode of an existing memory (requires memory_id + inject_mode); op=recall searches by query (empty query lists all); op=list lists all memories (with ID and time); op=delete deletes by memory_id or keyword. inject_mode=always means resident in every round's prompt, query means indexed for retrieval only, not resident (saves more tokens). When omitted, auto-detects: identity/preferences/taboos are resident, [项目]/[日志]/session summaries are query-only. observed_at is the date when the situation reflected by this information occurred (YYYY-MM-DD, YYYY-MM or YYYY also allowed), only fill when the content clearly refers to a past time, e.g. \"used Xiaomi 15 in 2024\" → 2024; do not fill when describing current facts. When saving project/workspace materials start with [项目], recent work logs start with [日志]; rules the user explicitly requests as \"always do this from now on\" start with [偏好]. Proactively save when the user reveals their name, occupation, preferences, habits, taboos, or explicitly corrects your facts; don't wait for the user to say \"remember\".","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["save","set_mode","recall","list","delete"]},"content":{"type":"string"},"inject_mode":{"type":"string","enum":["always","query"]},"observed_at":{"type":"string","description":"Information time point YYYY-MM-DD/YYYY-MM/YYYY, fill only when the content clearly refers to the past"},"query":{"type":"string"},"memory_id":{"type":"string"},"keyword":{"type":"string"}},"required":["op"]}}},
+  {"type":"function","function":{"name":"diary","description":"Work diary (archived by day, one entry per day). op=write writes a diary entry (requires title and content, optional tags array): call once after a task is truly completed, content should clearly state \"what the user wanted → how it was done → which files/commands were changed → result → pitfalls and conclusions → what to continue next time\", no empty talk. op=read reads diary entries (date=yyyy-MM-dd specifies a day, omitted reads the last days days, default 1 day; optional keyword keeps only entries containing that word). op=list lists dates that have diary entries. When the user asks \"where did we last leave off\" or resumes a cross-day task, call op=read first.","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["write","read","list"]},"title":{"type":"string"},"content":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"date":{"type":"string"},"keyword":{"type":"string"},"days":{"type":"integer"},"limit":{"type":"integer"}},"required":["op"]}}},
+  $${McpManageContract.functionSchema(android = true)},
+  {"type":"function","function":{"name":"web","description":"Networking tools. op=search searches (up to 8 results, paginate with page; optional engine=bing/baidu/360 to specify the search source, if omitted auto-falls back in the order 360 → Baidu → Bing); op=fetch grabs the main text of a given URL (max_length controls length, default 8000, supports passing selector to precisely extract page nodes with a CSS selector). When the user provides a URL and asks to summarize or view its content, use fetch directly to grab the main text; don't rely only on search snippets.","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["search","fetch","research"]},"query":{"type":"string"},"page":{"type":"integer"},"engine":{"type":"string"},"url":{"type":"string"},"max_length":{"type":"integer"},"selector":{"type":"string"}},"required":["op"]}}},
+  {"type":"function","function":{"name":"file_op","description":"File operations (write operations, confirmation required). op=create creates a new file (path + content); op=delete deletes (supports batch: paths array of paths, or a single path, or dir + glob recursive matching, e.g. dir=/sdcard/Download glob=*.tmp; include_dirs=true also matches directories); op=rename renames or moves (old_path + new_path); op=copy copies (source + dest); op=edit overwrites an existing file (path + content). Deletes go to the recycle bin and are recoverable, up to 500 targets at a time.","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["create","delete","rename","copy","edit"]},"path":{"type":"string"},"paths":{"type":"array","items":{"type":"string"},"description":"Array of target paths for batch deletion"},"dir":{"type":"string","description":"Directory used with glob for batch deletion"},"glob":{"type":"string","description":"Filename match under dir, e.g. *.tmp, default *"},"include_dirs":{"type":"boolean","description":"Whether to include directories when matching with dir+glob, default false"},"max_depth":{"type":"integer","description":"Recursion depth for dir+glob matching, default 15"},"content":{"type":"string"},"old_path":{"type":"string"},"new_path":{"type":"string"},"source":{"type":"string"},"dest":{"type":"string"},"overwrite":{"type":"boolean","description":"Overwrite an existing target for copy/rename, default false"}},"required":["op"]}}},
+  {"type":"function","function":{"name":"zip","description":"Compression and extraction. op=zip compresses a directory into a zip (source_dir + output_zip); op=unzip extracts a zip (zip_path + target_dir). Confirmation required.","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["zip","unzip"]},"source_dir":{"type":"string"},"output_zip":{"type":"string"},"zip_path":{"type":"string"},"target_dir":{"type":"string"}},"required":["op"]}}},
+  {"type":"function","function":{"name":"base64","description":"Base64 encode/decode. op=decode decodes a base64 string into a file (content + save_path); op=encode encodes a local file into base64 (path, optional max_size_kb default 512).","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["decode","encode"]},"content":{"type":"string"},"save_path":{"type":"string"},"path":{"type":"string"},"max_size_kb":{"type":"integer"}},"required":["op"]}}},
+  {"type":"function","function":{"name":"pc","description":"Interconnect with the PC-side FurAgent (must first enable and connect in settings). op=status checks connection status; op=list_tools lists PC-side tools; op=call makes the PC execute a tool; op=send_file sends a file to the PC; op=receive_file receives a file from the PC; op=wake wakes the PC via WOL; op=known lists PCs connected before; op=relay relays a file to another device through the PC; op=relay_status queries the relay result; op=peers lists online devices seen through the PC; op=sync two-device data sync (decentralized LWW, newest wins): action=status compares both sides, push phone→PC, pull PC→phone, both bidirectional merge, defaults to confirm=true to write to disk (pass false to preview first). Sync includes sessions/memory/knowledge base/scripts/diary/MCP; when offline each side uses local data, merged on reconnect. See parameters for each op's arguments.","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["status","list_tools","call","send_file","receive_file","wake","known","relay","relay_status","peers","sync"]},"tool":{"type":"string"},"args":{"type":"object"},"timeout":{"type":"integer"},"local_path":{"type":"string"},"remote_path":{"type":"string"},"mac":{"type":"string"},"broadcast":{"type":"string"},"target":{"type":"string"},"relay_id":{"type":"string"},"action":{"type":"string"},"sections":{"type":"string"},"confirm":{"type":"boolean"}},"required":["op"]}}},
+  {"type":"function","function":{"name":"set_alarm","description":"Set a system alarm.","parameters":{"type":"object","properties":{"hour":{"type":"integer"},"minute":{"type":"integer"},"label":{"type":"string"}},"required":["hour","minute"]}}},
+  {"type":"function","function":{"name":"execute_shell","description":"Execute a shell command via Shizuku. Confirmation required.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer"}},"required":["command"]}}},
+  {"type":"function","function":{"name":"get_location","description":"Get current latitude/longitude and a human-readable address.","parameters":{"type":"object","properties":{}}}},
+  {"type":"function","function":{"name":"add_contact","description":"Open the system new-contact page.","parameters":{"type":"object","properties":{"name":{"type":"string"},"phone":{"type":"string"}},"required":["name"]}}},
+  {"type":"function","function":{"name":"download_file","description":"Download a file from a URL. Supports multi-threaded segmented acceleration, resumable downloads, and proxy (VPN). [Thread count] The threads parameter is judged by you (the AI) per situation: use 1 for small files (<1MB); use 4~8 for large files (>10MB) when the server supports Range; if unsure use 1 (safest). When the server doesn't support Range it automatically falls back to single-thread. [Proxy] When a VPN is needed pass proxy, e.g. http://127.0.0.1:7890; if omitted it automatically reads environment variables HTTP_PROXY/HTTPS_PROXY. Confirmation required.","parameters":{"type":"object","properties":{"url":{"type":"string","description":"Download URL"},"save_path":{"type":"string","description":"Save path"},"threads":{"type":"integer","description":"Number of download threads, judged by the AI. Default 1. Use 4~8 for large files, automatically falls back to 1 when the server doesn't support Range"},"proxy":{"type":"string","description":"Optional proxy, e.g. http://127.0.0.1:7890 (VPN). If omitted, reads environment variables HTTP_PROXY/HTTPS_PROXY"},"resume":{"type":"boolean","description":"Resumable download, default false"}},"required":["url","save_path"]}}},
+  {"type":"function","function":{"name":"generate_image","description":"Generate an image with AI and save it locally. You must first select an image-generation model in \"Settings → Text-to-Image Model\". Returns the image path after generation, viewable with view_image. [Save location] Recommended to save to /sdcard/FurAgent/images/. save_path can be omitted; when omitted it automatically saves under /sdcard/FurAgent/images/ (named with a timestamp).","parameters":{"type":"object","properties":{"prompt":{"type":"string","description":"Image description (the more specific the better)"},"save_path":{"type":"string","description":"Save path. Recommended to save to /sdcard/FurAgent/images/xxx.png. Can be omitted"},"size":{"type":"string","description":"Size, e.g. 1024x1024 / 1024x1536 / 1792x1024, default 1024x1024"},"model":{"type":"string","description":"Optional, overrides the image-generation model name in the config"}},"required":["prompt"]}}},
+  {"type":"function","function":{"name":"screenshot","description":"Capture the current screen and attach it to the next round's context. Requires Shizuku permission + the current model supporting image input.","parameters":{"type":"object","properties":{}}}},
+  {"type":"function","function":{"name":"view_image","description":"Load a local image and attach it to the next round's context. Requires the current model to support image input.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
+  {"type":"function","function":{"name":"media_session","description":"Read and control media playback on the phone (music/podcasts/video). op=status lists active media sessions; op=now reads current playback info; op=play/pause/toggle play/pause; op=next/prev skip tracks; op=stop stops; op=seek seeks. Optional target specifies a package name; if omitted it automatically selects the currently playing one. Before first use the user must enable \"Notification Access\" for FurAgent in system settings.","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["status","now","play","pause","toggle","next","prev","stop","seek"]},"target":{"type":"string"},"include_art":{"type":"boolean"},"position_seconds":{"type":"number"}},"required":["op"]}}},
+  {"type":"function","function":{"name":"notifications","description":"Read notifications on the phone. op=list lists recent notifications (limit default 30, max 100, includes app name/title/content/time); op=clear clears cached notifications. Before first use the user must enable \"Notification Access\" for FurAgent in system settings (same permission as media_session).","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["list","clear"]},"limit":{"type":"integer"}},"required":["op"]}}},
+  {"type":"function","function":{"name":"ui","description":"Screen control. Directly read/write the on-screen UI element tree and operate on it, without relying on screenshots, low token consumption, and coordinates unaffected by window movement. Requires the user to first enable the \"FurAgent Screen Control\" accessibility service in system settings.\n\n[Prefer low-round-trip ops, don't dump all the time]\n- op=query: **values only, no tree**. Filters nodes by conditions then projects them via fields into a minimal list. For scenarios like reading chat history, reading lists, reading prices — \"I only want to know the content\" — always use this, don't dump. Example: query(resource_id=\"...:id/message_tv\", fields=[\"text\"], max_results=20) gets 20 messages in one shot.\n- op=action: **supports node_id-free operation**, just give text / resource_id / class_name and it can click, internally taking the first match. Saves the round of \"find first to get id\".\n- op=wait: waits for text to appear/disappear, for the window to switch to a package, or for the UI to settle. After a page transition don't dump immediately to probe, wait first.\n- op=batch: submits multiple steps at once (click → wait → input → click again), executed locally in order, returns only a summary. Compresses a ten-step task into one or two rounds.\n- op=dump: use only once when you **don't know what the screen looks like**; once you understand the structure switch to query/action.\n\n[op reference] status: service status; dump: full UI tree; find: locate elements (with id, suitable for precise follow-up operations); query: precise value retrieval; action: operate on elements; gesture: gestures; global: system actions (back/home/recents/notifications…); wait: conditional wait; batch: batch execution.\n\n[Location conditions (common to query/find/action, AND semantics)] text / text_exact / regex / class_name / resource_id / clickable / editable / scrollable / enabled. Exception for action's SET_TEXT: text is the text to input, not a location condition; use resource_id / class_name / editable instead.\n\n[Notes] node_id is valid only until the next dump/find/query; reacquire it after UI changes. Elements marked (invisible) in the UI tree are currently not visible; don't act on them directly, first confirm they are visible. {gN} marks that these nodes come from the same flattened parent container (a row of a RecyclerView, a group of Tabs in a TabLayout); nodes in the same group are usually siblings, distinguish them by order or text.","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["status","dump","find","query","action","gesture","global","wait","batch"],"description":"The operation to perform"},"max_depth":{"type":"integer","description":"Maximum dump depth, default 30"},"max_nodes":{"type":"integer","description":"Maximum number of dump nodes, default 4000"},"text":{"type":"string","description":"Location text (substring match). For action's set_text this is the text to input"},"text_exact":{"type":"boolean","description":"Exact match for text, default false (substring match)"},"regex":{"type":"string","description":"Regex match for text"},"class_name":{"type":"string","description":"Substring match for class name, e.g. EditText"},"resource_id":{"type":"string","description":"Substring match for widget id, e.g. com.tencent.mm:id/xxx"},"clickable":{"type":"boolean","description":"Only match clickable elements"},"editable":{"type":"boolean","description":"Only match editable elements (input fields)"},"scrollable":{"type":"boolean","description":"Only match scrollable elements (lists/scroll containers)"},"enabled":{"type":"boolean","description":"Only match enabled/disabled elements"},"max_results":{"type":"integer","description":"Maximum number of results to return, default 50, cap 500"},"fields":{"type":"array","items":{"type":"string","enum":["text","text_raw","desc","hint","id","class","bounds","checked","selected","enabled","clickable","editable","package"]},"description":"query-only: return only these fields. Default [text] (falls back to contentDesc / hint when text is empty). For reading messages, passing only [text] saves the most tokens"},"with_id":{"type":"boolean","description":"query-only: include node_id, convenient for subsequent actions on the same batch of elements. Default false"},"node_id":{"type":"string","description":"Element id (returned by dump/find/query). When given, no other location conditions are needed"},"action":{"type":"string","description":"Node action: click / long_click / set_text / scroll_forward / scroll_backward / focus / check / uncheck / select / clear_text / paste etc."},"type":{"type":"string","description":"Gesture type: tap / long_press / swipe"},"x":{"type":"integer","description":"x pixel coordinate for tap / long_press"},"y":{"type":"integer","description":"y pixel coordinate for tap / long_press"},"start_x":{"type":"integer"},"start_y":{"type":"integer"},"end_x":{"type":"integer"},"end_y":{"type":"integer"},"duration_ms":{"type":"integer","description":"Gesture duration in milliseconds; also used for sleep steps"},"timeout_ms":{"type":"integer","description":"wait timeout, default 8000, range 300~60000"},"interval_ms":{"type":"integer","description":"wait polling interval, default 250"},"package_name":{"type":"string","description":"Two meanings, distinguished by op: ① query/find/action — only match nodes from this package name (used to exclude FurAgent's own floating panel, e.g. com.tencent.mm); ② wait — wait for the foreground window to switch to this package name"},"stable_ms":{"type":"integer","description":"wait-only: wait for the UI to have no structural changes for N consecutive milliseconds (transition/list loading complete)"},"gone":{"type":"boolean","description":"wait-only: true means wait for text to disappear, default false means wait for it to appear"},"steps":{"type":"array","description":"batch-only: array of steps, up to 30 steps. Each step is an object; action can be a node action (click/set_text…), wait, sleep, global/back/home/recents, gesture/tap/swipe/long_press. Example: [{\"action\":\"click\",\"text\":\"登录\"},{\"action\":\"wait\",\"text\":\"首页\",\"timeout_ms\":5000},{\"action\":\"set_text\",\"resource_id\":\"...:id/input\",\"text\":\"你好\"}]","items":{"type":"object","properties":{"action":{"type":"string"},"text":{"type":"string"},"resource_id":{"type":"string"},"class_name":{"type":"string"},"node_id":{"type":"string"},"ms":{"type":"integer","description":"sleep milliseconds"},"timeout_ms":{"type":"integer"},"x":{"type":"integer"},"y":{"type":"integer"},"type":{"type":"string"}},"required":["action"]}},"continue_on_error":{"type":"boolean","description":"batch-only: whether to continue after a step fails, default false (stop on error)"}},"required":["op"]}}},
+  {"type":"function","function":{"name":"termux","description":"Execute commands in the Linux environment provided by Termux.\n\n[Difference from execute_shell] execute_shell goes through Shizuku, with identity shell(2000); it can change system settings and read system state, but cannot see Termux's $PREFIX and cannot call python/git/node and other things installed in Termux. termux is the reverse: the process is forked by Termux under its own uid and its own environment, with $PREFIX/$PATH/$HOME all injected by Termux, so **just write the program name directly in the command, no absolute path needed**, exactly like typing it manually in Termux. Use this to run python scripts, or to use git, node, gcc.\n\n[op reference]\n- status: diagnostics. Reports item by item whether it is installed / version sufficient / RUN_COMMAND granted / **local HTTP server online** / actually executable / network access working, with raw diagnostic text on failure. When the user says \"termux doesn't work\", run this first.\n- run: executes a shell command (command, passed to sh -c). Returns stdout / stderr / exit code.\n- run_py: executes Python directly. Pass code (inline code) or path (.py file), one of the two. To run a piece of Python logic, parse json, compute data, or call a pip-installed library **prefer this**, don't first heredoc to a file then bash it (saves a round and avoids quote-escaping pitfalls). Inline code shouldn't hardcode changing data; take values from parameters/environment where possible.\n- install_pkg: installs packages with pkg install -y (packages array); on failure it automatically runs pkg update once and retries. For long installs like python set timeout_ms to 300000.\n- setup: returns a one-line command to start the local HTTP server, for guiding the user. It installs python, writes the server script, stays resident at 127.0.0.1 and self-checks. **This step must be pasted by the user in Termux once**, a third-party App cannot start a process as Termux's uid.\n\n[Channel] Prefer the local HTTP server (127.0.0.1:8765, resident process, not subject to Android background restrictions). Only fall back to RUN_COMMAND when the server is not up — that path relies on startForegroundService, which Android 12+ rejects when Termux is in the background, showing symptoms like \"config all correct but keeps timing out, command not executing\". So on timeouts don't rush to have the user change config; first check which channel op=status reports.\n\n[Prerequisites] The HTTP channel only requires the user to have run the setup command once in Termux (install python + start server). Falling back to RUN_COMMAND additionally requires Termux 0.109+, RUN_COMMAND granted, allow-external-apps enabled, and Termux swiped away and reopened once. op=status will state exactly which step is missing; guide the user to \"Settings → Enhanced Components\" per the hint, don't make them find paths or change config themselves.\n\n[Read error messages, don't guess] The tool has already classified failures: \"command not executed / even output file not created\" = channel not connected, an allow-external-apps or version issue; \"started executing but didn't finish\" = channel fine, just a timeout, increase timeout_ms, don't change config; \"executed but result failed to return\" = channel fine, return path broken, have the user run termux-setup-storage.\n\n[Network] The process triggered by RUN_COMMAND has the same uid and the same INTERNET permission as typing a command manually in Termux; it won't lose network just because it was \"triggered via Intent\". What actually cuts network is the system's background policy for the Termux app (background data restrictions / data saver / battery optimization). So when pkg, pip, curl fail, first confirm network and system background policy; don't rush to switch channels or have the user change paths. The control channel itself doesn't depend on the network; local commands run as usual.\n\n[First-time setup → prefer auto_setup] op=auto_setup automatically brings up the local HTTP service: fully automatic, zero manual steps if already online or RUN_COMMAND already granted; if neither works it copies the start command to the clipboard and opens Termux, and you only need to paste and press Enter once (Android doesn't allow third-party Apps to run commands as Termux, this step can't be done for you). Don't go read Termux config files or assemble install paths yourself; those directories aren't accessible.\n\n[Note] Commands run in Termux's background session, no terminal window pops up; commands needing interactive input (such as ssh passwords) can't be used — switch to non-interactive methods (keys, -y flags, pipes).","parameters":{"type":"object","properties":{"op":{"type":"string","enum":["status","run","run_py","install_pkg","setup","auto_setup"]},"command":{"type":"string","description":"Shell command for op=run, can use Termux's PATH"},"code":{"type":"string","description":"Python code to execute for op=run_py, inline directly, no need to write to a file first"},"path":{"type":"string","description":"Path of the .py file to execute for op=run_py (choose one with code)"},"packages":{"type":"array","items":{"type":"string"},"description":"Package name to install for op=install_pkg"},"timeout_ms":{"type":"integer","description":"Wait upper limit, default 60000; 300000 recommended for package installs"},"background":{"type":"boolean","description":"Whether to run in the background without popping up a terminal, default true"},"workdir":{"type":"string","description":"Working directory, defaults to Termux's $HOME"}},"required":["op"]}}}
 ]
 """
 
@@ -198,6 +211,21 @@ object ToolRegistry {
             merged.put(privateToolsJson.getJSONObject(i))
         }
 
+        // 知识库工具（kb / kb_search）的定义在 shared 的 KnowledgeTools.TOOLS 里，
+        // 这里直接生成而不是在 JSON 字符串里再手抄一份。
+        // 之前正是那份额外副本导致 op 枚举漏掉了 update / configure / test_embedding，
+        // 模型看不到这些能力，功能等于没做。
+        net.xinkong.furagent.shared.knowledge.KnowledgeTools.TOOLS.forEach { def ->
+            merged.put(JSONObject().apply {
+                put("type", "function")
+                put("function", JSONObject().apply {
+                    put("name", def.name)
+                    put("description", def.description)
+                    put("parameters", JSONObject(def.paramsSchema))
+                })
+            })
+        }
+
         merged
     }
 
@@ -254,9 +282,9 @@ object ToolRegistry {
             CatalogTool(
                 name = "python",
                 displayName = "执行 Python 代码",
-                description = "临时执行一段 Python 代码（不落盘）。适合一次性计算、验证逻辑、处理数据。" +
-                        "用 print() 输出结果；最后一行若是 {\"ok\":true,\"result\":\"...\"} 会优先取 result。" +
-                        "Chaquopy 内嵌 CPython 3.12，只有标准库。",
+                description = "Temporarily execute a piece of Python code (not written to disk). Good for one-off calculations, logic verification, and data processing." +
+                        "Use print() to output results; if the last line is {\"ok\":true,\"result\":\"...\"}, the result field is preferred." +
+                        "Chaquopy embeds CPython 3.12, with the standard library only.",
                 paramsSchema = """{"type":"object","properties":{"code":{"type":"string"},"args":{"type":"object"},"work_dir":{"type":"string"},"timeout":{"type":"integer"}},"required":["code"]}"""
             )
         )
@@ -305,9 +333,9 @@ object ToolRegistry {
         val desc = buildString {
             // token 优化 精简说明：与系统提示词重复的部分不再赘述，
             // 只保留“怎么用”和目录本身。
-            append("搜索非核心工具的完整定义。找到后下一轮可直接调用。\n")
-            append("category 可选：file/system/media/network/screen/remote/mcp/skill/other\n")
-            append("可用工具目录：\n")
+            append("Search for the full definition of a non-core tool. Once found, it can be called directly in the next turn.\n")
+            append("category optional: file/system/media/network/screen/remote/mcp/skill/other\n")
+            append("Available tool catalog:\n")
             append(catalogText)
         }
 
@@ -321,18 +349,18 @@ object ToolRegistry {
                     put("properties", JSONObject().apply {
                         put("query", JSONObject().apply {
                             put("type", "string")
-                            put("description", "自然语言描述你需要做什么（如「读取文件」「压缩目录」「屏幕控制」）")
+                            put("description", "Natural-language description of what you need to do (e.g. \"read a file\", \"compress a directory\", \"screen control\")")
                         })
                         put("category", JSONObject().apply {
                             put("type", "string")
-                            put("description", "可选，按分类过滤。取值：file / system / media / network / screen / remote / mcp / skill / other")
+                            put("description", "Optional, filter by category. Values: file / system / media / network / screen / remote / mcp / skill / other")
                         })
                     })
                     put("required", JSONArray().apply { put("query") })
                 })
             })
         }
-        // 写入缓存
+        // Write to cache
         cachedSearchSpec = spec
         cachedSearchSpecKey = cacheKey
         cachedSearchSpecAt = now
@@ -344,13 +372,13 @@ object ToolRegistry {
             put("type", "function")
             put("function", JSONObject().apply {
                 put("name", "tool_load")
-                put("description", "直接加载指定工具的完整定义。如果你已经从 tool_search 的目录里看到工具名，用这个。")
+                put("description", "Directly load the full definition of a specified tool. Use this if you have already seen the tool name in the tool_search catalog.")
                 put("parameters", JSONObject().apply {
                     put("type", "object")
                     put("properties", JSONObject().apply {
                         put("name", JSONObject().apply {
                             put("type", "string")
-                            put("description", "工具名")
+                            put("description", "Tool name")
                         })
                     })
                     put("required", JSONArray().apply { put("name") })
@@ -438,22 +466,22 @@ object ToolRegistry {
                     put("name", "python")
                     put(
                         "description",
-                        "临时执行一段 Python 代码（不落盘，用完即弃）。" +
-                                "适合一次性计算、验证逻辑、处理数据。" +
-                                "\n\n【与 pytool 的区别】pytool 执行 scripts/ 下的持久化脚本；" +
-                                "python 直接跑你传入的代码字符串，不会在磁盘上留文件。" +
-                                "\n\n【输出】用 print() 输出结果，会原样返回给用户。" +
-                                "若最后一行是 JSON {\"ok\":true,\"result\":\"...\"}，会优先取 result 字段。" +
-                                "\n\n【环境】Chaquopy 内嵌 CPython 3.12。" +
-                                "【预置库】除了标准库，还内置了：numpy(计算), pillow(图像), beautifulsoup4(HTML解析), pyyaml(YAML解析)。" +
-                                "【网络请求】不要用 requests（已被移除），如果需要写复杂的 Python 网络脚本，请用标准库 urllib.request，或者直接使用内置的 http_request 工具。" +
-                                "\n\n【注意】1. 不要写死循环；2. 不要用 input() 交互；" +
-                                "3. 【绝对不要】在代码里尝试 os.system('pip install xxx') 或 subprocess 安装其他库，手机端无法动态安装。"
+                        "Temporarily execute a piece of Python code (not written to disk, discarded after use)." +
+                                "Good for one-off calculations, logic verification, and data processing." +
+                                "\n\n[Difference from pytool] pytool runs persistent scripts under scripts/;" +
+                                "python directly runs the code string you pass in and leaves no files on disk." +
+                                "\n\n[Output] Use print() to output results, which are returned to the user verbatim." +
+                                "If the last line is JSON {\"ok\":true,\"result\":\"...\"}, the result field is preferred." +
+                                "\n\n[Environment] Chaquopy embeds CPython 3.12." +
+                                "[Preinstalled libraries] Besides the standard library, the following are also built in: numpy (computation), pillow (images), beautifulsoup4 (HTML parsing), pyyaml (YAML parsing)." +
+                                "[Network requests] Do not use requests (it has been removed). If you need to write complex Python network scripts, use the standard library urllib.request, or directly use the built-in http_request tool." +
+                                "\n\n[Notes] 1. Do not write infinite loops; 2. Do not use input() for interaction;" +
+                                "3. [Never] Do not try os.system('pip install xxx') or subprocess in your code to install other libraries; dynamic installation is not possible on mobile."
                     )
                     put(
                         "parameters",
                         JSONObject(
-                            """{"type":"object","properties":{"code":{"type":"string","description":"要执行的 Python 源码"},"args":{"type":"object","description":"可选，会以一行 JSON 写入 stdin，代码里用 sys.stdin.readline() 读"},"work_dir":{"type":"string","description":"可选，工作目录（open() 相对路径的基准）"},"timeout":{"type":"integer","description":"超时秒数，默认 60"}},"required":["code"]}"""
+                            """{"type":"object","properties":{"code":{"type":"string","description":"Python source code to execute"},"args":{"type":"object","description":"Optional, written to stdin as a line of JSON; read it in code with sys.stdin.readline()"},"work_dir":{"type":"string","description":"Optional, working directory (base for open() relative paths)"},"timeout":{"type":"integer","description":"Timeout in seconds, default 60"}},"required":["code"]}"""
                         )
                     )
                 })
@@ -487,6 +515,28 @@ object ToolRegistry {
         // Layer 2 入口：元工具（始终发送）
         merged.put(buildToolSearchSpec(settings))
         merged.put(buildToolLoadSpec())
+        // reexecute：AI 用短参数重放历史工具调用，避免重写整段脚本（始终发送）
+        if ("reexecute" !in disabled) {
+            merged.put(JSONObject().apply {
+                put("type", "function")
+                put("function", JSONObject().apply {
+                    put("name", "reexecute")
+                    put("description", net.xinkong.furagent.shared.util.ToolReplay.DESCRIPTION)
+                    put("parameters", net.xinkong.furagent.shared.util.ToolReplay.parametersSchema())
+                })
+            })
+        }
+        // ask_user：AI 需要用户决策时弹结构化选项卡片，结果直接回灌（始终发送）
+        if (net.xinkong.furagent.shared.util.AskUserContract.TOOL_NAME !in disabled) {
+            merged.put(JSONObject().apply {
+                put("type", "function")
+                put("function", JSONObject().apply {
+                    put("name", net.xinkong.furagent.shared.util.AskUserContract.TOOL_NAME)
+                    put("description", net.xinkong.furagent.shared.util.AskUserContract.DESCRIPTION)
+                    put("parameters", net.xinkong.furagent.shared.util.AskUserContract.parametersSchema())
+                })
+            })
+        }
 
         return merged
     }
@@ -691,9 +741,10 @@ object ToolRegistry {
                 val list = paths.joinToString("\n") { "· $it" }
                 val approved = ConfirmationBroker.request(
                     "批量写入文件确认",
-                    "AI 请求写入 ${paths.size} 个文件：\n$list\n\n是否允许？"
+                    "AI 请求写入 ${paths.size} 个文件：\n$list\n\n是否允许？",
+                    rememberKey = "write_file"
                 )
-                if (!approved) return "用户已拒绝写入操作，文件未改动"
+                if (!approved) return "User rejected the write; file unchanged"
             }
 
             // 写前备份：执行前把所有已存在文件的当前内容记入历史
@@ -745,9 +796,10 @@ object ToolRegistry {
             val op = if (append) "追加" else "写入"
             val approved = ConfirmationBroker.request(
                 "写入文件确认",
-                "AI 请求$op：\n$resolved\n\n内容预览：\n$preview\n\n是否允许？"
+                "AI 请求$op：\n$resolved\n\n内容预览：\n$preview\n\n是否允许？",
+                rememberKey = "write_file"
             )
-            if (!approved) return "用户已拒绝写入操作，文件未改动"
+            if (!approved) return "User rejected the write; file unchanged"
         }
 
         // 写前备份：覆盖已有文件时把原内容存进备份目录（设置里可关），
@@ -779,6 +831,8 @@ object ToolRegistry {
     // 子会话执行进度（聊天页顶部功能区实时展示；按 subId 区分并行子会话，避免互踩）
     object SubSessionProgress {
         data class Entry(
+            /** 子会话 id：UI 按 id 关联，避免同名任务串台。 */
+            val id: String = "",
             val title: String = "",
             val steps: Int = 0,
             val lastTool: String = "",
@@ -787,7 +841,9 @@ object ToolRegistry {
             /** 最新一行内容，让用户看到它在干什么 */
             val snippet: String = "",
             val startedAt: Long = 0L
-        )
+        ) {
+            val elapsedMs: Long get() = if (startedAt > 0) System.currentTimeMillis() - startedAt else 0L
+        }
 
         data class State(
             val running: Boolean = false,
@@ -796,7 +852,9 @@ object ToolRegistry {
             val steps: Int = 0,
             val lastTool: String = "",
             val phase: String = "",
-            val snippet: String = ""
+            val snippet: String = "",
+            /** 每个并行子会话各自的实时状态，供 UI 逐个展示。 */
+            val agents: List<Entry> = emptyList()
         )
 
         /** 子会话完成事件：回流主对话注入「子代理完成」通知 */
@@ -816,15 +874,17 @@ object ToolRegistry {
         val events: kotlinx.coroutines.flow.SharedFlow<Completed> = _events
 
         private fun refresh() {
-            val newest = entries.values.lastOrNull()
+            val snapshot = entries.values.toList()
+            val newest = snapshot.lastOrNull()
             _state.value = State(
-                running = entries.isNotEmpty(),
-                activeCount = entries.size,
+                running = snapshot.isNotEmpty(),
+                activeCount = snapshot.size,
                 title = newest?.title ?: "",
-                steps = newest?.steps ?: 0,
+                steps = snapshot.sumOf { it.steps },
                 lastTool = newest?.lastTool ?: "",
                 phase = newest?.phase ?: "",
-                snippet = newest?.snippet ?: ""
+                snippet = newest?.snippet ?: "",
+                agents = snapshot
             )
         }
 
@@ -837,7 +897,7 @@ object ToolRegistry {
         }
 
         @Synchronized fun start(id: String, t: String) {
-            entries[id] = Entry(title = t, startedAt = System.currentTimeMillis())
+            entries[id] = Entry(id = id, title = t, startedAt = System.currentTimeMillis())
             refresh()
         }
 
@@ -854,7 +914,17 @@ object ToolRegistry {
 
         @Synchronized fun snapshot(): Map<String, Entry> = LinkedHashMap(entries)
 
-        @Synchronized fun emitCompleted(c: Completed) {
+        /** 被用户主动取消的子会话：不再发"完成"通知，避免唤醒主对话。 */
+        private val cancelled = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+        @Synchronized fun markCancelled(id: String) { cancelled.add(id) }
+
+        /** emitCompleted 的唯一入口；被取消的子会话吞掉事件。 */
+        @Synchronized fun emitOrSkip(c: Completed) {
+            if (cancelled.contains(c.subId)) {
+                cancelled.remove(c.subId)
+                return
+            }
             _events.tryEmit(c)
         }
     }
@@ -872,11 +942,6 @@ object ToolRegistry {
     object CurrentTaskSession {
         @Volatile var id: String = ""
     }
-
-    // 并行子会话计数（原子操作，杜绝同毫秒并发绕过检查）
-    private val subSessionActive = java.util.concurrent.atomic.AtomicInteger(0)
-    // 从 shared 统一常量，双端一致
-    private const val MAX_PARALLEL_SUB = net.xinkong.furagent.shared.data.SubSessionLimits.MAX_PARALLEL_SUB
 
     /**
      * 子会话硬上限 子代理最多跑多少轮。
@@ -936,6 +1001,7 @@ object ToolRegistry {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {}
             out
         } catch (_: Throwable) {
+            currentCoroutineContext().ensureActive()
             history
         }
     }
@@ -990,18 +1056,21 @@ object ToolRegistry {
     private suspend fun runSubSession(
         args: JSONObject, context: Context, settings: AppSettings
     ): String {
-        val task = args.optString("task", "").trim()
-        if (task.isBlank()) return "失败：run_sub_session 需要 task 参数"
-        val title = args.optString("title", "").trim().ifBlank { task.take(30) }
+        val rawTask = args.optString("task", "").trim()
+        if (rawTask.isBlank()) return "失败：run_sub_session 需要 task 参数"
+        // 与桌面端对齐：expect 是期望返回格式约定，追加到任务末尾强制子代理按格式输出。
+        // 旧实现静默忽略该参数，schema 却声明了，AI 传了也不生效。
+        val expect = args.optString("expect", "").trim()
+        val task = if (expect.isBlank()) rawTask else buildString {
+            append(rawTask)
+            append("\n\n【返回格式要求】\n")
+            append(expect)
+            append("\n请严格按上述格式输出最终结果，不要只描述你打算做什么。")
+        }
+        val title = args.optString("title", "").trim().ifBlank { rawTask.take(30) }
         // 子代理模型：设置里单独指定过就用它，否则回退主对话模型。
         val profile = settings.currentSubAgentProfile()
             ?: return "失败：未配置模型，无法启动子会话"
-
-        // 并行槽位：原子检查+占位，杜绝同毫秒并发绕过检查
-        if (subSessionActive.incrementAndGet() > MAX_PARALLEL_SUB) {
-            subSessionActive.decrementAndGet()
-            return "失败：并行子会话已达上限（$MAX_PARALLEL_SUB 个），请等待完成后再派发"
-        }
 
         // ID：毫秒时间戳 + 4 位随机 hex，并发派发不撞
         val rndHex = java.lang.String.format(
@@ -1084,6 +1153,9 @@ object ToolRegistry {
                     // 不能只剩一句「已达到最大工具调用轮数」
                     subHistory = summarizeIfTruncated(subHistory, profile, context, settings)
                 } catch (e: Exception) {
+                    if (e is CancellationException) {
+                        ensureActive()
+                    }
                     AgentLogger.log("ERR", "子会话执行异常：${e.message}")
                     // 异常 / 被主 AI 主动中断（CancellationException）：
                     // 同样要求它把现有结果总结完再存盘。
@@ -1092,7 +1164,9 @@ object ToolRegistry {
                         subHistory = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                             summarizeIfTruncated(subHistory, profile, context, settings)
                         }
-                    } catch (_: Throwable) { }
+                    } catch (_: Throwable) {
+                        ensureActive()
+                    }
                 } finally {
                     try {
                         SessionStore.save(
@@ -1110,10 +1184,9 @@ object ToolRegistry {
                         AgentLogger.log("ERR", "子会话完成存盘失败：${e.message}")
                     }
                     SubSessionProgress.finish(subId)
-                    subSessionActive.decrementAndGet()
                     subSessionJobs.remove(subId)
                     // 完成事件回流：主对话收到「子代理完成」通知
-                    SubSessionProgress.emitCompleted(
+                    SubSessionProgress.emitOrSkip(
                         SubSessionProgress.Completed(
                             originId = parentSessionId ?: "",
                             subId = subId,
@@ -1133,11 +1206,32 @@ object ToolRegistry {
         subSessionJobs[subId] = job
 
         AgentLogger.log("TOOL", "子会话已后台启动 subId=$subId")
-        return "SUB_SESSION:$subId\n标题：↳ $title\n消息数：1\n" +
-                "状态：已在后台启动（可并行最多 $MAX_PARALLEL_SUB 个），主对话继续执行，互不阻塞。\n" +
-                "完成后系统会自动在主对话注入「子代理完成」通知；也可用 sub_session 工具查询：" +
-                "op=status 看进度、op=result 配套 id 取结果。\n\n子会话结果摘要：\n" +
-                "（后台执行中——完成后完整过程写入该子会话。）"
+        return "SUB_SESSION:$subId\n" +
+                "title: $title\n" +
+                "status: running\n" +
+                "message_count: 1\n" +
+                "result: pending\n\n" +
+                "Sub-agent started in the background; it runs in parallel with the main conversation. " +
+                "Call wait_sub_agents(ids=$subId) when you need the result, then " +
+                "sub_session(op=result, id=$subId)."
+    }
+
+    /**
+     * 级联取消某母会话派生的所有子会话（用户点"停止"时调用）。
+     * 子代理跑在独立 subSessionScope，主 job cancel 杀不到；按 parentId 逐个取消，
+     * 并标记取消以吞掉它们的"完成"通知，避免停止后又被唤醒。
+     */
+    fun cancelSubSessionsByParent(context: Context, parentId: String) {
+        if (parentId.isBlank()) return
+        val subs = try {
+            SessionStore.list(context.applicationContext).filter { it.parentId == parentId }
+        } catch (_: Throwable) { emptyList() }
+        subs.forEach { s ->
+            try { SubSessionProgress.markCancelled(s.id) } catch (_: Throwable) { }
+            try { subSessionJobs[s.id]?.cancel() } catch (_: Throwable) { }
+            try { SubSessionProgress.finish(s.id) } catch (_: Throwable) { }
+            try { subSessionJobs.remove(s.id) } catch (_: Throwable) { }
+        }
     }
 
     /** sub_session 工具：查询子会话运行状态 / 列表 / 结果（op=status|list|result） */
@@ -1148,11 +1242,12 @@ object ToolRegistry {
             "status" -> {
                 val snap = SubSessionProgress.snapshot()
                 if (snap.isEmpty()) {
-                    "当前没有正在执行的子会话。"
+                    "No sub-agent is running."
                 } else {
                     snap.entries.joinToString("\n") { (sid, e) ->
-                        "$sid | ${e.title} | 已 ${e.steps} 步" +
-                                if (e.lastTool.isNotEmpty()) " | 当前：${e.lastTool}" else ""
+                        "RUNNING $sid | ${e.title} | steps=${e.steps} | " +
+                                "elapsed=${e.elapsedMs / 1000}s | phase=${e.phase}" +
+                                (if (e.lastTool.isNotBlank()) " | last=${e.lastTool}" else "")
                     }
                 }
             }
@@ -1160,11 +1255,11 @@ object ToolRegistry {
                 // 改为按 parentId 判定，不再依赖 title 前缀
                 val list = SessionStore.list(context).filter { it.parentId != null }
                 if (list.isEmpty()) {
-                    "暂无子会话记录。"
+                    "No sub-session records."
                 } else {
                     list.joinToString("\n") {
                         val cnt = SessionStore.load(context, it.id)?.messages?.size ?: 0
-                        "${it.id} | ${it.title} | $cnt 条消息"
+                        "${it.id} | ${it.title} | messages=$cnt | status=done"
                     }
                 }
             }
@@ -1175,22 +1270,74 @@ object ToolRegistry {
                 val finalText = s.messages.lastOrNull {
                     it.type == "text" && it.role == "assistant"
                 }?.content ?: "（子会话未产生文本结果）"
-                "子会话 $id「${s.title}」共 ${s.messages.size} 条消息。\n最终结果：\n" + finalText.take(1500)
+                // 对齐桌面端：只给最后一段文本会让主对话丢失子代理做过的 30 步工作。
+                // 这里补上工具调用明细 + 失败计数。
+                val calls = s.messages.filter { it.type == "tool_call" }
+                val errCount = s.messages.count {
+                    it.type == "tool_result" && it.content.startsWith("失败")
+                }
+                val failed = finalText.startsWith("Sub-agent failed:") ||
+                        finalText.contains("【子代理异常终止】")
+                val sb = StringBuilder()
+                sb.append("status: ${if (failed) "failed" else "done"}\n")
+                sb.append("sub_session: $id | title: ${s.title} | messages: ${s.messages.size} | tool_failures: $errCount\n")
+                if (calls.isNotEmpty()) {
+                    sb.append("\n工具调用明细：\n")
+                    calls.take(60).forEachIndexed { idx, m ->
+                        val lines = m.content.lineSequence().toList()
+                        val name = lines.firstOrNull()?.trim().orEmpty()
+                        val argLine = lines.drop(1).joinToString(" ") { it.trim() }
+                            .replace(Regex("\\s+"), " ").trim().take(120)
+                        sb.append("  ${idx + 1}. $name")
+                        if (argLine.isNotBlank()) sb.append(" | ").append(argLine)
+                        sb.append('\n')
+                    }
+                    if (calls.size > 60) sb.append("  ...（还有 ${calls.size - 60} 次调用未列出）\n")
+                }
+                sb.append("\n最终结果：\n").append(finalText.take(1500))
+                sb.toString()
             }
             "stop" -> {
                 if (id.isBlank()) return "失败：op=stop 需要 id 参数"
                 val job = subSessionJobs[id]
                     ?: return "失败：子会话 $id 不在运行中（可能已完成，可用 op=list 查看）"
-                // job.cancel() 会触发子会话 finally 里的 SubSessionProgress.finish 和
-                // subSessionActive.decrementAndGet()。这里不要再调，否则 double-decrement
-                // 会让并行上限失效（用户点一次"停止"后 AI 就能无限派发并行子代理烧钱）。
+                // job.cancel() 会触发子会话 finally 里的 SubSessionProgress.finish。
+                // 这里不要再调 finish，否则状态会被提前标记完成。
                 job.cancel()
                 subSessionJobs.remove(id)
                 AgentLogger.log("TOOL", "AI 主动终止子会话 subId=$id")
-                "已终止子会话 $id。"
+                "Stopped sub-session $id."
             }
             else -> "失败：op 取值为 status / list / result / stop"
         }
+    }
+
+    /** 检索当前会话聊天记录：只从本会话历史取片段，避免整段回灌撑爆上下文。 */
+    private suspend fun chatHistorySearch(args: JSONObject, context: Context): String {
+        val sid = currentSessionId()
+        if (sid.isBlank()) return "失败：当前没有会话，无法检索聊天记录"
+        val session = SessionStore.load(context, sid)
+            ?: return "失败：找不到当前会话 $sid"
+        val msgs = session.messages.map { ChatHistorySearch.Msg(it.role, it.type, it.content) }
+        val hits = ChatHistorySearch.search(
+            msgs,
+            args.optString("query", ""),
+            args.optInt("limit", ChatHistorySearch.DEFAULT_LIMIT),
+            args.optString("role", "")
+        )
+        return ChatHistorySearch.render(hits)
+    }
+
+    /** 等待子代理全部完成：复用 shared 纯算法，快照由手机 SubSessionProgress 提供。 */
+    private suspend fun waitSubAgents(args: JSONObject): String {
+        val timeoutMs = WaitSubAgentsContract.clampTimeout(
+            args.optLong("timeout_ms", WaitSubAgentsContract.DEFAULT_TIMEOUT_MS)
+        )
+        val onlyIds = WaitSubAgentsContract.parseIds(args.optString("ids", ""))
+        val result = WaitSubAgentsContract.awaitAll(timeoutMs, onlyIds) {
+            SubSessionProgress.snapshot().keys
+        }
+        return WaitSubAgentsContract.resultText(result)
     }
 
     suspend fun execute(
@@ -1229,6 +1376,12 @@ object ToolRegistry {
             return@withContext runSubSession(args, context, settings)        }
         if (name == "sub_session") {
             return@withContext querySubSession(args, context)        }
+        if (name == "wait_sub_agents") {
+            return@withContext waitSubAgents(args)
+        }
+        if (name == "chat_history_search") {
+            return@withContext chatHistorySearch(args, context)
+        }
         if (name == "history") {
             return@withContext HistoryTools.execute(                args,
                 context,
@@ -1264,7 +1417,7 @@ object ToolRegistry {
                                 "超时：$timeout 秒" +
                                 if (workDir.isNotBlank()) "\n工作目录：$workDir" else ""
                     )
-                    if (!approved) return@withContext "用户已拒绝执行 Python 代码"
+                    if (!approved) return@withContext "User rejected running Python code"
                 }
 
                 val r = net.xinkong.furagent.shared.skill.SkillStore.execCode(
@@ -1287,7 +1440,7 @@ object ToolRegistry {
                             "AI 请求${action}脚本：$targetName\n\n" +
                                     "目录：${net.xinkong.furagent.shared.skill.SkillStore.scriptsDir().absolutePath}"
                         )
-                        if (!approved) return@withContext "用户已拒绝${action}脚本"
+                        if (!approved) return@withContext "User rejected the ${action} script"
                     }
 
                     // 2) 执行脚本
@@ -1314,7 +1467,7 @@ object ToolRegistry {
                                         "参数：\n$argsPreview\n\n" +
                                         "超时：$timeout 秒"
                             )
-                            if (!approved) return@withContext "用户已拒绝运行脚本"
+                            if (!approved) return@withContext "User rejected running the script"
                         }
                     }
                 }
@@ -1328,6 +1481,24 @@ object ToolRegistry {
                 }
             } else {
                 val host = getHost(context)
+
+                if (name == "text" && args.optString("op", "") == "batch_replace" &&
+                    settings.requireConfirmWrite
+                ) {
+                    // text batch_replace 走 CommonTools 的 glob 批量写，绕过写确认。
+                    val preview = CommonTools.previewBatchReplace(args, host)
+                    if (preview != null) {
+                        val list = preview.matchedFiles.take(12).joinToString("\n") { "· $it" }
+                        val more = if (preview.matchedFiles.size > 12)
+                            "\n… 等共 ${preview.matchedFiles.size} 个文件" else ""
+                        val msg = "AI 请求批量替换 ${preview.matchedFiles.size} 个文件，共 ${preview.totalMatches} 处：\n$list$more\n\n" +
+                            (if (preview.sample.isNotBlank()) "替换预览：\n${preview.sample}\n\n" else "") +
+                            "文件会被直接修改（不经回收站），是否允许？"
+                        if (!ConfirmationBroker.request("批量替换确认", msg, rememberKey = "write_file")) {
+                            return@withContext "User rejected the bulk replace; file unchanged"
+                        }
+                    }
+                }
 
                 if (name == "write_file") {
                     confirmThenWrite(args, host, settings, context)
@@ -1344,6 +1515,9 @@ object ToolRegistry {
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                ensureActive()
+            }
             AgentLogger.log(
                 "ERR",
                 "工具 $name 执行异常：${e.javaClass.simpleName}: ${e.message}"

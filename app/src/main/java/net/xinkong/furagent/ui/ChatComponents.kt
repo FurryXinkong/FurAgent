@@ -124,16 +124,16 @@ fun SideDrawerContent(
     onNewChat: () -> Unit,
     onOpenPcHub: () -> Unit,
     onOpenSchedules: () -> Unit,
-    onOpenMcp: () -> Unit,
-    onOpenSkill: () -> Unit = {},
     onOpenMemory: () -> Unit,
     onOpenDiary: () -> Unit = {},
+    onOpenKnowledge: () -> Unit = {},
     onOpenAdvancedSettings: () -> Unit,
     onToggleFloating: () -> Unit,
     // 手机端排版 从顶栏挪进来的入口
     onOpenSubList: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
     onOpenLog: () -> Unit = {},
+    onOpenFeatures: () -> Unit = {},
     onOpenSessions: () -> Unit = {},
     // 会话专用提示词入口
     onOpenSessionPrompt: () -> Unit = {}
@@ -176,7 +176,7 @@ fun SideDrawerContent(
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    "新对话", color = MaterialTheme.colorScheme.onPrimary,
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.new_chat"), color = MaterialTheme.colorScheme.onPrimary,
                     fontWeight = FontWeight.SemiBold, fontSize = 15.sp
                 )
             }
@@ -190,59 +190,55 @@ fun SideDrawerContent(
                 .verticalScroll(rememberScrollState())
         ) {
             Spacer(Modifier.height(4.dp))
-            DrawerSectionLabel("对话")
+            DrawerSectionLabel(net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation"))
             DrawerItem(
-                Icons.Default.History, "对话历史", onOpenHistory,
+                Icons.Default.History, net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_history_2"), onOpenHistory,
                 selected = currentPage == AppPage.HISTORY
-            )
-            DrawerItem(
-                Icons.AutoMirrored.Filled.List, "会话列表", onOpenSessions,
-                selected = currentPage == AppPage.SESSIONS
             )
             // 会话专用提示词：只作用于当前会话的额外指令
             DrawerItem(
-                Icons.Default.Edit, "会话提示词", onOpenSessionPrompt
+                Icons.Default.Edit, net.xinkong.furagent.shared.i18n.Localization.t("ui.session_prompt_2"), onOpenSessionPrompt
             )
             DrawerItem(
-                Icons.Default.Schedule, "定时任务", onOpenSchedules,
+                Icons.Default.Schedule, net.xinkong.furagent.shared.i18n.Localization.t("ui.scheduled_tasks"), onOpenSchedules,
                 selected = currentPage == AppPage.SCHEDULES
             )
 
-            DrawerSectionLabel("能力")
+            DrawerSectionLabel(net.xinkong.furagent.shared.i18n.Localization.t("drawer.capabilities"))
             DrawerItem(
-                Icons.Default.Devices, "电脑互联", onOpenPcHub,
+                Icons.Default.Dashboard, net.xinkong.furagent.shared.i18n.Localization.t("nav.features"), onOpenFeatures,
+                selected = currentPage == AppPage.FEATURES
+            )
+            DrawerItem(
+                Icons.Default.Devices, net.xinkong.furagent.shared.i18n.Localization.t("nav.pc_hub"), onOpenPcHub,
                 selected = currentPage == AppPage.PC_HUB
             )
             DrawerItem(
-                Icons.Default.Extension, "MCP 服务器", onOpenMcp,
-                selected = currentPage == AppPage.MCP
-            )
-            DrawerItem(
-                Icons.Default.Code, "自定义脚本", onOpenSkill,
-                selected = currentPage == AppPage.SKILL
-            )
-            DrawerItem(
-                Icons.Default.Psychology, "长期记忆", onOpenMemory,
+                Icons.Default.Psychology, net.xinkong.furagent.shared.i18n.Localization.t("nav.memory"), onOpenMemory,
                 selected = currentPage == AppPage.MEMORY
             )
             DrawerItem(
-                Icons.Default.Description, "工作日记", onOpenDiary,
+                Icons.Default.Description, net.xinkong.furagent.shared.i18n.Localization.t("ui.work_diary"), onOpenDiary,
                 selected = currentPage == AppPage.DIARY
             )
-            DrawerItem(Icons.Default.Share, "子代理", onOpenSubList)
-
-            DrawerSectionLabel("系统")
             DrawerItem(
-                Icons.Default.Tune, "高级设置", onOpenAdvancedSettings,
+                Icons.Default.Search, net.xinkong.furagent.shared.i18n.Localization.t("nav.knowledge"), onOpenKnowledge,
+                selected = currentPage == AppPage.KNOWLEDGE
+            )
+            DrawerItem(Icons.Default.Share, net.xinkong.furagent.shared.i18n.Localization.t("nav.team"), onOpenSubList)
+
+            DrawerSectionLabel(net.xinkong.furagent.shared.i18n.Localization.t("drawer.system"))
+            DrawerItem(
+                Icons.Default.Tune, net.xinkong.furagent.shared.i18n.Localization.t("ui.advanced_settings"), onOpenAdvancedSettings,
                 selected = currentPage == AppPage.ADVANCED_SETTINGS
             )
             DrawerItem(
-                Icons.Default.Terminal, "日志", onOpenLog,
+                Icons.Default.Terminal, net.xinkong.furagent.shared.i18n.Localization.t("ui.logs"), onOpenLog,
                 selected = currentPage == AppPage.LOG
             )
             DrawerItem(
                 Icons.Default.BubbleChart,
-                if (floatingOn) "关闭悬浮助手" else "开启悬浮助手",
+                if (floatingOn) net.xinkong.furagent.shared.i18n.Localization.t("ui.disable_floating_assistant") else net.xinkong.furagent.shared.i18n.Localization.t("ui.enable_floating_assistant"),
                 onToggleFloating
             )
             Spacer(Modifier.height(6.dp))
@@ -415,12 +411,12 @@ fun AndroidModifiedFilesCard(
                             )
                             Spacer(Modifier.width(8.dp))
                             val actionLabel = when (f.lastAction) {
-                                "write" -> "写入"
-                                "edit" -> "编辑"
-                                "delete" -> "删除"
-                                "move" -> "移动"
-                                "download" -> "下载"
-                                "other" -> "操作"
+                                "write" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.write")
+                                "edit" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.edit")
+                                "delete" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.delete")
+                                "move" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.move")
+                                "download" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.download")
+                                "other" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.action")
                                 else -> f.lastAction
                             }
                             Text(

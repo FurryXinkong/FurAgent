@@ -1,8 +1,6 @@
 package net.xinkong.furagent.core.mcp
 
 import kotlinx.coroutines.*
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +17,8 @@ import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -104,6 +104,9 @@ class McpClient(val config: McpServerConfig) {
                 "[${config.name}] 已连接（${config.transport}，协议 $negotiatedVersion），工具 ${_tools.value.size} 个"
             )
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             AgentLogger.log("ERR", "MCP [${config.name}] 连接失败：${e.message}")
             // 原实现在这里调 disconnect()，会把 autoReconnect 关掉，
             // 导致"一次失败永久不重连"，用户只能重启 App。改为只清理内部状态，
@@ -164,7 +167,7 @@ class McpClient(val config: McpServerConfig) {
                     "MCP",
                     "[${config.name}] SSE 断线，${delayMs}ms 后进行第 $attempt 次重连"
                 )
-                delay(delayMs)
+                delay(delayMs.milliseconds)
                 if (!autoReconnect) break
                 if (_state.value == State.Ready) break
                 try {
@@ -174,6 +177,9 @@ class McpClient(val config: McpServerConfig) {
                     }
                     connect()
                 } catch (e: Exception) {
+                    if (e is CancellationException) {
+                        ensureActive()
+                    }
                     AgentLogger.log("MCP", "[${config.name}] 第 $attempt 次重连失败：${e.message}")
                 }
                 delayMs = (delayMs * 2).coerceAtMost(30_000L)
@@ -203,7 +209,7 @@ class McpClient(val config: McpServerConfig) {
         val latch = CompletableDeferred<Unit>()
         sseJob = scope.launch {
             var resp: Response? = null
-            var cancelHandle: kotlinx.coroutines.DisposableHandle? = null
+            var cancelHandle: DisposableHandle? = null
             try {
                 // executeCancellable 让协程 cancel 时主动 call.cancel()
                 // 之前直接 execute() 是阻塞调用，cancel 后要等 TCP 超时才退出，
@@ -314,6 +320,9 @@ class McpClient(val config: McpServerConfig) {
                         refreshTools()
                         AgentLogger.log("MCP", "[${config.name}] 工具列表已刷新：${_tools.value.size} 个")
                     } catch (e: Exception) {
+                        if (e is CancellationException) {
+                            ensureActive()
+                        }
                         AgentLogger.log("MCP", "[${config.name}] 刷新工具列表失败：${e.message}")
                     }
                 }
@@ -339,6 +348,9 @@ class McpClient(val config: McpServerConfig) {
         try {
             sendNotification("notifications/initialized", null)
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             AgentLogger.log(
                 "MCP",
                 "[${config.name}] 发送 initialized 通知失败：${e.javaClass.simpleName}: ${e.message}"
@@ -395,6 +407,9 @@ class McpClient(val config: McpServerConfig) {
             val out = sb.toString().trim().ifBlank { "(空)" }
             if (isError) ToolResult.fail(out) else ToolResult.ok(out)
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             ToolResult.fail("MCP 调用失败：${e.message}")
         }
     }
@@ -410,6 +425,9 @@ class McpClient(val config: McpServerConfig) {
             val req = buildHttpRequest(json.toString())
             withContext(Dispatchers.IO) { httpClient.newCall(req).execute().close() }
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             AgentLogger.log(
                 "MCP",
                 "[${config.name}] 发送通知 $method 失败：${e.javaClass.simpleName}: ${e.message}"
@@ -453,7 +471,9 @@ class McpClient(val config: McpServerConfig) {
                         put("reason", "user cancelled")
                     }
                 )
-            } catch (_: Exception) { }
+            } catch (_: Exception) {
+                ensureActive()
+            }
         }
     }
 

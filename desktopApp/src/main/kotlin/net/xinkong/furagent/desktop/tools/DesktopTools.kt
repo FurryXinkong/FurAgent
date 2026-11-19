@@ -1,8 +1,6 @@
 package net.xinkong.furagent.desktop.tools
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
 import net.xinkong.furagent.desktop.core.DesktopAgent
 import net.xinkong.furagent.desktop.core.DesktopConfirmation
 import net.xinkong.furagent.desktop.core.TaskRuntime
@@ -11,6 +9,8 @@ import net.xinkong.furagent.desktop.data.*
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.desktop.system.OutputCompressor
 import net.xinkong.furagent.shared.tools.*
+import net.xinkong.furagent.shared.util.ChatHistorySearch
+import net.xinkong.furagent.shared.util.WaitSubAgentsContract
 import net.xinkong.furagent.shared.util.sanitizeJsonControlChars
 import org.json.JSONArray
 import org.json.JSONObject
@@ -42,8 +42,11 @@ object DesktopTools {
         }
         val private = listOf(
             DesktopTool("delete_file", "删除文件",
-                "删除电脑上的文件。文件不会真正消失，而是移入回收站（~/.furagent/temp/trash），由用户决定何时清空。",
-                """{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"""),
+                "Delete files on the computer, with batch support. Pass a paths array, or a single path, or dir + glob for recursive matching (e.g. dir=~/.furagent/temp glob=*.log; include_dirs=true to match directories as well). Files are not actually erased but moved to the recycle bin (~/.furagent/temp/trash), and the user decides when to empty it. Up to 500 targets at a time.",
+                """{"type":"object","properties":{"path":{"type":"string"},"paths":{"type":"array","items":{"type":"string"},"description":"Array of target paths for bulk delete"},"dir":{"type":"string","description":"Directory used with glob for bulk delete"},"glob":{"type":"string","description":"Filename pattern under dir, e.g. *.log, default *"},"include_dirs":{"type":"boolean","description":"Whether to include directories in dir+glob matches, default false"},"max_depth":{"type":"integer","description":"Recursion depth for dir+glob, default 15"}},"required":[]}"""),
+            DesktopTool("file_op", "文件操作",
+                "文件写操作（需确认），与手机端一致。op=create 创建文件（path + content）；op=edit 覆盖已有文件（path + content，改前自动备份）；op=rename 重命名/移动（old_path + new_path，跨盘自动降级且源进回收站，overwrite=true 可覆盖）；op=copy 复制（source + dest，支持目录递归，overwrite=true 可覆盖）；op=delete 删除（支持批量，参数同 delete_file：paths 数组 / path / dir+glob，进回收站）。危险根目录会被拒绝。",
+                """{"type":"object","properties":{"op":{"type":"string","enum":["create","delete","rename","copy","edit"]},"path":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"dir":{"type":"string"},"glob":{"type":"string"},"include_dirs":{"type":"boolean"},"max_depth":{"type":"integer"},"content":{"type":"string"},"old_path":{"type":"string"},"new_path":{"type":"string"},"source":{"type":"string"},"dest":{"type":"string"},"overwrite":{"type":"boolean"}},"required":["op"]}"""),
             DesktopTool("execute_command", "执行命令",
                 "在电脑上执行系统命令。危险操作，默认 30 秒超时。执行过程中的实时输出可在日志页和右上角浮层查看。",
                 """{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer"},"cwd":{"type":"string"}},"required":["command"]}"""),
@@ -51,8 +54,8 @@ object DesktopTools {
                 "用电脑上的默认浏览器打开网址。",
                 """{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}"""),
             DesktopTool("view_image", "查看图片",
-                "加载本地图片并附加到下一轮上下文，让 AI 直接看到图片内容。需要当前模型支持图片输入。" +
-                        "原图超过 5MB 时会被拒绝（可先压缩或裁剪）。",
+                "Load a local image and attach it to the next turn's context so the AI can see the image content directly. Requires the current model to support image input." +
+                        "Images larger than 5MB will be rejected (you can compress or crop first).",
                 """{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}""")
         )
         val workflow = WorkflowTools.TOOLS.map {
@@ -76,7 +79,18 @@ object DesktopTools {
         val diary = DiaryTools.TOOLS.map {
             DesktopTool(it.name, it.displayName, it.description, it.paramsSchema)
         }
-        val ffmpeg = FfmpegTools.TOOLS.map {
+        // 知识库（双端共用 shared 的检索层）
+        val kb = net.xinkong.furagent.shared.knowledge.KnowledgeTools.TOOLS.map {
+            DesktopTool(it.name, it.displayName, it.description, it.paramsSchema)
+        }
+        // 双端配置同步
+        val configSync = net.xinkong.furagent.shared.config.ConfigTools.TOOLS.map {
+            DesktopTool(it.name, it.displayName, it.description, it.paramsSchema)
+        }
+        val dataSync = net.xinkong.furagent.desktop.bridge.DesktopSyncTools.TOOLS.map {
+            DesktopTool(it.name, it.displayName, it.description, it.paramsSchema)
+        }
+        val mcpManage = McpManageTools.TOOLS.map {
             DesktopTool(it.name, it.displayName, it.description, it.paramsSchema)
         }
         val python = PythonTools.TOOLS.map {
@@ -113,7 +127,7 @@ object DesktopTools {
         }
 
         common + private + workflow + schedule + system + apps + screenshot +
-                memory + diary + ffmpeg + python + web + screen + codeEdit + skill + dynamicSkills + document + imageGen + download + history
+                memory + diary + kb + configSync + dataSync + mcpManage + python + web + screen + codeEdit + skill + dynamicSkills + document + imageGen + download + history
     }
 
     @Volatile private var cachedToolList: List<DesktopTool>? = null
@@ -161,6 +175,17 @@ object DesktopTools {
         }
         result.add(buildToolSearchSpec())
         result.add(buildToolLoadSpec())
+        // reexecute：AI 用短参数重放历史工具调用，避免重写整段脚本（始终发送）
+        result.add(DesktopTool(
+            "reexecute", "再执行",
+            net.xinkong.furagent.shared.util.ToolReplay.DESCRIPTION,
+            net.xinkong.furagent.shared.util.ToolReplay.parametersSchema().toString()
+        ))
+        result.add(DesktopTool(
+            net.xinkong.furagent.shared.util.AskUserContract.TOOL_NAME, "询问用户",
+            net.xinkong.furagent.shared.util.AskUserContract.DESCRIPTION,
+            net.xinkong.furagent.shared.util.AskUserContract.parametersSchema().toString()
+        ))
         return result
     }
 
@@ -239,9 +264,9 @@ object DesktopTools {
         val desc = buildString {
             // token 优化 精简说明：与系统提示词重复的部分不再赘述，
             // 只保留“怎么用”和目录本身。
-            append("搜索非核心工具的完整定义。找到后下一轮可直接调用。\n")
-            append("category 可选：file/system/media/network/screen/remote/mcp/skill/other\n")
-            append("可用工具目录：\n")
+            append("Search for the full definition of a non-core tool. Once found, it can be called directly in the next turn.\n")
+            append("category optional: file/system/media/network/screen/remote/mcp/skill/other\n")
+            append("Available tool catalog:\n")
             append(catalogText)
         }
 
@@ -250,18 +275,18 @@ object DesktopTools {
             put("properties", JSONObject().apply {
                 put("query", JSONObject().apply {
                     put("type", "string")
-                    put("description", "自然语言描述你需要做什么")
+                    put("description", "Natural-language description of what you need to do")
                 })
                 put("category", JSONObject().apply {
                     put("type", "string")
-                    put("description", "可选，按分类过滤")
+                    put("description", "Optional, filter by category")
                 })
             })
             put("required", JSONArray().apply { put("query") })
         }.toString()
 
-        val spec = DesktopTool("tool_search", "工具搜索", desc, schema)
-        // 写入缓存
+        val spec = DesktopTool("tool_search", "Tool Search", desc, schema)
+        // Write to cache
         cachedSearchSpec = spec
         cachedSearchSpecKey = cacheKey
         cachedSearchSpecAt = now
@@ -274,7 +299,7 @@ object DesktopTools {
             put("properties", JSONObject().apply {
                 put("name", JSONObject().apply {
                     put("type", "string")
-                    put("description", "工具名")
+                    put("description", "Tool name")
                 })
             })
             put("required", JSONArray().apply { put("name") })
@@ -282,7 +307,7 @@ object DesktopTools {
 
         return DesktopTool(
             "tool_load", "加载工具",
-            "直接加载指定工具的完整定义。如果你已经从 tool_search 的目录里看到工具名，用这个。",
+            "Directly load the full definition of a specified tool. Use this if you have already seen the tool name in the tool_search catalog.",
             schema
         )
     }
@@ -352,6 +377,7 @@ object DesktopTools {
         when (name) {
             "tool_search" -> return "工具搜索"
             "tool_load" -> return "加载工具"
+            "reexecute" -> return "再执行"
         }
         baseTools.firstOrNull { it.name == name }?.let { return it.displayName }
         if (name.startsWith("mcp__")) {
@@ -405,6 +431,8 @@ object DesktopTools {
     // 子会话执行进度（聊天页顶部功能区实时展示；按 subId 区分并行子会话，避免互踩）
     object SubSessionProgress {
         data class Entry(
+            /** 子会话 id：UI 必须按 id 关联，按标题关联会在同名任务时串台。 */
+            val id: String = "",
             val title: String = "",
             val steps: Int = 0,
             val lastTool: String = "",
@@ -424,7 +452,11 @@ object DesktopTools {
             val steps: Int = 0,
             val lastTool: String = "",
             val phase: String = "",
-            val snippet: String = ""
+            val snippet: String = "",
+            /** 每个并行子会话各自的实时状态，供 UI 逐个展示（解决「并行时只看得到最后一个」）。 */
+            val agents: List<Entry> = emptyList(),
+            /** 已完成子会话的最终状态与摘要，按 id 索引。 */
+            val results: Map<String, Result> = emptyMap()
         )
 
         /** 子会话完成事件：回流主对话注入「子代理完成」通知 */
@@ -433,37 +465,67 @@ object DesktopTools {
             val subId: String,
             val title: String,
             val msgCount: Int,
-            val summary: String
+            val summary: String,
+            /** done / failed；取消的事件由 emitOrSkip 吞掉，不会到这里。 */
+            val status: String = "done"
+        )
+
+        /** 最近一次完成结果，供团队卡片显示最终摘要与失败态。 */
+        data class Result(
+            val status: String,
+            val summary: String,
+            val finishedAt: Long = System.currentTimeMillis()
         )
 
         // 子会话运行中，status 查询与 start/update/finish 可能并发；
         // 用同步 Map + 快照，保证任何遍历都不会撞上并发修改。
         private val entries: MutableMap<String, Entry> =
             java.util.Collections.synchronizedMap(LinkedHashMap<String, Entry>())
+        private val results: MutableMap<String, Result> =
+            java.util.Collections.synchronizedMap(LinkedHashMap<String, Result>())
         private val _state = kotlinx.coroutines.flow.MutableStateFlow(State())
         val state: kotlinx.coroutines.flow.StateFlow<State> = _state
         private val _events =
             kotlinx.coroutines.flow.MutableSharedFlow<Completed>(extraBufferCapacity = 32)
         val events: kotlinx.coroutines.flow.SharedFlow<Completed> = _events
 
+        /** 被用户主动取消的子会话：不再发"完成"通知，避免唤醒主对话。 */
+        private val cancelled = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+        @Synchronized fun markCancelled(id: String) { cancelled.add(id) }
+
+        /** emitCompleted 的唯一入口；被取消的子会话直接吞掉事件。 */
+        fun emitOrSkip(e: Completed) {
+            if (cancelled.contains(e.subId)) {
+                cancelled.remove(e.subId)
+                return
+            }
+            results[e.subId] = Result(e.status, e.summary)
+            refresh()
+            _events.tryEmit(e)
+        }
+
         @Synchronized
         private fun refresh() {
             // Collections.synchronizedMap 的集合视图遍历必须显式锁 map 本身，
             // 否则子会话运行中 status 查询仍可能撞上 start/update 的写入。
-            val newest = synchronized(entries) { entries.values.lastOrNull() }
+            val snapshot = synchronized(entries) { entries.values.toList() }
+            val newest = snapshot.lastOrNull()
             _state.value = State(
-                running = entries.isNotEmpty(),
-                activeCount = entries.size,
+                running = snapshot.isNotEmpty(),
+                activeCount = snapshot.size,
                 title = newest?.title ?: "",
-                steps = newest?.steps ?: 0,
+                steps = snapshot.sumOf { it.steps },
                 lastTool = newest?.lastTool ?: "",
                 phase = newest?.phase ?: "",
-                snippet = newest?.snippet ?: ""
+                snippet = newest?.snippet ?: "",
+                agents = snapshot,
+                results = synchronized(results) { LinkedHashMap(results) }
             )
         }
 
         @Synchronized fun start(id: String, t: String) {
-            entries[id] = Entry(title = t, startedAt = System.currentTimeMillis())
+            entries[id] = Entry(id = id, title = t, startedAt = System.currentTimeMillis())
             refresh()
         }
 
@@ -508,14 +570,6 @@ object DesktopTools {
         @Volatile var id: String = ""
     }
 
-    // 并行子会话计数（原子操作，杜绝同毫秒并发绕过检查）
-    private val subSessionActive = java.util.concurrent.atomic.AtomicInteger(0)
-    // 从 shared 统一常量，双端一致
-    private const val MAX_PARALLEL_SUB = net.xinkong.furagent.shared.data.SubSessionLimits.MAX_PARALLEL_SUB
-
-    /** 实际生效的并行上限：优先读设置，未设置时回退到常量。 */
-    private fun maxParallelSub(): Int =
-        DesktopSettingsHolder.current.maxParallelSub.coerceIn(1, 16)
     /**
      * 子会话硬上限 子代理最多跑多少轮。
      *
@@ -568,6 +622,7 @@ object DesktopTools {
                 onStreamCommit = {}
             )
         } catch (_: Throwable) {
+            currentCoroutineContext().ensureActive()
             history
         }
     }
@@ -681,11 +736,6 @@ object DesktopTools {
             if (SubSessionProgress.snapshot().containsKey(reuseId)) {
                 return ToolResult.fail("子会话 $reuseId 正在执行中，请等它完成后再追问")
             }
-            if (subSessionActive.incrementAndGet() > maxParallelSub()) {
-                subSessionActive.decrementAndGet()
-                return ToolResult.fail("并行子会话已达上限（${maxParallelSub()} 个），请等待完成后再派发")
-            }
-
             val now = System.currentTimeMillis()
             val parentSessionId = existing.parentId
             val title = existing.title.removePrefix("↳ ").ifBlank { task.take(30) }
@@ -715,13 +765,20 @@ object DesktopTools {
                                     ?.content?.lineSequence()?.firstOrNull() ?: ""
                             )
                         },
-                        onThinking = {},
-                        onReasoning = {},
-                        onStream = {},
-                        onStreamCommit = {}
+                        onThinking = { t ->
+                            SubSessionProgress.updatePhase(reuseId, "思考中", t.take(120))
+                        },
+                        onReasoning = { r ->
+                            SubSessionProgress.updatePhase(reuseId, "推理中", r.take(120))
+                        },
+                        onStream = { c ->
+                            SubSessionProgress.updatePhase(reuseId, "生成中", c.take(120))
+                        },
+                        onStreamCommit = { }
                     )
                     subHistory = finalHistory
                 } catch (_: Exception) {
+                    ensureActive()
                 } finally {
                     try {
                         DesktopSessionStore.save(
@@ -736,16 +793,17 @@ object DesktopTools {
                         )
                     } catch (_: Exception) { }
                     SubSessionProgress.finish(reuseId)
-                    subSessionActive.decrementAndGet()
-                    SubSessionProgress.emitCompleted(
+                    val summary = subHistory.lastOrNull {
+                        it.type == "text" && it.role == "assistant"
+                    }?.content?.take(800) ?: "（子会话未产生文本输出）"
+                    SubSessionProgress.emitOrSkip(
                         SubSessionProgress.Completed(
                             originId = parentSessionId ?: "",
                             subId = reuseId,
                             title = title,
                             msgCount = subHistory.size,
-                            summary = subHistory.lastOrNull {
-                                it.type == "text" && it.role == "assistant"
-                            }?.content?.take(800) ?: "（子会话未产生文本输出）"
+                            summary = summary,
+                            status = if (summary.startsWith("Sub-agent failed:")) "failed" else "done"
                         )
                     )
                 }
@@ -755,21 +813,19 @@ object DesktopTools {
             subSessionJobs[reuseId] = job
 
             return ToolResult.ok(
-                "SUB_SESSION:$reuseId\n标题：↳ $title\n" +
-                        "状态：已复用该子会话并在后台继续执行（携带原有 ${existing.messages.size} 条历史）。\n" +
-                        "完成后会自动在主对话注入「子代理完成」通知。\n\n" +
-                        "（后台执行中——完成后完整过程写入该子会话。）"
+                "SUB_SESSION:$reuseId\n" +
+                        "title: $title\n" +
+                        "status: running\n" +
+                        "message_count: ${existing.messages.size}\n" +
+                        "result: pending\n\n" +
+                        "Reused this sub-agent with ${existing.messages.size} prior messages. It is running in the background. " +
+                        "Call wait_sub_agents(ids=$reuseId) when you need the result, then " +
+                        "sub_session(op=result, id=$reuseId)."
             )
         }
 
         // ============ 新建子会话 ============
         val title = args.optString("title", "").trim().ifBlank { task.take(30) }
-
-        // 并行槽位：原子检查+占位，杜绝同毫秒并发绕过检查
-        if (subSessionActive.incrementAndGet() > maxParallelSub()) {
-            subSessionActive.decrementAndGet()
-            return ToolResult.fail("并行子会话已达上限（${maxParallelSub()} 个），请等待完成后再派发")
-        }
 
         // ID：毫秒时间戳 + 4 位随机 hex，并发派发不撞
         val rndHex = java.lang.String.format(
@@ -799,12 +855,11 @@ object DesktopTools {
                 )
             )
         } catch (e: Exception) {
-            subSessionActive.decrementAndGet()
             return ToolResult.fail("子会话初始存盘失败：${e.message}")
         }
 
         // 登记到重启恢复表：软件重启后能知道哪些子会话被中断了
-        net.xinkong.furagent.desktop.data.SubSessionRegistry.register(
+        SubSessionRegistry.register(
             id = subId,
             title = title,
             task = task,
@@ -865,6 +920,9 @@ object DesktopTools {
                 // 「已达到最大工具调用轮数」就完事
                 subHistory = summarizeIfTruncated(subHistory, DesktopSettingsHolder.current)
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 // 异常 / 被主 AI 主动中断（CancellationException）：
                 // 同样要求它把现有结果总结完再存盘。
                 // NonCancellable：父任务已经被 cancel，不加这个请求会立刻被打断。
@@ -875,7 +933,9 @@ object DesktopTools {
                     subHistory = withContext(kotlinx.coroutines.NonCancellable) {
                         summarizeIfTruncated(subHistory, DesktopSettingsHolder.current)
                     }
-                } catch (_: Throwable) { }
+                } catch (_: Throwable) {
+                    ensureActive()
+                }
             } finally {
                 try {
                     DesktopSessionStore.save(
@@ -891,10 +951,9 @@ object DesktopTools {
                 } catch (_: Exception) { }
                 // 不再恢复全局：协程上下文自动随协程结束
                 SubSessionProgress.finish(subId)
-                subSessionActive.decrementAndGet()
                 subSessionJobs.remove(subId)
                 // 正常结束，从重启恢复表里注销
-                net.xinkong.furagent.desktop.data.SubSessionRegistry.unregister(subId)
+                SubSessionRegistry.unregister(subId)
                 // 完成事件回流：主对话收到「子代理完成」通知
                 val baseSummary = buildSubSummary(
                     subHistory,
@@ -902,15 +961,16 @@ object DesktopTools {
                             subHistory.lastOrNull { it.type == "text" }?.content
                                 ?.contains("已达到最大工具调用轮数") == true
                 )
-                SubSessionProgress.emitCompleted(
+                SubSessionProgress.emitOrSkip(
                     SubSessionProgress.Completed(
                         originId = parentSessionId ?: "",
                         subId = subId,
                         title = title,
                         msgCount = subHistory.size,
                         summary = if (subError != null) {
-                            "【子代理异常终止】$subError\n\n$baseSummary"
-                        } else baseSummary
+                            "Sub-agent failed: $subError\n\n$baseSummary"
+                        } else baseSummary,
+                        status = if (subError != null) "failed" else "done"
                     )
                 )
             }
@@ -918,12 +978,32 @@ object DesktopTools {
         subSessionJobs[subId] = job
 
         return ToolResult.ok(
-            "SUB_SESSION:$subId\n标题：↳ $title\n" +
-                    "状态：已在后台启动（可并行最多 ${maxParallelSub()} 个），主对话继续执行，互不阻塞。\n" +
-                    "完成后系统会自动在主对话注入「子代理完成」通知；也可用 sub_session 工具查询：" +
-                    "op=status 看进度、op=result 配套 id 取结果。\n\n子会话结果摘要：\n" +
-                    "（后台执行中——完成后完整过程写入该子会话。）"
+            "SUB_SESSION:$subId\n" +
+                    "title: $title\n" +
+                    "status: running\n" +
+                    "message_count: 1\n" +
+                    "result: pending\n\n" +
+                    "Sub-agent started in the background; it runs in parallel with the main conversation. " +
+                    "Call wait_sub_agents(ids=$subId) when you need the result, then " +
+                    "sub_session(op=result, id=$subId)."
         )
+    }
+
+    /**
+     * 级联取消某母会话派生的所有子会话（用户点"停止"时调用）。
+     * 子代理跑在独立 subSessionScope，主 job cancel 杀不到，必须在此按 parentId
+     * 逐个 cancel job + 杀工具进程，并标记取消以吞掉它们的"完成"通知。
+     */
+    fun cancelSubSessionsByParent(parentId: String) {
+        if (parentId.isBlank()) return
+        val ids = SubSessionRegistry.idsByParent(parentId)
+        ids.forEach { sid ->
+            try { SubSessionProgress.markCancelled(sid) } catch (_: Throwable) { }
+            try { subSessionJobs[sid]?.cancel() } catch (_: Throwable) { }
+            try { TaskRuntime.cancelBySession(sid) } catch (_: Throwable) { }
+            try { SubSessionProgress.finish(sid) } catch (_: Throwable) { }
+            try { subSessionJobs.remove(sid) } catch (_: Throwable) { }
+        }
     }
 
     /** sub_session 工具：查询子会话运行状态 / 列表 / 结果（op=status|list|result） */
@@ -934,12 +1014,13 @@ object DesktopTools {
             "status" -> {
                 val snap = SubSessionProgress.snapshot()
                 if (snap.isEmpty()) {
-                    ToolResult.ok("当前没有正在执行的子会话。")
+                    ToolResult.ok("No sub-agent is running.")
                 } else {
                     ToolResult.ok(
                         snap.entries.joinToString("\n") { (sid, e) ->
-                            "$sid | ${e.title} | 已 ${e.steps} 步" +
-                                    if (e.lastTool.isNotEmpty()) " | 当前：${e.lastTool}" else ""
+                            "RUNNING $sid | ${e.title} | steps=${e.steps} | " +
+                                    "elapsed=${e.elapsedMs / 1000}s | phase=${e.phase}" +
+                                    (if (e.lastTool.isNotBlank()) " | last=${e.lastTool}" else "")
                         }
                     )
                 }
@@ -947,12 +1028,13 @@ object DesktopTools {
             "list" -> {
                 val list = DesktopSessionStore.list().filter { it.parentId != null }
                 if (list.isEmpty()) {
-                    ToolResult.ok("暂无子会话记录。")
+                    ToolResult.ok("No sub-session records.")
                 } else {
                     ToolResult.ok(
                         list.joinToString("\n") { m ->
                             val cnt = DesktopSessionStore.load(m.id)?.messages?.size ?: 0
-                            "${m.id} | ${m.title} | $cnt 条消息"
+                            val status = SubSessionProgress.state.value.results[m.id]?.status ?: "done"
+                            "${m.id} | ${m.title} | messages=$cnt | status=$status"
                         }
                     )
                 }
@@ -971,29 +1053,58 @@ object DesktopTools {
                 val errCount = s.messages.count {
                     it.type == "tool_result" && it.content.startsWith("失败")
                 }
+                val failed = finalText.startsWith("Sub-agent failed:") ||
+                        finalText.contains("【子代理异常终止】")
                 val sb = StringBuilder()
-                sb.append("子会话 $id「${s.title}」共 ${s.messages.size} 条消息")
-                if (errCount > 0) sb.append("，其中 $errCount 次工具失败")
-                sb.append("。\n")
+                // Machine-readable head so the model can check status deterministically.
+                sb.append("status: ${if (failed) "failed" else "done"}\n")
+                sb.append("sub_session: $id | title: ${s.title} | messages: ${s.messages.size} | tool_failures: $errCount\n")
                 if (trace.isNotBlank()) {
                     sb.append("\n工具调用明细：\n").append(trace)
                 }
-                sb.append("\n最终结果：\n").append(finalText.take(1500))
+                sb.append("\nresult:\n").append(finalText.take(1500))
                 ToolResult.ok(sb.toString())
             }
             "stop" -> {
                 if (id.isBlank()) return ToolResult.fail("op=stop 需要 id 参数")
                 val job = subSessionJobs[id]
                     ?: return ToolResult.fail("子会话 $id 不在运行中（可能已完成，可用 op=list 查看）")
-                // job.cancel() 会触发子会话 finally 里的 SubSessionProgress.finish 和
-                // subSessionActive.decrementAndGet()。这里不要再调，否则 double-decrement
-                // 会让并行上限失效（用户点一次"停止"后 AI 就能无限派发并行子代理烧钱）。
+                // job.cancel() 会触发子会话 finally 里的 SubSessionProgress.finish。
+                // 这里不要再调 finish，否则状态会被提前标记完成。
                 job.cancel()
                 subSessionJobs.remove(id)
-                ToolResult.ok("已终止子会话 $id。")
+                ToolResult.ok("Stopped sub-session $id.")
             }
             else -> ToolResult.fail("op 取值为 status / list / result / stop")
         }
+    }
+
+    /** 检索当前会话聊天记录：只从本会话历史取片段，避免整段回灌撑爆上下文。 */
+    private suspend fun chatHistorySearch(args: JSONObject): ToolResult {
+        val sid = currentSessionId()
+        if (sid.isBlank()) return ToolResult.fail("当前没有会话，无法检索聊天记录")
+        val session = DesktopSessionStore.load(sid)
+            ?: return ToolResult.fail("找不到当前会话 $sid")
+        val msgs = session.messages.map { ChatHistorySearch.Msg(it.role, it.type, it.content) }
+        val hits = ChatHistorySearch.search(
+            msgs,
+            args.optString("query", ""),
+            args.optInt("limit", ChatHistorySearch.DEFAULT_LIMIT),
+            args.optString("role", "")
+        )
+        return ToolResult.ok(ChatHistorySearch.render(hits))
+    }
+
+    /** 等待子代理全部完成：复用 shared 纯算法，快照由桌面 SubSessionProgress 提供。 */
+    private suspend fun waitSubAgents(args: JSONObject): ToolResult {
+        val timeoutMs = WaitSubAgentsContract.clampTimeout(
+            args.optLong("timeout_ms", WaitSubAgentsContract.DEFAULT_TIMEOUT_MS)
+        )
+        val onlyIds = WaitSubAgentsContract.parseIds(args.optString("ids", ""))
+        val result = WaitSubAgentsContract.awaitAll(timeoutMs, onlyIds) {
+            SubSessionProgress.snapshot().keys
+        }
+        return ToolResult.ok(WaitSubAgentsContract.resultText(result))
     }
 
     private suspend fun doExecute(name: String, argsJson: String): ToolResult {
@@ -1027,6 +1138,12 @@ object DesktopTools {
             if (name == "sub_session") {
                 return querySubSession(args)
             }
+            if (name == "wait_sub_agents") {
+                return waitSubAgents(args)
+            }
+            if (name == "chat_history_search") {
+                return chatHistorySearch(args)
+            }
             if (name == "history") {
                 return HistoryTools.execute(args, BackupHelper.backupDirFor(host.trashDir()))
             }
@@ -1045,6 +1162,25 @@ object DesktopTools {
 
             if (name == "write_file") {
                 return confirmThenWrite(args)
+            }
+
+            // text op=batch_replace 走 CommonTools 的 glob 批量写，绕过上面的写确认。
+            // 这里先预览命中文件，弹窗确认后才真正执行。
+            if (name == "text" && args.optString("op", "") == "batch_replace" &&
+                DesktopSettingsHolder.current.requireConfirmWrite
+            ) {
+                val preview = CommonTools.previewBatchReplace(args, host)
+                if (preview != null) {
+                    val list = preview.matchedFiles.take(12).joinToString("\n") { "· $it" }
+                    val more = if (preview.matchedFiles.size > 12)
+                        "\n… 等共 ${preview.matchedFiles.size} 个文件" else ""
+                    val msg = "AI 请求批量替换 ${preview.matchedFiles.size} 个文件，共 ${preview.totalMatches} 处：\n$list$more\n\n" +
+                        (if (preview.sample.isNotBlank()) "替换预览：\n${preview.sample}\n\n" else "") +
+                        "文件会被直接修改（不经回收站），是否允许？"
+                    if (!DesktopConfirmation.request("批量替换确认", msg)) {
+                        return ToolResult.fail("User rejected the bulk replace; file unchanged")
+                    }
+                }
             }
 
             CommonTools.execute(name, args, host)?.let { return it }
@@ -1074,8 +1210,31 @@ object DesktopTools {
             if (name == "diary") {
                 DiaryTools.execute(name, args)?.let { return it }
             }
-            if (name == "ffmpeg") {
-                FfmpegTools.execute(name, args)?.let { return it }
+            if (name == "kb" || name == "kb_search") {
+                // 带混合检索：启用向量检索时先按 query 预热，再走统一分发。
+                net.xinkong.furagent.shared.knowledge.KnowledgeTools.executeWithHybrid(
+                    name, args, DesktopPaths.dataDir(),
+                    net.xinkong.furagent.shared.knowledge.EmbeddingConfigStore
+                        .load(DesktopPaths.dataDir())
+                )?.let { return it }
+            }
+            if (name == "sync") {
+                net.xinkong.furagent.desktop.bridge.DesktopSyncTools.execute(args)?.let { return it }
+            }
+            if (name == "config_sync") {
+                net.xinkong.furagent.shared.config.ConfigTools.execute(
+                    name, args,
+                    net.xinkong.furagent.shared.config.ConfigBundle.Paths(
+                        root = DesktopPaths.rootDir(),
+                        mcpFile = File(DesktopPaths.configDir(), "mcp.json"),
+                        scriptsDir = DesktopPaths.scriptsDir(),
+                        dataDir = DesktopPaths.dataDir()
+                    ),
+                    "desktop"
+                )?.let { return it }
+            }
+            if (name == "mcp_manage") {
+                McpManageTools.execute(name, args)?.let { return it }
             }
             if (name == "python") {
                 PythonTools.execute(name, args)?.let { return it }
@@ -1104,12 +1263,16 @@ object DesktopTools {
 
             when (name) {
                 "delete_file" -> deleteFile(args)
+                "file_op" -> fileOp(args)
                 "execute_command" -> executeCommand(args)
                 "open_url" -> openUrl(args)
                 "view_image" -> viewImage(args)
                 else -> ToolResult.fail("未知工具：$name")
             }
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             DesktopLogger.error(
                 "DesktopTools",
                 "doExecute 异常：${e.javaClass.simpleName}: ${e.message}"
@@ -1143,9 +1306,10 @@ object DesktopTools {
                 val list = paths.joinToString("\n") { "· $it" }
                 val approved = DesktopConfirmation.request(
                     "批量写入文件确认",
-                    "AI 请求写入 ${paths.size} 个文件：\n$list\n\n是否允许？"
+                    "AI 请求写入 ${paths.size} 个文件：\n$list\n\n是否允许？",
+                    rememberKey = "write_file"
                 )
-                if (!approved) return ToolResult.fail("用户已拒绝写入操作，文件未改动")
+                if (!approved) return ToolResult.fail("User rejected the write; file unchanged")
             }
 
             val oldMap = LinkedHashMap<String, ByteArray?>()
@@ -1197,9 +1361,10 @@ object DesktopTools {
             val op = if (append) "追加" else "写入"
             val approved = DesktopConfirmation.request(
                 "写入文件确认",
-                "AI 请求$op：\n$resolved\n\n内容预览：\n$preview\n\n是否允许？"
+                "AI 请求$op：\n$resolved\n\n内容预览：\n$preview\n\n是否允许？",
+                rememberKey = "write_file"
             )
-            if (!approved) return ToolResult.fail("用户已拒绝写入操作，文件未改动")
+            if (!approved) return ToolResult.fail("User rejected the write; file unchanged")
         }
 
         // 内置 git 改前内容先读进内存，写入后与改后内容做行级 diff 存进历史。
@@ -1250,9 +1415,10 @@ object DesktopTools {
             val list = paths.joinToString("\n") { "· $it" }
             val approved = DesktopConfirmation.request(
                 "编辑文件确认",
-                "AI 请求编辑 ${paths.size} 个文件：\n$list\n\n是否允许？"
+                "AI 请求编辑 ${paths.size} 个文件：\n$list\n\n是否允许？",
+                rememberKey = "write_file"
             )
-            if (!approved) return ToolResult.fail("用户已拒绝编辑操作，文件未改动")
+            if (!approved) return ToolResult.fail("User rejected the edit; file unchanged")
         }
 
         // 内置 git 执行前把旧内容读进内存（执行后原内容就没了），
@@ -1290,30 +1456,124 @@ object DesktopTools {
 
     // 私有工具实现
 
-    private suspend fun deleteFile(args: JSONObject): ToolResult {
-        val pathStr = args.optString("path", "").trim()
-        if (pathStr.isBlank()) return ToolResult.fail("未提供 path")
-        val resolved = host.resolvePath(pathStr)
-            ?: return ToolResult.fail("无法解析路径：$pathStr")
-        val file = File(resolved)
-        if (!file.exists()) return ToolResult.fail("文件不存在")
+    /**
+     * file_op：复用共享 FileOpsCore 的纯逻辑，确认/回收站/备份走桌面现有机制。
+     * delete 直接委托给已有的批量删除（回收站 + 安全校验），不重复实现。
+     */
+    private suspend fun fileOp(args: JSONObject): ToolResult {
+        val op = args.optString("op", "").lowercase()
+        if (op == "delete") return deleteFile(args)
 
+        val settings = DesktopSettingsHolder.current
+        val confirm: suspend (String) -> Boolean = { msg ->
+            !settings.requireConfirmWrite ||
+                DesktopConfirmation.request("文件操作确认", msg, rememberKey = "write_file")
+        }
+        val trash: suspend (String) -> String? = { p ->
+            val r = host.moveToTrash(p)
+            if (r.ok) null else r.message
+        }
+        fun resolveArg(key: String): String? {
+            val raw = args.optString(key, "").trim()
+            if (raw.isBlank()) return null
+            return host.resolvePath(raw)
+        }
+
+        // edit 前先快照旧字节，成功后写历史（与 confirmThenWrite 同一套备份语义）
+        var backupPath: String? = null
+        var oldBytes: ByteArray? = null
+        if (op == "edit") {
+            backupPath = resolveArg("path")
+            if (backupPath != null) {
+                oldBytes = try { File(backupPath).readBytes() } catch (_: Exception) { null }
+            }
+        }
+
+        val out = when (op) {
+            "create" -> {
+                val p = resolveArg("path") ?: return ToolResult.fail("未提供 path")
+                FileOpsCore.create(p, args.optString("content", ""), confirm)
+            }
+            "edit" -> {
+                val p = backupPath ?: return ToolResult.fail("未提供 path")
+                FileOpsCore.edit(p, args.optString("content", ""), confirm)
+            }
+            "rename" -> {
+                val oldP = resolveArg("old_path") ?: return ToolResult.fail("未提供 old_path")
+                val newP = resolveArg("new_path") ?: return ToolResult.fail("未提供 new_path")
+                FileOpsCore.rename(oldP, newP, confirm, trash, args.optBoolean("overwrite", false))
+            }
+            "copy" -> {
+                val src = resolveArg("source") ?: return ToolResult.fail("未提供 source")
+                val dst = resolveArg("dest") ?: return ToolResult.fail("未提供 dest")
+                val overwrite = args.optBoolean("overwrite", false)
+                if (overwrite && File(dst).exists()) {
+                    backupPath = dst
+                    oldBytes = try { File(dst).readBytes() } catch (_: Exception) { null }
+                }
+                FileOpsCore.copy(src, dst, confirm, overwrite)
+            }
+            else -> "失败：op 只能是 create / delete / rename / copy / edit"
+        }
+
+        if (net.xinkong.furagent.shared.util.isToolFailure(out) ||
+            net.xinkong.furagent.shared.util.isUserRejected(out)) {
+            return ToolResult.fail(out)
+        }
+
+        // 记录备份：edit 记目标文件，copy 覆盖时记目标文件
+        if (settings.fileBackupEnabled && oldBytes != null && backupPath != null) {
+            BackupHelper.backupDirFor(host.trashDir())?.let { dir ->
+                val newBytes = try { File(backupPath).readBytes() } catch (_: Exception) { null }
+                HistoryStore.recordEdit(
+                    dir, backupPath, "file_op", oldBytes, newBytes, "file_op",
+                    sessionId = currentSessionId()
+                )
+            }
+        }
+        return ToolResult.ok(out)
+    }
+
+    private suspend fun deleteFile(args: JSONObject): ToolResult {
+        val resolved = BatchTargets.resolve(args) { raw -> host.resolvePath(raw) }
+        if (!resolved.ok) return ToolResult.fail(resolved.error ?: "路径解析失败")
+        val targets = resolved.targets
+
+        val preview = if (targets.size <= 12) targets.joinToString("\n") else
+            targets.take(12).joinToString("\n") + "\n… 等共 ${targets.size} 项"
         val settings = DesktopSettingsHolder.current
         if (settings.requireConfirmDelete) {
             val approved = DesktopConfirmation.request(
-                "删除文件确认",
-                "AI 请求删除：\n${file.absolutePath}\n\n文件会移入回收站（可恢复），是否允许？"
+                "批量删除确认",
+                "AI 请求删除 ${targets.size} 个目标：\n$preview\n\n都会移入回收站（可恢复），是否允许？"
             )
-            if (!approved) return ToolResult.fail("用户已拒绝删除操作，文件未删除")
+            if (!approved) return ToolResult.fail("User rejected the deletion; file unchanged")
         }
 
-        // 不真删，移入回收站，由用户决定何时清空。
-        val r = host.moveToTrash(file.absolutePath)
-        return if (r.ok) {
-            ToolResult.ok("已移入回收站：${file.absolutePath}\n回收站位置：${r.trashPath}")
-        } else {
-            ToolResult.fail("删除失败：${r.message}")
+        // 逐条移入回收站，互不干扰：一条失败不影响其它。
+        var okCount = 0
+        var failCount = 0
+        val details = StringBuilder()
+        for (path in targets) {
+            val file = File(path)
+            if (!file.exists()) {
+                failCount++
+                details.append("✗ $path（不存在）\n")
+                continue
+            }
+            val r = host.moveToTrash(file.absolutePath)
+            if (r.ok) {
+                okCount++
+                details.append("✓ $path\n")
+            } else {
+                failCount++
+                details.append("✗ $path（${r.message}）\n")
+            }
         }
+        val header = "批量删除完成：成功 $okCount，失败 $failCount\n\n"
+        // 全败不能报成功（结构化 success 与文案矛盾，上层会误判删除完成）。
+        return if (okCount == 0 && failCount > 0) ToolResult.fail(header + details.toString().trim())
+        else ToolResult.ok(header + details.toString().trim())
     }
 
     /**
@@ -1325,10 +1585,11 @@ object DesktopTools {
      * 返回 null 表示安全；非 null 是拒绝文案。
      */
     private val DESTRUCTIVE_CMD_PATTERNS = listOf(
-        Regex("""(^|[\s&|;(])(del|erase)(\s|$)"""),
-        Regex("""(^|[\s&|;(])(rm|rmdir|rd)(\s|$)"""),
-        Regex("""(^|[\s&|;(])remove-item(\s|$)"""),
-        Regex("""(^|[\s&|;(])ri(\s|$)"""),
+        // 前置字符类含引号 " '：cmd /c "del ..." / powershell "Remove-Item ..." 此前会绕过拦截。
+        Regex("""(^|[\s&|;("'`])(del|erase)(\s|$)"""),
+        Regex("""(^|[\s&|;("'`])(rm|rmdir|rd)(\s|$)"""),
+        Regex("""(^|[\s&|;("'`])remove-item(\s|$)"""),
+        Regex("""(^|[\s&|;("'`])ri(\s|$)"""),
         Regex("""shutil\.rmtree"""),
         Regex("""os\.remove"""),
         Regex("""os\.unlink"""),
@@ -1370,7 +1631,7 @@ object DesktopTools {
                 "执行命令确认",
                 "AI 请求执行以下命令：\n\n$preview\n\n是否允许？"
             )
-            if (!approved) return ToolResult.fail("用户已拒绝执行命令")
+            if (!approved) return ToolResult.fail("User rejected the command execution")
         }
 
         return withContext(Dispatchers.IO) {
@@ -1485,11 +1746,12 @@ object DesktopTools {
                     TaskRuntime.finishWithCode(taskId, -1, timedOut = true)
                     // takeLast 而不是 take：命令跑了很久才超时，前面 3000 字符
                     // 通常是启动日志（BUILD STARTING... 之类），真正的错误在末尾。
-                    val tail = stdoutSb.toString()
+                    // 超时错误常在 stderr，之前只回 stdout，AI 排障时看不到真正原因。
+                    val tail = (stdoutSb.toString() + if (stderrSb.isNotBlank()) "\n[stderr]\n" + stderrSb else "")
                     val tailText = if (tail.length > 3000) tail.takeLast(3000) else tail
                     return@withContext ToolResult.fail(
                         "命令执行超时（${timeout}秒），已强制终止\n\n" +
-                                "已收到的输出（末尾 3000 字符）：\n" + tailText
+                                "已收到的输出（stdout + stderr，末尾 3000 字符）：\n" + tailText
                     )
                 }
 

@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package net.xinkong.furagent.ui.pages
 
 import android.content.Context
@@ -112,7 +110,7 @@ fun EnvStorePage(onBack: () -> Unit) {
             onDismissRequest = { editingKey = null },
             shape = RoundedCornerShape(AppRadius.DIALOG),
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("编辑变量") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_variable")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
@@ -138,10 +136,10 @@ fun EnvStorePage(onBack: () -> Unit) {
                         refreshKey++
                         editingKey = null
                     }
-                }) { Text("保存") }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.save")) }
             },
             dismissButton = {
-                TextButton(onClick = { editingKey = null }) { Text("取消") }
+                TextButton(onClick = { editingKey = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         )
     }
@@ -152,14 +150,14 @@ fun EnvStorePage(onBack: () -> Unit) {
             onDismissRequest = { showAdd = false },
             shape = RoundedCornerShape(AppRadius.DIALOG),
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("添加变量") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_variable")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = newKey,
                         onValueChange = { newKey = it },
                         label = { Text("key") },
-                        placeholder = { Text("例如：user_name") },
+                        placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_user_name")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(AppRadius.MD_MINUS),
@@ -180,7 +178,7 @@ fun EnvStorePage(onBack: () -> Unit) {
                 TextButton(onClick = {
                     val k = newKey.trim()
                     if (k.isBlank()) {
-                        notifyToast(context, "key 不能为空")
+                        notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.key_cannot_be_empty"))
                         return@TextButton
                     }
                     if (save(k, newValue)) {
@@ -189,14 +187,14 @@ fun EnvStorePage(onBack: () -> Unit) {
                         newKey = ""
                         newValue = ""
                     }
-                }) { Text("添加") }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.add")) }
             },
             dismissButton = {
                 TextButton(onClick = {
                     showAdd = false
                     newKey = ""
                     newValue = ""
-                }) { Text("取消") }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         )
     }
@@ -210,18 +208,18 @@ fun EnvStorePage(onBack: () -> Unit) {
             ),
             shape = RoundedCornerShape(AppRadius.DIALOG),
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("删除变量") },
-            text = { Text("确定删除「$key」？此操作不可恢复。") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_variable")) },
+            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_p_this_cannot_be_undone_p1", key)) },
             confirmButton = {
                 TextButton(onClick = {
                     if (remove(key)) {
                         refreshKey++
                     }
                     pendingDeleteKey = null
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteKey = null }) { Text("取消") }
+                TextButton(onClick = { pendingDeleteKey = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         )
     }
@@ -235,18 +233,18 @@ fun EnvStorePage(onBack: () -> Unit) {
             ),
             shape = RoundedCornerShape(AppRadius.DIALOG),
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("清空全部变量") },
-            text = { Text("将删除 ${entries.size} 个变量，此操作不可恢复。") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_all_variables")) },
+            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_p_variables_this_cannot_be_undone_p1", entries.size)) },
             confirmButton = {
                 TextButton(onClick = {
                     if (clearAll()) {
                         refreshKey++
                     }
                     showClearConfirm = false
-                }) { Text("清空", color = MaterialTheme.colorScheme.error) }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.clear"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
+                TextButton(onClick = { showClearConfirm = false }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         )
     }
@@ -254,13 +252,13 @@ fun EnvStorePage(onBack: () -> Unit) {
     Scaffold(
         topBar = {
             PocoPageTopBar(
-                title = "环境变量",
-                subtitle = "${entries.size} 个变量 · 供 AI 通过 env_store 读写",
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.environment_variables"),
+                subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.p_variables_readable_writable_by_ai_via_env_store_p1", entries.size),
                 onBack = onBack,
                 actions = {
                     if (entries.isNotEmpty()) {
                         TextButton(onClick = { showClearConfirm = true }) {
-                            Text("清空", color = MaterialTheme.colorScheme.error)
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.clear"), color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -280,7 +278,7 @@ fun EnvStorePage(onBack: () -> Unit) {
                 ) {
                     Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("添加变量")
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_variable"))
                 }
             }
         },
@@ -290,7 +288,9 @@ fun EnvStorePage(onBack: () -> Unit) {
         Box(
             Modifier
                 .fillMaxSize()
-                .padding(top = padding.calculateTopPadding())
+                // 完整 padding：bottomBar（"添加变量"按钮）高度在 calculateBottomPadding 里。
+                // 旧代码只取 top，LazyColumn fillMaxSize 铺到底，最后一条被按钮栏盖住。
+                .padding(padding)
                 .imePadding()
         ) {
             GlassSheen(
@@ -302,7 +302,7 @@ fun EnvStorePage(onBack: () -> Unit) {
             if (entries.isEmpty()) {
                 PocoEmptyState(
                     icon = Icons.Default.Storage,
-                    title = "暂无变量",
+                    title = net.xinkong.furagent.shared.i18n.Localization.t("ui.no_variables"),
                     subtitle = "AI 可以通过 env_store 工具在不同对话轮次间传递数据。\n也可以在这里手动添加。",
                     modifier = Modifier.fillMaxSize(),
                     action = {
@@ -312,7 +312,7 @@ fun EnvStorePage(onBack: () -> Unit) {
                         ) {
                             Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("添加变量")
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_variable"))
                         }
                     }
                 )
@@ -333,7 +333,7 @@ fun EnvStorePage(onBack: () -> Unit) {
                                     cm.setPrimaryClip(
                                         android.content.ClipData.newPlainText(key, value)
                                     )
-                                    notifyToast(context, "已复制")
+                                    notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.copied"))
                                 } catch (_: Exception) { }
                             },
                             onEdit = {
@@ -376,21 +376,21 @@ private fun EnvEntryCard(
                 )
                 IconButton(onClick = onCopy, modifier = Modifier.size(28.dp)) {
                     Icon(
-                        Icons.Default.ContentCopy, "复制",
+                        Icons.Default.ContentCopy, net.xinkong.furagent.shared.i18n.Localization.t("ui.copy"),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp)
                     )
                 }
                 IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
                     Icon(
-                        Icons.Default.Edit, "编辑",
+                        Icons.Default.Edit, net.xinkong.furagent.shared.i18n.Localization.t("ui.edit"),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp)
                     )
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
                     Icon(
-                        Icons.Default.Delete, "删除",
+                        Icons.Default.Delete, net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"),
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(16.dp)
                     )
@@ -399,7 +399,7 @@ private fun EnvEntryCard(
             Spacer(Modifier.height(4.dp))
             SelectionContainer {
                 Text(
-                    value.ifBlank { "(空)" },
+                    value.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.empty") },
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

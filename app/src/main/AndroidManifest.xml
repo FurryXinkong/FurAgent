@@ -47,6 +47,15 @@
 
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
+    <!--
+        Termux 深度接入：调用 Termux 官方对外接口 com.termux.RUN_COMMAND。
+        这是 Termux 声明的自定义权限（dangerous，需运行时请求），
+        仅在用户装了 Termux 时才有意义；未安装时系统会忽略该声明。
+        另需用户在 Termux 内开启 allow-external-apps（Termux 自身的安全开关，
+        任何第三方 App 都无法绕过）。
+    -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+
     <uses-feature android:name="android.hardware.location" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <uses-feature android:name="android.hardware.location.network" android:required="false" />
@@ -58,9 +67,13 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <!-- 增强组件：检测 Shizuku / Termux 安装状态并跳转官方页面 -->
+        <package android:name="com.termux" />
+        <package android:name="moe.shizuku.privileged.api" />
     </queries>
 
     <application
+            android:name=".FurAgentApp"
             android:allowBackup="true"
             android:dataExtractionRules="@xml/data_extraction_rules"
             android:fullBackupContent="@xml/backup_rules"

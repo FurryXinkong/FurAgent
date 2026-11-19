@@ -1,6 +1,5 @@
 package net.xinkong.furagent.shared.util
 
-import net.xinkong.furagent.shared.util.DateFormats
 import net.xinkong.furagent.shared.data.ChatMessage
 
 /**

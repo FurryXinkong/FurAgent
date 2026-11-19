@@ -2,19 +2,19 @@ package net.xinkong.furagent.tools
 
 import android.content.Context
 import android.util.Base64
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
 import net.xinkong.furagent.bridge.PcBridgeClient
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.data.AppSettings
 import net.xinkong.furagent.data.KnownPcStore
 import net.xinkong.furagent.shared.util.FileNaming
 import net.xinkong.furagent.shared.util.formatFileSize
-import org.json.JSONObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -69,7 +69,8 @@ object RemoteTools {
             "relay" -> doPcRelay(args, settings)
             "peers" -> doPcPeers()
             "relay_status" -> doPcRelayStatus(args)
-            else -> "失败：op 只能是 status / list_tools / call / send_file / receive_file / wake / known / relay / peers / relay_status"
+            "sync" -> doPcSync(args, context)
+            else -> "失败：op 只能是 status / list_tools / call / send_file / receive_file / wake / known / relay / peers / relay_status / sync"
         }
     }
 
@@ -141,7 +142,7 @@ object RemoteTools {
                 "远程工具调用确认",
                 "AI 请求让电脑端 FurAgent 执行工具「$tool」。\n\n参数：$preview\n\n是否允许？"
             )
-            if (!approved) return "用户已拒绝远程工具调用（requireConfirmRemoteCall 已开启）"
+            if (!approved) return "User rejected the remote tool call (requireConfirmRemoteCall is on)"
         }
 
         val toolArgs = args.optJSONObject("args") ?: JSONObject()
@@ -206,6 +207,9 @@ object RemoteTools {
                 if (result.startsWith("失败")) result
                 else "已发送到电脑：$localPath（${formatFileSize(bytes.size.toLong())}）"
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 AgentLogger.log(
                     "ERR",
                     "发送文件到电脑失败（$localPath）：${e.javaClass.simpleName}: ${e.message}"
@@ -259,7 +263,10 @@ object RemoteTools {
             target = FileNaming.resolveReceiveFile(settings.pcReceiveDir, fileName)
         }
 
-        // HTTP 流式优先：分块写盘，无大小限制、不整块进内存
+        // HTTP 流式优先：分块写盘，无大小限制、不整块进内存。
+        // 先补握手同步 httpPort/Token——send_file 分支已有此步，receive 此前遗漏，
+        // 刚连上时误判 HTTP 不可用而退回 10MB 上限的 base64 通道，大文件失败。
+        PcBridgeClient.ensureHttpInfo()
         if (PcBridgeClient.getHttpPort() > 0 && PcBridgeClient.getHttpToken().isNotBlank()) {
             val r = withContext(Dispatchers.IO) { downloadViaPcHttp(remotePath, target) }
             if (r != null) return r
@@ -296,6 +303,9 @@ object RemoteTools {
                 target.writeBytes(bytes)
                 "已接收到：${target.absolutePath}（${formatFileSize(bytes.size.toLong())}）"
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 AgentLogger.log(
                     "ERR",
                     "接收电脑文件失败（$remotePath）：${e.javaClass.simpleName}: ${e.message}"
@@ -365,6 +375,9 @@ object RemoteTools {
             "已发起中转（relayId=$relayId），文件：$localPath（${formatFileSize(file.length())}）\n" +
                     "用 op=relay_status relay_id=$relayId 查询结果"
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             AgentLogger.log(
                 "ERR",
                 "发起 relay 失败：${e.javaClass.simpleName}: ${e.message}"
@@ -473,6 +486,87 @@ object RemoteTools {
         sb.append("唤醒命令：op=wake, mac=<上面的 MAC>")
         return sb.toString().trim()
     }
+
+    // ============ 双端数据同步 ============
+    // 去中心化 LWW：手机和电脑互为服务器，谁更新谁胜。
+    // 走 token 鉴权的局域网 HTTP，不碰公网。会话按 id 保留、逐条按时间合并。
+
+    private suspend fun doPcSync(args: JSONObject, context: Context): String {
+        if (!PcBridgeClient.isConnected()) return "失败：未连接到电脑，无法同步"
+        PcBridgeClient.ensureHttpInfo()
+        val base = PcBridgeClient.getBaseUrl()
+        val token = PcBridgeClient.getHttpToken()
+        if (base.isBlank() || token.isBlank()) return "失败：电脑 HTTP 通道未就绪，请重连后再试"
+
+        val action = args.optString("action", "status").lowercase()
+        val encToken = URLEncoder.encode(token, "UTF-8")
+        val sections = args.optString("sections", "").trim()
+        val pcLabel = PcBridgeClient.pcDeviceName.value.ifBlank { "(unnamed PC)" }
+        val originLabel = "$pcLabel @ $base"
+        net.xinkong.furagent.core.AgentLogger.log("SYNC", "手动同步请求 | 目标电脑=$originLabel | action=$action")
+
+        return withContext(Dispatchers.IO) {
+            try {
+                when (action) {
+                    "status" -> {
+                        // 对比两端指纹：只传摘要，不传全量数据。
+                        val localFp = net.xinkong.furagent.bridge.AndroidSyncBridge.fingerprint(context)
+                        val remoteFp = httpGetText("$base/sync_fingerprint?token=$encToken")
+                            ?: return@withContext "失败：读取电脑指纹失败"
+                        if (localFp == remoteFp) {
+                            "两端数据已一致（指纹相同）。"
+                        } else {
+                            "两端数据有差异。\n本机指纹：${localFp.take(80)}\n电脑指纹：${remoteFp.take(80)}\n" +
+                                    "用 action=push 把手机数据同步到电脑，action=pull 把电脑数据同步到手机，action=both 双向合并。"
+                        }
+                    }
+                    "push" -> {
+                        val body = net.xinkong.furagent.bridge.AndroidSyncBridge.export(context)
+                        val confirm = args.optBoolean("confirm", true)
+                        val url = "$base/sync_push?token=$encToken&confirm=$confirm" +
+                                if (sections.isNotBlank()) "&sections=${URLEncoder.encode(sections, "UTF-8")}" else ""
+                        val resp = httpPostText(url, body)
+                            ?: return@withContext "失败：推送到电脑失败（网络错误）"
+                        "已推送手机数据到电脑：\n$resp"
+                    }
+                    "pull" -> {
+                        val url = "$base/sync_pull?token=$encToken&device=pc" +
+                                if (sections.isNotBlank()) "&sections=${URLEncoder.encode(sections, "UTF-8")}" else ""
+                        val body = httpGetText(url) ?: return@withContext "失败：拉取电脑数据失败"
+                        val confirm = args.optBoolean("confirm", true)
+                        val report = net.xinkong.furagent.bridge.AndroidSyncBridge.apply(context, body, dryRun = !confirm, origin = originLabel)
+                        (if (confirm) "已从电脑同步数据到手机：\n" else "【预览】未写入，confirm=true 才落盘：\n") + report.render()
+                    }
+                    "both" -> {
+                        // 先推后拉：保证两端按同一时间戳口径收敛。
+                        val pushBody = net.xinkong.furagent.bridge.AndroidSyncBridge.export(context)
+                        val pushResp = httpPostText("$base/sync_push?token=$encToken&confirm=true", pushBody)
+                            ?: return@withContext "失败：推送阶段失败"
+                        val pullBody = httpGetText("$base/sync_pull?token=$encToken&device=pc")
+                            ?: return@withContext "推送成功但拉取失败：$pushResp"
+                        val report = net.xinkong.furagent.bridge.AndroidSyncBridge.apply(context, pullBody, dryRun = false, origin = originLabel)
+                        "双向同步完成。\n推送到电脑：$pushResp\n拉取到手机：${report.render()}"
+                    }
+                    else -> "失败：action 只能是 status / push / pull / both"
+                }
+            } catch (e: Exception) {
+                "失败：同步异常 ${e.javaClass.simpleName}: ${e.message}"
+            }
+        }
+    }
+
+    private fun httpGetText(url: String): String? = try {
+        httpClient.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+            if (resp.isSuccessful) resp.body.string() else null
+        }
+    } catch (_: Exception) { null }
+
+    private fun httpPostText(url: String, body: String): String? = try {
+        val reqBody = body.toRequestBody("application/json; charset=utf-8".toMediaType())
+        httpClient.newCall(Request.Builder().url(url).post(reqBody).build()).execute().use { resp ->
+            if (resp.isSuccessful) resp.body.string() else null
+        }
+    } catch (_: Exception) { null }
 
     private fun formatAgo(ms: Long): String {
         if (ms < 0) return "刚刚"

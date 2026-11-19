@@ -69,14 +69,14 @@ object SettingsStore {
         val notifyTools = prefs.getString("notify_tools", "")
             ?.split("|")?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
 
-        return AppSettings(
+        val loaded = AppSettings(
             requireConfirmDelete = prefs.getBoolean("confirm_delete", true),
             requireConfirmWrite = prefs.getBoolean("confirm_write", true),
             requireConfirmShell = prefs.getBoolean("confirm_shell", true),
             requireConfirmPython = prefs.getBoolean("confirm_python", true),
-            requireConfirmFfmpegOverwrite = prefs.getBoolean("confirm_ffmpeg_overwrite", true),
             requireConfirmUiAction = prefs.getBoolean("confirm_ui_action", false),
             requireConfirmRemoteCall = prefs.getBoolean("confirm_remote_call", false),
+            exportIncludeToolCalls = prefs.getBoolean("export_include_tool_calls", true),
             enableMemory = prefs.getBoolean("enable_memory", true),
             profiles = profiles,
             currentProfileId = currentId,
@@ -118,6 +118,7 @@ object SettingsStore {
             summaryProfileId = prefs.getString("summary_profile_id", "") ?: "",
             compactProfileId = prefs.getString("compact_profile_id", "") ?: "",
             subAgentProfileId = prefs.getString("sub_agent_profile_id", "") ?: "",
+            languageMode = prefs.getString("language_mode", "system") ?: "system",
             showTokenBar = prefs.getBoolean("show_token_bar", false),
             showModifiedFiles = prefs.getBoolean("show_modified_files", false),
             enableNewSessionSuggest = prefs.getBoolean("enable_new_session_suggest", false),
@@ -126,6 +127,11 @@ object SettingsStore {
             hiddenSettings = prefs.getString("hidden_settings", "")
                 ?.split("|")?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
         )
+        // 加载即同步界面语言，保证冷启动读到持久化选择（setLanguageMode 内部 preload + 更新 Compose state）
+        net.xinkong.furagent.shared.i18n.Localization.setLanguageMode(
+            net.xinkong.furagent.shared.i18n.Localization.LanguageMode.from(loaded.languageMode)
+        )
+        return loaded
     }
 
     fun save(prefs: android.content.SharedPreferences, s: AppSettings) {
@@ -151,9 +157,9 @@ object SettingsStore {
                 .putBoolean("confirm_write", s.requireConfirmWrite)
                 .putBoolean("confirm_shell", s.requireConfirmShell)
                 .putBoolean("confirm_python", s.requireConfirmPython)
-                .putBoolean("confirm_ffmpeg_overwrite", s.requireConfirmFfmpegOverwrite)
                 .putBoolean("confirm_ui_action", s.requireConfirmUiAction)
                 .putBoolean("confirm_remote_call", s.requireConfirmRemoteCall)
+                .putBoolean("export_include_tool_calls", s.exportIncludeToolCalls)
                 .putBoolean("enable_memory", s.enableMemory)
                 .putString("model_profiles", arr.toString())
                 .putString("current_profile_id", s.currentProfileId)
@@ -178,6 +184,7 @@ object SettingsStore {
                 .putString("summary_profile_id", s.summaryProfileId)
                 .putString("compact_profile_id", s.compactProfileId)
                 .putString("sub_agent_profile_id", s.subAgentProfileId)
+                .putString("language_mode", s.languageMode)
                 .putBoolean("show_token_bar", s.showTokenBar)
                 .putBoolean("show_modified_files", s.showModifiedFiles)
                 .putBoolean("enable_new_session_suggest", s.enableNewSessionSuggest)

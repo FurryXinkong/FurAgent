@@ -8,25 +8,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import net.xinkong.furagent.shared.icons.Icons
+import androidx.compose.foundation.layout.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -42,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import net.xinkong.furagent.shared.icons.Icons
 import java.awt.image.BufferedImage
 import java.io.File
 import javax.imageio.ImageIO
@@ -85,7 +71,7 @@ fun ImageViewerDialog(
                 } else {
                     val img = ImageIO.read(f)
                     if (img == null) {
-                        Result.failure(Exception("无法解码图片"))
+                        Result.failure(Exception(net.xinkong.furagent.shared.i18n.Localization.t("ui.cannot_decode_image")))
                     } else {
                         Result.success(img)
                     }
@@ -152,7 +138,7 @@ fun ImageViewerDialog(
                     else -> {
                         val buffered: BufferedImage? = state.getOrNull()
                         if (buffered == null) {
-                            Text("图片为空", color = Color.White)
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.image_is_empty"), color = Color.White)
                         } else {
                             val imageBitmap: ImageBitmap = remember(buffered) {
                                 buffered.toComposeImageBitmap()
@@ -185,7 +171,7 @@ fun ImageViewerDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (scale != 1f || offset != Offset.Zero) {
-                    HoverTip("重置缩放与位置") {
+                    HoverTip(net.xinkong.furagent.shared.i18n.Localization.t("ui.reset_zoom_and_position")) {
                         IconActionButton(
                             icon = Icons.Default.RestartAlt,
                             onClick = { scale = 1f; offset = Offset.Zero },
@@ -194,7 +180,7 @@ fun ImageViewerDialog(
                         )
                     }
                 }
-                HoverTip("关闭") {
+                HoverTip(net.xinkong.furagent.shared.i18n.Localization.t("ui.close")) {
                     IconActionButton(
                         icon = Icons.Default.Close,
                         onClick = onDismiss,

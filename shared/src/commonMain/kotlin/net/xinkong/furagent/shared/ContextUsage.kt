@@ -41,10 +41,10 @@ data class ContextUsage(
 
     val level: String
         get() = when {
-            ratio < 0.35f -> "充裕"
-            ratio < 0.65f -> "适中"
-            ratio < 0.85f -> "偏高"
-            else -> "即将压缩"
+            ratio < 0.35f -> net.xinkong.furagent.shared.i18n.Localization.t("ui.ctx_level_ample")
+            ratio < 0.65f -> net.xinkong.furagent.shared.i18n.Localization.t("ui.ctx_level_moderate")
+            ratio < 0.85f -> net.xinkong.furagent.shared.i18n.Localization.t("ui.ctx_level_high")
+            else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.ctx_level_near_compaction")
         }
 
     companion object {

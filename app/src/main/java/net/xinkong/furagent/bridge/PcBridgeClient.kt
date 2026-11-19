@@ -6,8 +6,12 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import net.xinkong.furagent.bridge.PcBridgeClient.SYNC_INTERVAL_MS
 import net.xinkong.furagent.core.AgentLogger
-import net.xinkong.furagent.data.*
+import net.xinkong.furagent.data.AppSettings
+import net.xinkong.furagent.data.KnownPc
+import net.xinkong.furagent.data.KnownPcStore
+import net.xinkong.furagent.data.SettingsStore
 import net.xinkong.furagent.shared.*
 import net.xinkong.furagent.shared.util.FileNaming
 import net.xinkong.furagent.shared.util.StreamRequestBody
@@ -16,6 +20,8 @@ import net.xinkong.furagent.shared.util.isToolFailure
 import net.xinkong.furagent.tools.ToolRegistry
 import net.xinkong.furagent.tools.WolHelper
 import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -44,9 +50,16 @@ object PcBridgeClient {
     @Volatile private var webSocket: WebSocket? = null
     @Volatile private var reconnectJob: Job? = null
     @Volatile private var heartbeatJob: Job? = null
+    @Volatile private var syncJob: Job? = null
     @Volatile private var appContext: Context? = null
     @Volatile private var currentHost: String = ""
     @Volatile private var currentPort: Int = BridgeConfig.DEFAULT_PORT
+
+    /** 跨端确认/提问的通知 ID：requestId → 独立通知 ID，回答后收尾。 */
+    private val actionNotifIds = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    // 通知 ID 段隔离：交互通知 6000..6999，一次性提示 8000+，下载 2003+，APK 2999，Live 2002。
+    // 旧值 4000+hash%2000 会与一次性提示的 5000+ 区间重叠，导致通知互相覆盖。
+    private fun notifIdFor(requestId: String): Int = 6000 + (requestId.hashCode().toLong() and 0x7fffffff).toInt() % 1000
     @Volatile private var manualDisconnect: Boolean = false
     @Volatile private var currentSettings: AppSettings? = null
     @Volatile private var connectionToken: Long = 0L
@@ -67,7 +80,7 @@ object PcBridgeClient {
 
     /** 远端调用需要额外人工确认的写/执行类工具（adb 的连续手势不在此列）。 */
     private val REMOTE_CONFIRM_TOOLS = setOf(
-        "write_file", "delete_file", "file_op", "execute_shell", "ffmpeg", "zip",
+        "write_file", "delete_file", "file_op", "execute_shell", "zip",
         "download_file", "code_edit", "python", "pytool"
     )
 
@@ -153,12 +166,51 @@ object PcBridgeClient {
         return mac
     }
 
+    /** 注入跨端确认回调：本地确认发给电脑，本地回答回传。 */
+    private fun initConfirmBridge() {
+        net.xinkong.furagent.core.ConfirmationBroker.onRequestToPeer = { rid, title, message, rk ->
+            sendMessage(BridgeMessage.confirmRequest(EndpointId.PHONE, rid, title, message, rk))
+        }
+        net.xinkong.furagent.core.ConfirmationBroker.onAnswerToPeer = { rid, approved, remember ->
+            sendMessage(BridgeMessage.confirmAnswer(EndpointId.PHONE, rid, approved, remember))
+            finishActionNotif(rid, if (approved) "已允许" else "已拒绝")
+        }
+        net.xinkong.furagent.core.AskUserBroker.onRequestToPeer = { rid, header, question, options ->
+            sendMessage(BridgeMessage.askUserRequest(EndpointId.PHONE, rid, header, question, options))
+        }
+        net.xinkong.furagent.core.AskUserBroker.onAnswerToPeer = { rid, answer ->
+            sendMessage(BridgeMessage.askUserAnswer(EndpointId.PHONE, rid, answer))
+            finishActionNotif(rid, "已回答：$answer")
+        }
+    }
+
+    /** 收尾交互通知：撤掉进行中那条，换成持久完成通知。 */
+    private fun finishActionNotif(requestId: String, result: String) {
+        val nid = actionNotifIds.remove(requestId) ?: return
+        appContext?.let { ctx ->
+            try {
+                net.xinkong.furagent.system.NotificationHelper.completeActionNotification(
+                    ctx, nid, "电脑请求已处理", result
+                )
+            } catch (_: Exception) { }
+        }
+    }
+
+    /** 发一条桥接消息（确认联动等场景用）。 */
+    fun sendMessage(msg: BridgeMessage): Boolean = try {
+        webSocket?.send(msg.encodeToString()) == true
+    } catch (e: Exception) {
+        AgentLogger.log("BRIDGE", "sendMessage 失败：${e.message}")
+        false
+    }
+
     fun connect(context: Context, host: String, port: Int, settings: AppSettings) {
         appContext = context.applicationContext
         currentHost = host.trim()
         currentPort = port
         currentSettings = settings
         manualDisconnect = false
+        initConfirmBridge()
 
         if (currentHost.isBlank()) { _lastError.value = "地址为空"; return }
 
@@ -172,6 +224,7 @@ object PcBridgeClient {
         }
         webSocket = null
         heartbeatJob?.cancel(); heartbeatJob = null
+        syncJob?.cancel(); syncJob = null
         connectionToken++
         pendingPings.set(0)
 
@@ -188,6 +241,7 @@ object PcBridgeClient {
         manualDisconnect = true
         reconnectJob?.cancel(); reconnectJob = null
         heartbeatJob?.cancel(); heartbeatJob = null
+        syncJob?.cancel(); syncJob = null
         try {
             webSocket?.close(1000, "user disconnect")
         } catch (e: Exception) {
@@ -251,6 +305,98 @@ object PcBridgeClient {
         }
     }
 
+    /**
+     * 连接期间的持续双向同步循环。
+     *
+     * 旧实现有两个致命 bug：只在连接瞬间跑一次，且用「本机指纹 vs 上次本机指纹」
+     * 短路——手机数据没变但电脑变了时直接 return，永远不拉电脑的新数据。
+     * 结果就是断网期间各改各的、重连后却不同步，用户感觉"只有单向/很慢"。
+     *
+     * 新实现：连上后立刻同步一次，之后每 [SYNC_INTERVAL_MS] 用**两端指纹**比对，
+     * 只要不一致就 push+pull 双向合并。双端指纹算法相同（不含 device 名），
+     * 数据一致时必然相等；LWW 保证幂等，收敛后不再写盘。
+     * 任何失败只记日志、下轮重试，绝不影响桥接连接。
+     */
+    private suspend fun autoSyncLoop() {
+        val ctx = appContext ?: return
+        try {
+            net.xinkong.furagent.data.SyncSettings.init(ctx)
+            if (!net.xinkong.furagent.data.SyncSettings.autoSyncOnConnect) return
+            // 等 welcome 把 HTTP 端口/token 带过来
+            kotlinx.coroutines.delay(600)
+            val okhttp = okhttp3.OkHttpClient.Builder()
+                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+                .writeTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            var lastRoundAt = 0L
+            while (true) {
+                // 只在连接态同步；循环随 syncJob 取消而结束
+                if (_status.value != Status.CONNECTED || webSocket == null) {
+                    kotlinx.coroutines.delay(SYNC_INTERVAL_MS); continue
+                }
+                // 节流：距上轮不足间隔就睡到点，避免握手/重连时密集同步
+                val elapsed = System.currentTimeMillis() - lastRoundAt
+                if (elapsed < SYNC_INTERVAL_MS) {
+                    kotlinx.coroutines.delay(SYNC_INTERVAL_MS - elapsed); continue
+                }
+                lastRoundAt = System.currentTimeMillis()
+                try {
+                    ensureHttpInfo()
+                    val base = getBaseUrl()
+                    val token = getHttpToken()
+                    if (base.isBlank() || token.isBlank()) continue
+                    val encToken = java.net.URLEncoder.encode(token, "UTF-8")
+
+                    // 1) 双端指纹比对（只传摘要，不传全量数据）
+                    val localFp = AndroidSyncBridge.fingerprint(ctx)
+                    val remoteFp = okhttp.newCall(
+                        okhttp3.Request.Builder()
+                            .url("$base/sync_fingerprint?token=$encToken").get().build()
+                    ).execute().use { if (it.isSuccessful) it.body.string() else null }
+                    if (remoteFp == null) continue
+                    if (remoteFp.trim() == localFp.trim()) {
+                        net.xinkong.furagent.data.SyncSettings.rememberFingerprint(ctx, localFp)
+                        continue // 两端一致，省掉全量传输
+                    }
+
+                    // 2) 有差异：先推后拉，LWW 收敛
+                    val pushBody = AndroidSyncBridge.export(ctx)
+                    val pushReq = okhttp3.Request.Builder()
+                        .url("$base/sync_push?token=$encToken&confirm=true")
+                        .post(pushBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
+                    okhttp.newCall(pushReq).execute().use { if (!it.isSuccessful) continue }
+                    val pullReq = okhttp3.Request.Builder()
+                        .url("$base/sync_pull?token=$encToken&device=pc").get().build()
+                    val pullBody = okhttp.newCall(pullReq).execute().use {
+                        if (!it.isSuccessful) null else it.body.string()
+                    }
+                    if (pullBody != null) {
+                        AndroidSyncBridge.apply(
+                            ctx,
+                            pullBody,
+                            dryRun = false,
+                            origin = "${pcDeviceName.value.ifBlank { "(unnamed PC)" }} @ $base"
+                        )
+                    }
+                    net.xinkong.furagent.data.SyncSettings.rememberFingerprint(ctx, localFp)
+                    AgentLogger.log(
+                        "SYNC",
+                        "自动双向同步完成（指纹不同，已合并）| 对端电脑=${pcDeviceName.value.ifBlank { "未上报设备名" }} | $base"
+                    )
+                } catch (e: Exception) {
+                    AgentLogger.log("SYNC", "本轮同步失败（下轮重试）：${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        } catch (e: Exception) {
+            AgentLogger.log("SYNC", "自动同步循环异常：${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    /** 自动同步轮询间隔：连上后立即一轮，之后每 15 秒比对双端指纹。 */
+    private const val SYNC_INTERVAL_MS = 15_000L
+
     private suspend fun tryConnect(): Boolean {
         val url = "ws://$currentHost:$currentPort/"
         AgentLogger.log("BRIDGE", "尝试连接 $url")
@@ -307,6 +453,9 @@ object PcBridgeClient {
                 startHeartbeat()
                 scope.launch { refreshRemoteTools() }
                 openedSignal.complete(true)
+                // 去中心化同步：连接期间持续双向合并（可关）。断连时 syncJob 会被取消。
+                syncJob?.cancel()
+                syncJob = scope.launch { autoSyncLoop() }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -372,6 +521,9 @@ object PcBridgeClient {
                 result
             }
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             AgentLogger.log("BRIDGE", "建立连接异常：${e.message}")
             _lastError.value = e.message ?: "未知错误"
             false
@@ -380,6 +532,7 @@ object PcBridgeClient {
 
     private fun onConnectionLost() {
         heartbeatJob?.cancel(); heartbeatJob = null
+        syncJob?.cancel(); syncJob = null
         webSocket = null
         _status.value = Status.DISCONNECTED
         pendingPings.set(0)
@@ -548,6 +701,57 @@ object PcBridgeClient {
                 pending.remove(msg.id)?.complete(msg)
             }
 
+            MessageType.CONFIRM_REQUEST -> {
+                // 电脑发起的确认：入手机确认队列（弹窗）+ 发实时通知，任一端回答两端一起关。
+                val rid = msg.payload["requestId"] ?: msg.id
+                val title = msg.payload["title"] ?: "确认请求"
+                val message = msg.payload["message"] ?: ""
+                val rk = msg.payload["rememberKey"] ?: ""
+                val displayTitle = "电脑 · $title"
+                net.xinkong.furagent.core.ConfirmationBroker.onPeerRequest(rid, displayTitle, message, rk)
+                appContext?.let { ctx ->
+                    val nid = notifIdFor(rid)
+                    actionNotifIds[rid] = nid
+                    try {
+                        net.xinkong.furagent.system.NotificationHelper.showActionNotification(
+                            ctx, nid, "电脑请求确认 · $title", message
+                        )
+                    } catch (_: Exception) { }
+                }
+                AgentLogger.log("BRIDGE", "收到电脑确认请求：$rid $title")
+            }
+            MessageType.ASK_USER_REQUEST -> {
+                val rid = msg.payload["requestId"] ?: msg.id
+                val header = msg.payload["header"] ?: "问题"
+                val question = msg.payload["question"] ?: ""
+                val options = msg.payload["options"] ?: "[]"
+                net.xinkong.furagent.core.AskUserBroker.onPeerRequest(rid, header, question, options)
+                appContext?.let { ctx ->
+                    val nid = notifIdFor(rid)
+                    actionNotifIds[rid] = nid
+                    try {
+                        net.xinkong.furagent.system.NotificationHelper.showActionNotification(
+                            ctx, nid, "电脑提问 · $header", question
+                        )
+                    } catch (_: Exception) { }
+                }
+                AgentLogger.log("BRIDGE", "收到电脑问答请求：$rid")
+            }
+            MessageType.ASK_USER_ANSWER -> {
+                val rid = msg.payload["requestId"] ?: msg.id
+                val answer = msg.payload["answer"] ?: ""
+                net.xinkong.furagent.core.AskUserBroker.onPeerAnswer(rid, answer)
+                finishActionNotif(rid, "已回答电脑提问：$answer")
+                AgentLogger.log("BRIDGE", "收到电脑问答回答：$rid")
+            }
+            MessageType.CONFIRM_ANSWER -> {
+                val rid = msg.payload["requestId"] ?: msg.id
+                val approved = msg.payload["approved"]?.toBoolean() ?: false
+                val remember = msg.payload["remember"]?.toBoolean() ?: false
+                net.xinkong.furagent.core.ConfirmationBroker.onPeerAnswer(rid, approved, remember)
+                finishActionNotif(rid, if (approved) "已允许电脑请求" else "已拒绝电脑请求")
+                AgentLogger.log("BRIDGE", "收到电脑确认回答：$rid approved=$approved")
+            }
             else -> AgentLogger.log("BRIDGE", "未知消息类型：${msg.type}")
         }
     }
@@ -676,7 +880,7 @@ object PcBridgeClient {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (_httpPort.value > 0 && _httpToken.value.isNotBlank()) return true
-            delay(100)
+            delay(100.milliseconds)
         }
         return _httpPort.value > 0 && _httpToken.value.isNotBlank()
     }
@@ -868,6 +1072,9 @@ object PcBridgeClient {
                 true to "已下载：${localFile.name}（${formatFileSize(downloaded)}）"
             }
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                ensureActive()
+            }
             try { tmp.delete() } catch (_: Exception) { }
             AgentLogger.log(
                 "BRIDGE",
@@ -950,6 +1157,9 @@ object PcBridgeClient {
             if (reply == null) emptyList()
             else parsePeers(reply.payload["peers"] ?: "")
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             AgentLogger.log(
                 "BRIDGE",
                 "listPeers 失败：${e.javaClass.simpleName}: ${e.message}"
@@ -1069,7 +1279,7 @@ object PcBridgeClient {
                     ws.send(
                         BridgeMessage.toolResult(
                             msg.id, EndpointId.PHONE, false,
-                            "手机端用户已拒绝远程工具调用（requireConfirmRemoteCall 已开启）"
+                            "Phone user rejected the remote tool call (requireConfirmRemoteCall is on)"
                         ).encodeToString()
                     )
                 } catch (_: Exception) { }
@@ -1084,6 +1294,9 @@ object PcBridgeClient {
             val r = ToolRegistry.execute(tool, args, ctx, settings)
             r to !isToolFailure(r)
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             AgentLogger.log(
                 "BRIDGE",
                 "执行远端工具 $tool 异常：${e.javaClass.simpleName}: ${e.message}"
@@ -1149,6 +1362,9 @@ object PcBridgeClient {
                 false
             } else true
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             AgentLogger.log(
                 "BRIDGE",
                 "刷新远端工具失败：${e.javaClass.simpleName}: ${e.message}"
@@ -1179,6 +1395,9 @@ object PcBridgeClient {
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             AgentLogger.log(
                 "BRIDGE",
                 "调用远端工具 $tool 失败：${e.javaClass.simpleName}: ${e.message}"

@@ -24,7 +24,7 @@ object ScreenshotTools {
     val TOOLS: List<ToolDef> = listOf(
         ToolDef(
             "screenshot", "屏幕截图",
-            "截取整个屏幕并保存为 PNG，图片会自动附加到下一轮对话（AI 能看到）。可选 save_path（支持 ~ 开头，父目录不存在会自动创建）、screen_index。不传 save_path 时保存到 ~/.furagent/screenshots/。需要当前模型支持图片输入。",
+            "截取整个屏幕并保存为 PNG，图片会自动附加到下一轮对话（AI 能看到）。可选 save_path（支持 ~ 开头，父目录不存在会自动创建）、screen_index。不传 save_path 时保存到 ~/.furagent/temp/screenshots/。需要当前模型支持图片输入。",
             """{"type":"object","properties":{"save_path":{"type":"string"},"screen_index":{"type":"integer"}}}"""
         )
     )
@@ -35,7 +35,7 @@ object ScreenshotTools {
         TOOLS.firstOrNull { it.name == name }?.displayName ?: name
 
     /**
-     * Java 的 File 不认识 `~`：`~/.furagent/screenshots/x.png` 会被当成
+     * Java 的 File 不认识 `~`：`~/.furagent/temp/screenshots/x.png` 会被当成
      * 「相对当前工作目录的字面目录名 ~」，在打包运行（工作目录常不可写）时
      * mkdirs 静默失败，ImageIO 再抛 "Can't create an ImageOutputStream!"，
      * 完全看不出是路径问题。这里显式展开到 user.home。
@@ -71,7 +71,7 @@ object ScreenshotTools {
                 if (!parent.exists() && !parent.mkdirs()) {
                     return@withContext ToolResult.fail(
                         "截图目录创建失败：${parent.absolutePath}（请检查路径是否合法、是否有写权限；" +
-                                "也可以不传 save_path，自动保存到 ~/.furagent/screenshots/）"
+                                "也可以不传 save_path，自动保存到 ~/.furagent/temp/screenshots/）"
                     )
                 }
                 if (!parent.isDirectory || !parent.canWrite()) {

@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,11 +21,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import net.xinkong.furagent.desktop.data.DesktopMessage
 import net.xinkong.furagent.desktop.ui.theme.Radius
 import net.xinkong.furagent.shared.icons.Icons
@@ -59,12 +63,12 @@ internal fun WorkProcessRow(
             Spacer(Modifier.width(10.dp))
             Text(
                 buildString {
-                    append("工作过程")
+                    append(net.xinkong.furagent.shared.i18n.Localization.t("ui.work_process"))
                     if (group.toolCallCount > 0) {
-                        append(" · ${group.toolCallCount} 次工具调用")
+                        append(" · " + net.xinkong.furagent.shared.i18n.Localization.t("ui.n_tool_calls", group.toolCallCount))
                     }
                     if (contentCount > 0) {
-                        append(" · $contentCount 条内容")
+                        append(" · " + net.xinkong.furagent.shared.i18n.Localization.t("ui.n_contents", contentCount))
                     }
                 },
                 fontSize = 12.sp,
@@ -74,7 +78,7 @@ internal fun WorkProcessRow(
             if (group.durationMs > 0) {
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "· 耗时 ${formatDuration(group.durationMs)}",
+                    "· " + net.xinkong.furagent.shared.i18n.Localization.t("ui.elapsed_colon", formatDuration(group.durationMs)),
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     color = TextMuted()
@@ -186,7 +190,7 @@ internal fun LiveReasoningStep(text: String) {
             )
             Icon(
                 Icons.Default.ChevronRight,
-                contentDescription = if (expanded) "收起" else "展开",
+                contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                 tint = TextSecondary(),
                 modifier = Modifier.size(14.dp).graphicsLayer { rotationZ = rotation }
             )
@@ -194,7 +198,7 @@ internal fun LiveReasoningStep(text: String) {
             PulsingDot()
             Spacer(Modifier.width(6.dp))
             Text(
-                "思考中 · $lineCount 行",
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.wp_thinking_line", lineCount),
                 fontSize = 12.sp,
                 color = AccentColor().copy(alpha = 0.9f)
             )
@@ -253,7 +257,7 @@ private fun ParallelGroupHeader(count: Int) {
         )
         Spacer(Modifier.width(5.dp))
         Text(
-            "并行 $count 个",
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.parallel_n", count),
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             color = AccentColor().copy(alpha = 0.85f)
@@ -279,7 +283,7 @@ private fun WorkProcessEntryRow(
             SubSessionCard(e.main)
         } else {
             WorkProcessResultItem(
-                result = e.main, onDelete = onDelete, onImageClick = onImageClick
+                result = e.main, onCopy = onCopy, onDelete = onDelete, onImageClick = onImageClick
             )
         }
         "reasoning" -> ReasoningStep(e.main.content)
@@ -293,12 +297,19 @@ private fun WorkProcessEntryRow(
 @Composable
 internal fun WorkProcessResultItem(
     result: DesktopMessage,
+    onCopy: (DesktopMessage) -> Unit,
     onDelete: (DesktopMessage) -> Unit,
     onImageClick: (String) -> Unit
 ) {
     var expanded by remember(result.id) { mutableStateOf(false) }
     val failed = remember(result.content) { isToolFailure(result.content) }
-    val images = remember(result.content) { ImagePathExtractor.extract(result.content) }
+    // 文件存在性探测必须在 IO 线程：早期在 remember 计算里同步 File.exists()，
+    // 动画期间 Compose 每帧重组都会重做，UNC/网络盘会直接把 UI 事件线程卡死。
+    var images by remember(result.content) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(result.content) {
+        images = withContext(Dispatchers.IO) { ImagePathExtractor.extract(result.content) }
+    }
+    CopyableWorkItem(msg = result, onCopy = onCopy) {
     Column(Modifier.fillMaxWidth()) {
         Surface(
             color = CardColor(),
@@ -323,16 +334,16 @@ internal fun WorkProcessResultItem(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     if (failed) {
-                        val reason = extractFailureReason(result.content)
-                        if (reason.isNotBlank()) "失败：$reason" else "工具返回 · 失败"
-                    } else "工具返回",
+                        val reason = net.xinkong.furagent.shared.util.ProtocolDisplay.localizedFailureReason(result.content)
+                        if (reason.isNotBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.failed_reason", reason) else net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_result_failed")
+                    } else net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_result"),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = TextPrimary()
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "输出 ${toolResultLineCount(result.content)} 行",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.output_n_lines", toolResultLineCount(result.content)),
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
                     color = TextSecondary(),
@@ -342,7 +353,7 @@ internal fun WorkProcessResultItem(
                 )
                 Icon(
                     if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (expanded) "收起" else "展开",
+                    contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                     tint = TextSecondary(),
                     modifier = Modifier
                         .size(16.dp)
@@ -377,6 +388,7 @@ internal fun WorkProcessResultItem(
                 }
             }
         }
+    }
     }
 }
 
@@ -441,8 +453,9 @@ internal fun WorkProcessToolItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(Radius.XS))
-                // 整行点击展开（拖选超过 slop 会 cancel tap，与 SelectionContainer 不冲突）
-                .clickable { expanded = !expanded }
+                // 整行点击展开。用 detectTapGestures 而非 clickable：只在位移小于 slop 时
+                // 触发 tap，拖选文字时自动取消、不吞 SelectionContainer 的 drag，两者共存。
+                .pointerInput(call.id) { detectTapGestures(onTap = { expanded = !expanded }) }
         ) {
             SelectionContainer {
             Row(
@@ -491,7 +504,7 @@ internal fun WorkProcessToolItem(
                     result?.content?.let { extractFailureReason(it) } ?: ""
                 }
                 Text(
-                    if (failReason.isNotBlank()) "失败：$failReason" else "失败",
+                    if (failReason.isNotBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.failed_reason", failReason) else net.xinkong.furagent.shared.i18n.Localization.t("ui.failed"),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = ErrorColor(),
@@ -503,7 +516,7 @@ internal fun WorkProcessToolItem(
             Spacer(Modifier.width(4.dp))
             Icon(
                 if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = if (expanded) "收起" else "展开",
+                contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                 tint = TextSecondary(),
                 modifier = Modifier
                     .size(16.dp)
@@ -537,7 +550,7 @@ internal fun WorkProcessToolItem(
                 Column {
                     if (result != null) {
                         Text(
-                            "输出 ${toolResultLineCount(result.content)} 行",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.output_n_lines", toolResultLineCount(result.content)),
                             fontSize = 11.sp,
                             color = TextMuted(),
                             modifier = Modifier
@@ -598,7 +611,7 @@ internal fun WorkProcessText(msg: DesktopMessage) {
         shouldCollapseContent(msg.content)
     }
     Text(
-        "中间回复",
+        net.xinkong.furagent.shared.i18n.Localization.t("ui.intermediate_reply"),
         fontSize = 11.sp,
         color = TextMuted(),
         modifier = Modifier.padding(start = 8.dp, bottom = 2.dp)
@@ -611,8 +624,8 @@ internal fun WorkProcessText(msg: DesktopMessage) {
             modifier = Modifier
                 .widthIn(max = 1000.dp)
                 .clip(RoundedCornerShape(Radius.MD))
-                // 整行点击展开（needsCollapse 时）；文字靠 SelectionContainer 仍可拖选
-                .clickable(enabled = needsCollapse) { expanded = !expanded }
+                // 不在整行挂 clickable：会吞掉 SelectionContainer 的拖选手势。
+                // 展开由下方箭头 Icon 独立承担（见 needsCollapse 分支）。
         ) {
             Column(
                 Modifier
@@ -634,7 +647,7 @@ internal fun WorkProcessText(msg: DesktopMessage) {
                         )
                         Icon(
                             Icons.Default.ExpandMore,
-                            contentDescription = if (expanded) "收起" else "展开",
+                            contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                             tint = TextSecondary(),
                             modifier = Modifier
                                 .size(16.dp)
@@ -678,7 +691,7 @@ internal fun ReasoningStep(text: String) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "思考 $lines 行",
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.wp_reasoning_line", lines),
                 fontSize = 11.sp,
                 color = TextMuted(),
                 modifier = Modifier.padding(end = 6.dp, bottom = 2.dp)
@@ -686,7 +699,7 @@ internal fun ReasoningStep(text: String) {
             Spacer(Modifier.weight(1f))
             Icon(
                 if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = if (expanded) "收起" else "展开",
+                contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                 tint = TextSecondary(),
                 modifier = Modifier.size(14.dp)
             )

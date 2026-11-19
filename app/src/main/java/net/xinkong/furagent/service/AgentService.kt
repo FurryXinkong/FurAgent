@@ -157,7 +157,7 @@ class AgentService : Service() {
                     CHANNEL_NAME,
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "AI 执行长任务时的进度通知"
+                    description = net.xinkong.furagent.shared.i18n.Localization.t("ui.progress_notifications_for_long_ai_tasks")
                     setShowBadge(false)
                     enableVibration(false)
                     enableLights(false)

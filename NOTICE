@@ -48,3 +48,35 @@ MiSans 字体由小米科技有限责任公司（Xiaomi）主导，联合蒙纳�
 本产品使用 Kotlin Multiplatform 与 Compose Multiplatform 构建，
 相关依赖按各自许可证（Apache License 2.0 为主）授权，具体清单见
 各依赖包的 POM 文件。
+
+--------------------------------------------------------------------
+4. 可选协作组件（Shizuku / Termux）
+--------------------------------------------------------------------
+
+FurAgent 可与下列独立开源项目协作，但**不包含、不打包、不镜像、
+不转分发**它们的任何二进制文件。用户需自行通过官方渠道获取：
+
+  · Shizuku
+    作者：RikkaApps
+    许可证：Apache License 2.0
+    仓库：https://github.com/RikkaApps/Shizuku
+    发行：https://github.com/RikkaApps/Shizuku/releases/latest
+    协作方式：通过 Shizuku 公开 API（Binder）请求 shell 执行能力。
+
+  · Termux
+    作者：Termux 项目及其贡献者
+    许可证：GPL-3.0（以官方仓库 LICENSE 文件为准）
+    仓库：https://github.com/termux/termux-app
+    发行：https://f-droid.org/packages/com.termux/
+          https://github.com/termux/termux-app/releases/latest
+    协作方式：通过 Termux 官方对外接口 com.termux.RUN_COMMAND
+    请求执行命令并接收回传的 stdout / stderr / 退出码。
+
+说明：
+1. FurAgent 在 AndroidManifest 中声明 com.termux.permission.RUN_COMMAND，
+   这是调用上述官方接口所必需的权限声明，不代表分发或修改 Termux。
+2. 应用内「设置 → 增强组件」仅提供官方发布渠道的跳转链接与状态检测，
+   安装与更新均由用户通过官方渠道完成。
+3. 本项目与上述项目的作者无隶属关系，也不对其作出任何担保。
+4. 若你重新分发 FurAgent，请保持本声明完整，并继续遵守上述项目
+   各自的许可证条款。

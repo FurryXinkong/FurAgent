@@ -1,16 +1,15 @@
 package net.xinkong.furagent.desktop.ui
 
-import net.xinkong.furagent.shared.util.DateFormats
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.*
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import net.xinkong.furagent.shared.icons.Icons
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,12 +19,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import net.xinkong.furagent.desktop.core.UiRefreshBus
 import net.xinkong.furagent.desktop.data.Memory
 import net.xinkong.furagent.desktop.data.MemoryStore
 import net.xinkong.furagent.desktop.ui.theme.Radius
 import net.xinkong.furagent.desktop.ui.theme.Spacing
-import java.text.SimpleDateFormat
-import java.util.*
+import net.xinkong.furagent.shared.icons.Icons
+import net.xinkong.furagent.shared.util.DateFormats
 
 /**
  * 长期记忆 —— 整屏页面。
@@ -38,6 +38,10 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
     var refreshKey by remember { mutableIntStateOf(0) }
     // 进入记忆页时强制重读：会话被删除后，它的旧摘要不该继续挂在列表里。
     LaunchedEffect(Unit) { refreshKey++ }
+    // MCP 改记忆后即时刷新
+    LaunchedEffect(Unit) {
+        UiRefreshBus.events.collect { if (it is UiRefreshBus.RefreshEvent.Memory) refreshKey++ }
+    }
     var searchText by remember { mutableStateOf("") }
     var editingMemory by remember { mutableStateOf<Memory?>(null) }
     var pendingDelete by remember { mutableStateOf<Memory?>(null) }
@@ -47,8 +51,8 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
     var detailMemory by remember { mutableStateOf<Memory?>(null) }
     // 页签：all / summary / normal
     var tab by remember { mutableStateOf("all") }
-
-    val allMemories = remember(refreshKey) { MemoryStore.list() }
+    // 最新在前：Store 保持升序是为 prompt 注入 takeLast 取最新，这里只翻转展示
+    val allMemories = remember(refreshKey) { MemoryStore.list().asReversed() }
     val summaryCount = allMemories.count { it.sessionId.isNotBlank() }
     val normalCount = allMemories.size - summaryCount
     val tabFiltered = remember(allMemories, tab) {
@@ -67,12 +71,12 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
 
     Column(Modifier.fillMaxSize()) {
         PageTitleBar(
-            title = "长期记忆",
-            subtitle = "${allMemories.size} 条 · $enabledCount 条启用 · 每次对话自动注入",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.long_term_memory"),
+            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.p_entries_p_enabled_auto_injected_each_conversation_p2", allMemories.size, enabledCount),
             actions = {
-                PrimaryButton(text = "添加记忆", icon = Icons.Default.Add) { showAdd = true }
+                PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_memory"), icon = Icons.Default.Add) { showAdd = true }
                 if (allMemories.isNotEmpty()) {
-                    DangerButton(text = "清空全部") { showClearConfirm = true }
+                    DangerButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_all")) { showClearConfirm = true }
                 }
             }
         )
@@ -88,9 +92,9 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
         ) {
             // 页签：全部 / 会话摘要 / 普通记忆
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MemoryTab("全部", allMemories.size, tab == "all") { tab = "all" }
-                MemoryTab("会话摘要", summaryCount, tab == "summary") { tab = "summary" }
-                MemoryTab("普通记忆", normalCount, tab == "normal") { tab = "normal" }
+                MemoryTab(net.xinkong.furagent.shared.i18n.Localization.t("ui.all"), allMemories.size, tab == "all") { tab = "all" }
+                MemoryTab(net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_summary"), summaryCount, tab == "summary") { tab = "summary" }
+                MemoryTab(net.xinkong.furagent.shared.i18n.Localization.t("ui.regular_memory"), normalCount, tab == "normal") { tab = "normal" }
             }
 
             Box(Modifier.width(320.dp)) {
@@ -98,15 +102,15 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
                     searchText,
                     { searchText = it },
                     singleLine = true,
-                    placeholder = "搜索记忆内容",
+                    placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.search_memory_content"),
                     leadingIcon = Icons.Default.Search
                 )
             }
 
             HintText(
-                if (tab == "summary") "会话摘要由摘要模型自动生成，每天首次打开时更新。关闭开关可让它不再注入上下文。"
-                else "AI 会在用户透露姓名、职业、偏好、习惯、忌讳或纠正事实时自动保存。" +
-                        "关闭某条的开关可让它不再注入上下文（但仍在列表里）。"
+                if (tab == "summary") net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_summaries_are_generated_by_the_summary_model_an")
+                else net.xinkong.furagent.shared.i18n.Localization.t("ui.ai_saves_automatically_when_you_reveal_your_name_occupation") +
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.turning_off_an_entry_stops_injecting_it_into_context_it_stay")
             )
         }
 
@@ -136,11 +140,18 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
                                     MemoryStore.setEnabled(m.id, enabled)
                                     refreshKey++
                                 },
+                                onToggleMode = {
+                                    val policy = net.xinkong.furagent.shared.memory.MemoryPolicy
+                                    val next = if (policy.shouldInject(m.injectMode))
+                                        policy.MODE_QUERY else policy.MODE_ALWAYS
+                                    MemoryStore.setMode(m.id, next)
+                                    refreshKey++
+                                },
                                 onOpenSession = { onOpenSession(m.sessionId) },
                                 onViewDetail = { detailMemory = m },
                                 onCopy = {
                                     SafeClipboard.setText(m.content)
-                                    ToastBus.info("已复制")
+                                    ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.copied"))
                                 },
                                 onEdit = { editingMemory = m },
                                 onDelete = { pendingDelete = m }
@@ -156,7 +167,7 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
     editingMemory?.let { m ->
         var draft by remember(m.id) { mutableStateOf(m.content) }
         GlassDialog(
-            title = "编辑记忆",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_memory"),
             onDismiss = { editingMemory = null },
             width = 560.dp,
             content = {
@@ -168,12 +179,12 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
                         minLines = 4,
                         maxLines = 12
                     )
-                    HintText("修改后下一次对话会立即生效。")
+                    HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.takes_effect_on_the_next_conversation"))
                 }
             },
             actions = {
                 TextButton(onClick = { editingMemory = null }) {
-                    Text("取消", color = TextSecondary())
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary())
                 }
                 TextButton(onClick = {
                     if (draft.isNotBlank()) {
@@ -182,7 +193,7 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
                     }
                     editingMemory = null
                 }) {
-                    Text("保存", color = AccentColor(), fontWeight = FontWeight.SemiBold)
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save"), color = AccentColor(), fontWeight = FontWeight.SemiBold)
                 }
             }
         )
@@ -191,7 +202,7 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
     if (showAdd) {
         var draft by remember { mutableStateOf("") }
         GlassDialog(
-            title = "添加记忆",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_memory"),
             onDismiss = { showAdd = false },
             width = 560.dp,
             content = {
@@ -202,23 +213,23 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
                         singleLine = false,
                         minLines = 4,
                         maxLines = 12,
-                        placeholder = "例如：用户是一名 Android 开发者"
+                        placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_the_user_is_an_android_developer")
                     )
                 }
             },
             actions = {
                 TextButton(onClick = { showAdd = false }) {
-                    Text("取消", color = TextSecondary())
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary())
                 }
                 TextButton(onClick = {
                     if (draft.isNotBlank()) {
                         MemoryStore.add(draft.trim())
                         refreshKey++
-                        ToastBus.info("已添加")
+                        ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.added"))
                     }
                     showAdd = false
                 }) {
-                    Text("添加", color = AccentColor(), fontWeight = FontWeight.SemiBold)
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add"), color = AccentColor(), fontWeight = FontWeight.SemiBold)
                 }
             }
         )
@@ -226,9 +237,9 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
 
     pendingDelete?.let { m ->
         ConfirmDialog(
-            title = "删除记忆",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_memory"),
             message = "确定删除这条记忆？\n\n${m.content.take(120)}${if (m.content.length > 120) "…" else ""}",
-            confirmText = "删除",
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
             danger = true,
             onConfirm = {
                 MemoryStore.remove(m.id)
@@ -241,15 +252,15 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
 
     if (showClearConfirm) {
         ConfirmDialog(
-            title = "清空全部记忆",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_all_memories"),
             message = "将删除 ${allMemories.size} 条记忆，此操作不可恢复。是否继续？",
-            confirmText = "清空",
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.clear"),
             danger = true,
             onConfirm = {
                 MemoryStore.clear()
                 refreshKey++
                 showClearConfirm = false
-                ToastBus.info("已清空")
+                ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.cleared"))
             },
             onDismiss = { showClearConfirm = false }
         )
@@ -306,14 +317,14 @@ private fun EmptyMemoryState(isEmpty: Boolean) {
         )
         Spacer(Modifier.height(16.dp))
         Text(
-            if (isEmpty) "暂无记忆" else "无匹配项",
+            if (isEmpty) net.xinkong.furagent.shared.i18n.Localization.t("ui.no_memories_yet") else net.xinkong.furagent.shared.i18n.Localization.t("ui.no_matches_2"),
             fontSize = 15.sp,
             color = TextSecondary()
         )
         if (isEmpty) {
             Spacer(Modifier.height(8.dp))
             Text(
-                "在聊天里对 AI 说「记住我不吃香菜」，它会自动存进来",
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.tell_ai_in_chat_remember_i_don_t_like_cilantro_and_it_saves"),
                 fontSize = 12.sp,
                 color = TextMuted()
             )
@@ -327,6 +338,7 @@ private fun EmptyMemoryState(isEmpty: Boolean) {
 private fun MemoryRow(
     memory: Memory,
     onToggleEnabled: (Boolean) -> Unit,
+    onToggleMode: () -> Unit,
     onOpenSession: () -> Unit,
     onViewDetail: () -> Unit,
     onCopy: () -> Unit,
@@ -363,14 +375,14 @@ private fun MemoryRow(
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                "会话摘要",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_summary"),
                                 fontSize = 10.sp,
                                 color = AccentColor(),
                                 fontWeight = FontWeight.Medium
                             )
                         }
                         Spacer(Modifier.width(6.dp))
-                        Text("点击跳转会话", fontSize = 10.sp, color = TextMuted())
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.tap_to_open_conversation"), fontSize = 10.sp, color = TextMuted())
                     }
                     Spacer(Modifier.height(6.dp))
                 }
@@ -391,12 +403,29 @@ private fun MemoryRow(
                     if (!memory.enabled) {
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "已停用",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.deactivated"),
                             fontSize = 11.sp,
                             color = TextMuted(),
                             fontWeight = FontWeight.Medium
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        net.xinkong.furagent.shared.memory.MemoryPolicy.label(memory.injectMode),
+                        fontSize = 11.sp,
+                        color = if (net.xinkong.furagent.shared.memory.MemoryPolicy
+                                .shouldInject(memory.injectMode)) AccentColor() else TextMuted(),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                TextButton(onClick = onToggleMode, contentPadding = PaddingValues(0.dp)) {
+                    Text(
+                        if (net.xinkong.furagent.shared.memory.MemoryPolicy
+                                .shouldInject(memory.injectMode))
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.switch_to_query_only_saves_tokens") else net.xinkong.furagent.shared.i18n.Localization.t("ui.switch_to_full_injection"),
+                        fontSize = 10.sp
+                    )
                 }
             }
 
@@ -421,21 +450,21 @@ private fun MemoryRow(
                     containerColor = CardColor()
                 ) {
                     DropdownMenuItem(
-                        text = { Text("复制", fontSize = 12.sp, color = TextPrimary()) },
+                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy"), fontSize = 12.sp, color = TextPrimary()) },
                         onClick = { menuOpen = false; onCopy() }
                     )
                     if (isSummary) {
                         DropdownMenuItem(
-                            text = { Text("查看摘要详情", fontSize = 12.sp, color = TextPrimary()) },
+                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.view_summary_details"), fontSize = 12.sp, color = TextPrimary()) },
                             onClick = { menuOpen = false; onViewDetail() }
                         )
                     }
                     DropdownMenuItem(
-                        text = { Text("编辑", fontSize = 12.sp, color = TextPrimary()) },
+                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.edit"), fontSize = 12.sp, color = TextPrimary()) },
                         onClick = { menuOpen = false; onEdit() }
                     )
                     DropdownMenuItem(
-                        text = { Text("删除", fontSize = 12.sp, color = ErrorColor()) },
+                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), fontSize = 12.sp, color = ErrorColor()) },
                         onClick = { menuOpen = false; onDelete() }
                     )
                 }
@@ -451,24 +480,24 @@ private fun SummaryDetailDialog(memory: Memory, onDismiss: () -> Unit) {
     }
 
     GlassDialog(
-        title = "摘要详情",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.summary_details"),
         onDismiss = onDismiss,
         width = 720.dp,
         content = {
             if (detail == null) {
-                Text("这条摘要没有保存详情（可能是旧版本生成的）。", fontSize = 13.sp, color = TextSecondary())
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.this_summary_has_no_saved_details_possibly_from_an_older_ver"), fontSize = 13.sp, color = TextSecondary())
             } else {
                 Column(
                     Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    DetailSection("摘要结果", listOf(memory.content))
-                    DetailSection("高频工具", jsonList(detail, "tools"))
-                    DetailSection("涉及文件", jsonList(detail, "paths"))
-                    DetailSection("执行命令", jsonList(detail, "commands"))
-                    DetailSection("高频词", jsonList(detail, "words"))
-                    DetailSection("喂给模型的 Prompt", listOf(detail.optString("prompt", "")))
-                    DetailSection("模型原始输出", listOf(detail.optString("raw", "")))
+                    DetailSection(net.xinkong.furagent.shared.i18n.Localization.t("ui.summary_result"), listOf(memory.content))
+                    DetailSection(net.xinkong.furagent.shared.i18n.Localization.t("ui.frequent_tools"), jsonList(detail, "tools"))
+                    DetailSection(net.xinkong.furagent.shared.i18n.Localization.t("ui.files_involved"), jsonList(detail, "paths"))
+                    DetailSection(net.xinkong.furagent.shared.i18n.Localization.t("ui.commands_run"), jsonList(detail, "commands"))
+                    DetailSection(net.xinkong.furagent.shared.i18n.Localization.t("ui.frequent_words"), jsonList(detail, "words"))
+                    DetailSection(net.xinkong.furagent.shared.i18n.Localization.t("ui.prompt_fed_to_the_model"), listOf(detail.optString("prompt", "")))
+                    DetailSection(net.xinkong.furagent.shared.i18n.Localization.t("ui.raw_model_output"), listOf(detail.optString("raw", "")))
                     Text(
                         "共 ${detail.optInt("messageCount", 0)} 条消息参与统计",
                         fontSize = 11.sp, color = TextMuted()
@@ -478,7 +507,7 @@ private fun SummaryDetailDialog(memory: Memory, onDismiss: () -> Unit) {
         },
         actions = {
             TextButton(onClick = onDismiss) {
-                Text("关闭", color = AccentColor(), fontWeight = FontWeight.SemiBold)
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.close"), color = AccentColor(), fontWeight = FontWeight.SemiBold)
             }
         }
     )
@@ -494,7 +523,7 @@ private fun DetailSection(title: String, items: List<String>) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = AccentColor())
         if (items.isEmpty()) {
-            Text("（无）", fontSize = 12.sp, color = TextMuted())
+            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.none"), fontSize = 12.sp, color = TextMuted())
         } else {
             items.forEach { item ->
                 Box(

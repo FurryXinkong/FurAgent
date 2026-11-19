@@ -123,6 +123,7 @@ object UiTreeFormatter {
         if (q.textRegex.isNotBlank()) parts.add("regex=${q.textRegex}")
         if (q.className.isNotBlank()) parts.add("class=${q.className}")
         if (q.resourceId.isNotBlank()) parts.add("id=${q.resourceId}")
+        if (q.packageName.isNotBlank()) parts.add("pkg=${q.packageName}")
         q.clickable?.let { parts.add("clickable=$it") }
         q.editable?.let { parts.add("editable=$it") }
         q.scrollable?.let { parts.add("scrollable=$it") }

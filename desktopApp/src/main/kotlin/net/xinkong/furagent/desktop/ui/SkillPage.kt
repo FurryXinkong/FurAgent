@@ -38,7 +38,8 @@ import net.xinkong.furagent.shared.skill.SkillTools
 @Composable
 fun SkillPage(
     disabledTools: Set<String>,
-    onDisabledToolsChange: (Set<String>) -> Unit
+    onDisabledToolsChange: (Set<String>) -> Unit,
+    embedded: Boolean = false
 ) {
     var refreshKey by remember { mutableIntStateOf(0) }
     var searchText by remember { mutableStateOf("") }
@@ -79,20 +80,20 @@ fun SkillPage(
     val enabledCount = skills.count { configs[it.name]?.enabled ?: true }
 
     Column(Modifier.fillMaxSize()) {
-        PageTitleBar(
-            title = "自定义脚本",
-            subtitle = "共 ${skills.size} 个 · $enabledCount 个启用 · 让 AI 调用你写的 Python 脚本",
+        if (!embedded) PageTitleBar(
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.custom_scripts"),
+            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.p_total_p_enabled_lets_ai_call_your_python_scripts_p2", skills.size, enabledCount),
             actions = {
                 SecondaryButton(
-                    text = "从示例创建",
+                    text = net.xinkong.furagent.shared.i18n.Localization.t("ui.create_from_example"),
                     icon = Icons.Default.ContentCopy
                 ) { createExample() }
                 SecondaryButton(
-                    text = "打开脚本目录",
+                    text = net.xinkong.furagent.shared.i18n.Localization.t("ui.open_scripts_directory"),
                     icon = Icons.Default.FolderOpen
                 ) { SkillRunBus.openDir(rootDir.absolutePath) }
                 SecondaryButton(
-                    text = "重新扫描",
+                    text = net.xinkong.furagent.shared.i18n.Localization.t("ui.rescan"),
                     icon = Icons.Default.Refresh
                 ) { refreshKey++ }
             }
@@ -111,7 +112,7 @@ fun SkillPage(
                     GlassTextField(
                         value = searchText,
                         onValueChange = { searchText = it },
-                        placeholder = "搜索脚本名或说明",
+                        placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.search_script_names_or_descriptions"),
                         leadingIcon = Icons.Default.Search,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -202,10 +203,10 @@ private fun BrokenSection(broken: List<BrokenSkill>, onRefresh: () -> Unit) {
                 color = TextPrimary(),
                 modifier = Modifier.weight(1f)
             )
-            SecondaryButton(text = "全部清理") { confirmClearAll = true }
+            SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.clean_all")) { confirmClearAll = true }
         }
         Spacer(Modifier.height(4.dp))
-        HintText("这些脚本有 Python 语法错误或无法解析，AI 无法使用。")
+        HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.these_scripts_have_python_syntax_errors_and_cannot_be_used_b"))
         Spacer(Modifier.height(12.dp))
 
         broken.forEachIndexed { idx, b ->
@@ -216,10 +217,10 @@ private fun BrokenSection(broken: List<BrokenSkill>, onRefresh: () -> Unit) {
 
     if (confirmClearAll) {
         ConfirmDialog(
-            title = "清理全部无效脚本",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.clean_all_invalid_scripts"),
             message = "将删除以下 ${broken.size} 个脚本文件，无法恢复：\n\n" +
                     broken.joinToString("\n") { "· ${it.fileName}（${it.reason}）" },
-            confirmText = "全部删除",
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_all"),
             danger = true,
             onConfirm = {
                 confirmClearAll = false
@@ -252,14 +253,14 @@ private fun BrokenRow(b: BrokenSkill, onDeleted: () -> Unit) {
             Text(b.reason, fontSize = 11.sp, color = WarningColor())
         }
         Spacer(Modifier.width(10.dp))
-        DangerButton(text = "清理") { pending = true }
+        DangerButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.clean_up")) { pending = true }
     }
 
     if (pending) {
         ConfirmDialog(
-            title = "清理无效脚本",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.clean_invalid_scripts"),
             message = "将删除：\n\n${b.file.absolutePath}\n\n原因：${b.reason}",
-            confirmText = "删除",
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
             danger = true,
             onConfirm = {
                 pending = false
@@ -287,24 +288,24 @@ private fun EmptySkillState(onRefresh: () -> Unit) {
         )
         Spacer(Modifier.height(16.dp))
         Text(
-            "还没有自定义脚本",
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.no_custom_scripts_yet"),
             fontSize = 15.sp,
             color = TextSecondary()
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "跟 AI 说「做个脚本，以后都用这个流程」就能创建",
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.tell_ai_make_a_script_for_this_workflow_to_create_one"),
             fontSize = 12.sp,
             color = TextMuted()
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "或直接把 .py 放进脚本目录（头部写 NAME / DESCRIPTION / PARAMS）",
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.or_drop_a_py_into_the_scripts_folder_with_name_description_p"),
             fontSize = 12.sp,
             color = TextMuted()
         )
         Spacer(Modifier.height(20.dp))
-        PrimaryButton(text = "已放好了，重新扫描", icon = Icons.Default.Refresh) { onRefresh() }
+        PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.placed_it_scan_again"), icon = Icons.Default.Refresh) { onRefresh() }
     }
 }
 
@@ -358,7 +359,7 @@ private fun SkillCard(
                     )
                     if (isRunning) {
                         Spacer(Modifier.width(8.dp))
-                        Text("执行中", fontSize = 11.sp, color = AccentColor())
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.running"), fontSize = 11.sp, color = AccentColor())
                     }
                     if (!enabled) {
                         Spacer(Modifier.width(8.dp))
@@ -369,7 +370,7 @@ private fun SkillCard(
                                 .padding(horizontal = 6.dp, vertical = 1.dp)
                         ) {
                             Text(
-                                "已禁用",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.disabled_2"),
                                 fontSize = 9.sp,
                                 color = TextMuted(),
                                 fontWeight = FontWeight.Medium
@@ -378,11 +379,11 @@ private fun SkillCard(
                     }
                     if (meta.params.isNotEmpty()) {
                         Spacer(Modifier.width(8.dp))
-                        Text("${meta.params.size} 个参数", fontSize = 11.sp, color = TextMuted())
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.p_parameters_p1", meta.params.size), fontSize = 11.sp, color = TextMuted())
                     }
                     if (meta.configSpec.isNotEmpty()) {
                         Spacer(Modifier.width(8.dp))
-                        Text("${meta.configSpec.size} 个配置项", fontSize = 11.sp, color = TextMuted())
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.p_config_items_p1", meta.configSpec.size), fontSize = 11.sp, color = TextMuted())
                     }
                 }
                 if (meta.description.isNotBlank()) {
@@ -419,14 +420,14 @@ private fun SkillCard(
             Spacer(Modifier.width(8.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SecondaryButton(text = "详情") { showInfo = true }
-                SecondaryButton(text = "配置") { showConfig = true }
+                SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.details")) { showInfo = true }
+                SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.configure")) { showConfig = true }
                 SecondaryButton(
-                    text = "试运行",
+                    text = net.xinkong.furagent.shared.i18n.Localization.t("ui.dry_run"),
                     icon = Icons.Default.PlayArrow,
                     enabled = !isRunning
                 ) { showRun = true }
-                DangerButton(text = "删除", enabled = !isRunning) { pendingDelete = true }
+                DangerButton(text = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"), enabled = !isRunning) { pendingDelete = true }
             }
         }
     }
@@ -461,11 +462,11 @@ private fun SkillCard(
 
     if (pendingDelete) {
         ConfirmDialog(
-            title = "删除脚本",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_script"),
             message = "将删除脚本文件，无法恢复：\n\n" +
                     "${meta.file.absolutePath}\n\n" +
                     "脚本名：${meta.name}",
-            confirmText = "删除",
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
             danger = true,
             onConfirm = {
                 pendingDelete = false
@@ -480,14 +481,14 @@ private fun SkillCard(
 
 private fun buildSkillInfo(meta: SkillMeta, config: SkillConfig): String {
     val sb = StringBuilder()
-    sb.append("说明：").append(meta.description.ifBlank { "(无)" }).append("\n")
-    sb.append("文件：").append(meta.file.absolutePath).append("\n")
-    sb.append("配置文件：").append(SkillStore.configFile(meta.name).absolutePath).append("\n")
-    sb.append("工具名：").append(SkillStore.TOOL_PREFIX).append(meta.name).append("\n")
-    sb.append("启用：").append(if (config.enabled) "是" else "否").append("\n")
-    sb.append("超时：").append(SkillStore.effectiveTimeout(meta, config)).append(" 秒\n")
+    sb.append(net.xinkong.furagent.shared.i18n.Localization.t("ui.description")).append(meta.description.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.none_2") }).append("\n")
+    sb.append(net.xinkong.furagent.shared.i18n.Localization.t("ui.file_3")).append(meta.file.absolutePath).append("\n")
+    sb.append(net.xinkong.furagent.shared.i18n.Localization.t("ui.config_file")).append(SkillStore.configFile(meta.name).absolutePath).append("\n")
+    sb.append(net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_name")).append(SkillStore.TOOL_PREFIX).append(meta.name).append("\n")
+    sb.append(net.xinkong.furagent.shared.i18n.Localization.t("ui.enabled")).append(if (config.enabled) "是" else "否").append("\n")
+    sb.append(net.xinkong.furagent.shared.i18n.Localization.t("ui.timeout")).append(SkillStore.effectiveTimeout(meta, config)).append(" 秒\n")
     if (meta.params.isEmpty()) {
-        sb.append("参数：无")
+        sb.append(net.xinkong.furagent.shared.i18n.Localization.t("ui.parameters_none"))
     } else {
         sb.append("参数：\n")
         meta.params.forEach { (k, p) ->
@@ -549,17 +550,17 @@ private fun SkillConfigDialog(
     var saving by remember { mutableStateOf(false) }
 
     GlassDialog(
-        title = "配置 ${meta.name}",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.configure_p_p1", meta.name),
         onDismiss = onDismiss,
         width = 520.dp,
         content = {
             Column(Modifier.fillMaxWidth()) {
-                HintText("这些值存在 ${SkillStore.configFile(meta.name).name}，运行时自动传给脚本。")
+                HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.these_values_are_stored_in_p_and_passed_to_the_script_at_run_p1", SkillStore.configFile(meta.name).name))
                 Spacer(Modifier.height(16.dp))
 
                 if (keys.isEmpty()) {
                     Text(
-                        "该脚本没有声明配置项（头部没有 CONFIG）。",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.this_script_declares_no_config_items_no_config_in_the_header"),
                         fontSize = 13.sp,
                         color = TextSecondary()
                     )
@@ -576,7 +577,7 @@ private fun SkillConfigDialog(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    (spec?.type ?: "string") + if (spec?.secret == true) " · 敏感" else "",
+                                    (spec?.type ?: "string") + if (spec?.secret == true) net.xinkong.furagent.shared.i18n.Localization.t("ui.sensitive_2") else "",
                                     fontSize = 11.sp,
                                     color = TextMuted()
                                 )
@@ -613,7 +614,7 @@ private fun SkillConfigDialog(
                                 }
                                 GlassTextField(
                                     value = shown,
-                                    placeholder = "未配置",
+                                    placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.not_configured"),
                                     monospace = true,
                                     visualTransformation = if (revealed) VisualTransformation.None
                                         else PasswordVisualTransformation(),
@@ -630,7 +631,7 @@ private fun SkillConfigDialog(
                                         ) {
                                             Icon(
                                                 if (revealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                contentDescription = if (revealed) "隐藏" else "显示",
+                                                contentDescription = if (revealed) net.xinkong.furagent.shared.i18n.Localization.t("ui.hide") else net.xinkong.furagent.shared.i18n.Localization.t("ui.show"),
                                                 tint = TextSecondary(),
                                                 modifier = Modifier.size(16.dp)
                                             )
@@ -642,7 +643,7 @@ private fun SkillConfigDialog(
                                 GlassTextField(
                                     value = values[k] ?: "",
                                     placeholder = when {
-                                        spec?.type == "integer" || spec?.type == "number" -> "数字"
+                                        spec?.type == "integer" || spec?.type == "number" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.number")
                                         else -> ""
                                     },
                                     onValueChange = { values[k] = it }
@@ -655,15 +656,15 @@ private fun SkillConfigDialog(
                 Spacer(Modifier.height(4.dp))
                 GlassTextField(
                     value = timeoutText,
-                    label = "超时（秒，留空用脚本默认 ${meta.timeout}s）",
+                    label = net.xinkong.furagent.shared.i18n.Localization.t("ui.timeout_seconds_blank_uses_script_default_p_s_p1_2", meta.timeout),
                     placeholder = meta.timeout.toString(),
                     onValueChange = { timeoutText = it }
                 )
             }
         },
         actions = {
-            SecondaryButton(text = "取消", onClick = onDismiss)
-            PrimaryButton(text = "保存", loading = saving) {
+            SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"), onClick = onDismiss)
+            PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("common.save"), loading = saving) {
                 // 组装新配置：敏感项留空则保留原值
                 val newValues = LinkedHashMap<String, Any?>()
                 keys.forEach { k ->
@@ -712,15 +713,15 @@ private fun SkillRunDialog(
     var confirming by remember { mutableStateOf(false) }
 
     GlassDialog(
-        title = "试运行 ${meta.name}",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.dry_run_p_p1", meta.name),
         onDismiss = onDismiss,
         content = {
             Column(Modifier.fillMaxWidth()) {
-                HintText("填写参数后执行。执行会真实运行脚本，请确认脚本行为可控。")
+                HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.fill_in_parameters_before_running_this_actually_executes_the"))
                 Spacer(Modifier.height(16.dp))
 
                 if (meta.params.isEmpty()) {
-                    Text("该脚本无需参数", fontSize = 13.sp, color = TextSecondary())
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.this_script_needs_no_parameters"), fontSize = 13.sp, color = TextSecondary())
                 } else {
                     meta.params.forEach { (k, p) ->
                         Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
@@ -733,7 +734,7 @@ private fun SkillRunDialog(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    p.type + if (p.required) " · 必填" else "",
+                                    p.type + if (p.required) net.xinkong.furagent.shared.i18n.Localization.t("ui.required_3") else "",
                                     fontSize = 11.sp,
                                     color = TextMuted()
                                 )
@@ -767,7 +768,7 @@ private fun SkillRunDialog(
                             } else {
                                 GlassTextField(
                                     value = values[k] ?: "",
-                                    placeholder = if (p.type == "string") "" else "数字",
+                                    placeholder = if (p.type == "string") "" else net.xinkong.furagent.shared.i18n.Localization.t("ui.number"),
                                     onValueChange = { values[k] = it }
                                 )
                             }
@@ -777,8 +778,8 @@ private fun SkillRunDialog(
             }
         },
         actions = {
-            SecondaryButton(text = "取消", onClick = onDismiss)
-            PrimaryButton(text = "执行", icon = Icons.Default.PlayArrow) {
+            SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"), onClick = onDismiss)
+            PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.run"), icon = Icons.Default.PlayArrow) {
                 // 二次确认受 requireConfirmSkill 控制
                 if (requireConfirm) {
                     confirming = true
@@ -792,11 +793,11 @@ private fun SkillRunDialog(
 
     if (confirming) {
         ConfirmDialog(
-            title = "确认执行脚本",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_script_execution"),
             message = "将运行：${meta.file.absolutePath}\n\n" +
-                    if (meta.params.isEmpty()) "无参数"
+                    if (meta.params.isEmpty()) net.xinkong.furagent.shared.i18n.Localization.t("ui.no_parameters")
                     else meta.params.keys.joinToString("\n") { k -> "$k = ${values[k].orEmpty()}" },
-            confirmText = "执行",
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.run"),
             danger = true,
             onConfirm = {
                 confirming = false

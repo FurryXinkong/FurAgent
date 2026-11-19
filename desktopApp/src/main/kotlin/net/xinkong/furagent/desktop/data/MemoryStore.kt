@@ -2,8 +2,6 @@ package net.xinkong.furagent.desktop.data
 
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.shared.util.FileRecovery
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.util.*
 
@@ -11,12 +9,16 @@ data class Memory(
     val id: String,
     val content: String,
     val createdAt: Long,
+    /** 信息时点（日期字符串，YYYY/YYYY-MM/YYYY-MM-DD）：空串表示未标注，退化用 createdAt。 */
+    val observedAt: String = "",
     /**
      * 是否注入 system prompt。
      * 新建的记忆默认 true；用户可在记忆列表手动关闭某条。
      * 反序列化时默认 true，保证旧数据不丢失。
      */
     val enabled: Boolean = true,
+    /** 注入模式：always=每轮常驻，query=只进检索索引不常驻。缺省按 always 兼容旧数据。 */
+    val injectMode: String = net.xinkong.furagent.shared.memory.MemoryPolicy.MODE_ALWAYS,
     /**
      * 会话摘要专用：来源会话 id。
      * 普通记忆为空串；会话摘要填对应 sessionId，用于幂等覆盖。
@@ -31,10 +33,13 @@ data class Memory(
 )
 
 object MemoryStore {
+    private const val MAX_ENTRY_CHARS = 180
+    private const val MAX_PROMPT_CHARS = 3600
+
     // 原先硬上限 200 条，超出后 takeLast 会静默丢弃最旧的普通记忆。
     // 记忆是用户资产，改为不设上限（条目本身很小，检索直接读文件）。
 
-    private fun file(): File = File(DesktopPaths.rootDir(), "memory.json")
+    private fun file(): File = File(DesktopPaths.dataDir(), "memory.json")
 
     // 内存缓存：避免每次操作都读盘解析 JSON
     @Volatile private var cachedMemories: List<Memory>? = null
@@ -93,33 +98,24 @@ object MemoryStore {
     /** 实际的磁盘读取逻辑（从原 list() 拆出）。 */
     private fun loadFromDisk(f: File): List<Memory> {
         return try {
-            val arr = JSONArray(f.readText(Charsets.UTF_8))
-            val out = mutableListOf<Memory>()
-            var skipped = 0
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i)
-                if (o == null) {
-                    skipped++
-                    continue
-                }
-                try {
-                    out.add(Memory(
-                        id = o.optString("id", ""),
-                        content = o.optString("content", ""),
-                        createdAt = o.optLong("createdAt"),
-                        enabled = o.optBoolean("enabled", true),
-                        sessionId = o.optString("sessionId", ""),
-                        summaryDetail = o.optString("summaryDetail", "")
-                    ))
-                } catch (e: Exception) {
-                    skipped++
-                    DesktopLogger.warn("Memory", "memory[$i] 解析失败，已跳过：${e.message}")
-                }
+            // 工程包 A：字段解析统一走 MemoryRepository；空 id 与 Android 一致生成 UUID，
+            // 双端行为收敛。平台层只保留缓存 / 损坏备份 / I/O。
+            val repo = net.xinkong.furagent.shared.memory.MemoryRepository
+            repo.parse(
+                text = f.readText(Charsets.UTF_8),
+                emptyIdFactory = { UUID.randomUUID().toString() },
+            ).map { rec ->
+                Memory(
+                    id = rec.id,
+                    content = rec.content,
+                    createdAt = rec.createdAt,
+                    observedAt = rec.observedAt,
+                    enabled = rec.enabled,
+                    injectMode = rec.injectMode,
+                    sessionId = rec.sessionId,
+                    summaryDetail = rec.summaryDetail
+                )
             }
-            if (skipped > 0) {
-                DesktopLogger.warn("Memory", "已跳过 $skipped 条异常记忆，保留 ${out.size} 条")
-            }
-            out.sortedBy { it.createdAt }
         } catch (e: Exception) {
             DesktopLogger.error(
                 "Memory",
@@ -135,15 +131,19 @@ object MemoryStore {
         return list().filter { it.content.lowercase().contains(q) }
     }
 
-    fun add(content: String): Memory = synchronized(writeLock) {
+    fun add(content: String, injectMode: String? = null, observedAt: String = ""): Memory = synchronized(writeLock) {
         val current = list().toMutableList()
         // 重复内容不删除旧条目，避免已有记忆位置变化。
         current.firstOrNull { it.content == content }?.let { return it }
+        val policy = net.xinkong.furagent.shared.memory.MemoryPolicy
+        val mode = injectMode?.let { policy.normalize(it) } ?: policy.autoMode(content)
         val m = Memory(
             id = UUID.randomUUID().toString(),
             content = content,
             createdAt = System.currentTimeMillis(),
-            enabled = true // 新建默认开启
+            observedAt = observedAt,
+            enabled = true, // 新建默认开启
+            injectMode = mode
         )
         // 追加到尾部
         current.add(m)
@@ -173,6 +173,62 @@ object MemoryStore {
             save(current)
         }
         return added
+    }
+
+    // ---------------- 备份恢复（阶段 0 · BUG-1） ----------------
+
+    private fun toBackupEntry(m: Memory) = net.xinkong.furagent.shared.memory.MemoryBackup.Entry(
+        id = m.id,
+        content = m.content,
+        createdAt = m.createdAt,
+        observedAt = m.observedAt,
+        enabled = m.enabled,
+        injectMode = m.injectMode,
+        sessionId = m.sessionId,
+        summaryDetail = m.summaryDetail
+    )
+
+    private fun fromBackupEntry(e: net.xinkong.furagent.shared.memory.MemoryBackup.Entry): Memory {
+        val policy = net.xinkong.furagent.shared.memory.MemoryPolicy
+        return Memory(
+            id = e.id.ifBlank { UUID.randomUUID().toString() },
+            content = e.content,
+            createdAt = e.createdAt,
+            observedAt = e.observedAt,
+            enabled = e.enabled,
+            // 旧版备份缺 injectMode 时，按与 load 一致的旧数据规则即时归类。
+            injectMode = if (e.injectMode.isBlank())
+                policy.autoMode(e.content, e.sessionId)
+            else policy.normalize(e.injectMode),
+            sessionId = e.sessionId,
+            summaryDetail = e.summaryDetail
+        )
+    }
+
+    /** 备份导出的记忆数组：全字段序列化，与 memory.json / Android 端契约一致。 */
+    fun backupEntries(): List<net.xinkong.furagent.shared.memory.MemoryBackup.Entry> =
+        list().map { toBackupEntry(it) }
+
+    /**
+     * 备份恢复的唯一入口：保留 id / enabled / injectMode / sessionId / summaryDetail。
+     *
+     * @param replaceExisting true=清空后整体恢复；false=合并导入，走 [MemoryBackup.merge] 冲突策略：
+     *   同 id 同内容跳过、同 id 不同内容保留本地、无 id 才生成新 id。
+     */
+    fun restoreAll(
+        entries: List<net.xinkong.furagent.shared.memory.MemoryBackup.Entry>,
+        replaceExisting: Boolean
+    ): Int = synchronized(writeLock) {
+        val backup = net.xinkong.furagent.shared.memory.MemoryBackup
+        val finalEntries = if (replaceExisting) {
+            entries.map { if (it.id.isBlank()) it.copy(id = UUID.randomUUID().toString()) else it }
+        } else {
+            val local = list().map { toBackupEntry(it) }
+            backup.merge(local, entries) { UUID.randomUUID().toString() }.entries
+        }
+        val restored = finalEntries.map { fromBackupEntry(it) }
+        save(restored)
+        restored.size
     }
 
     fun update(id: String, newContent: String) = synchronized(writeLock) {
@@ -228,12 +284,26 @@ object MemoryStore {
             content = content,
             createdAt = System.currentTimeMillis(),
             enabled = true,
+            // 会话摘要只进检索索引，不常驻 prompt。
+            injectMode = net.xinkong.furagent.shared.memory.MemoryPolicy.MODE_QUERY,
             sessionId = sessionId,
             summaryDetail = detail
         )
         current.add(m)
         save(current)
         return m
+    }
+
+    /** 修改一条记忆的注入模式。返回是否真的改了。 */
+    fun setMode(id: String, mode: String): Boolean = synchronized(writeLock) {
+        val policy = net.xinkong.furagent.shared.memory.MemoryPolicy
+        val next = policy.normalize(mode)
+        val current = list().toMutableList()
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx < 0 || current[idx].injectMode == next) return@synchronized false
+        current[idx] = current[idx].copy(injectMode = next)
+        save(current)
+        true
     }
 
     /**
@@ -261,21 +331,21 @@ object MemoryStore {
 
     private fun save(list: List<Memory>) {
         try {
-            val arr = JSONArray()
-            list.forEach {
-                arr.put(JSONObject().apply {
-                    put("id", it.id)
-                    put("content", it.content)
-                    put("createdAt", it.createdAt)
-                    // 序列化 enabled
-                    put("enabled", it.enabled)
-                    // 序列化 sessionId（普通记忆为空串）
-                    if (it.sessionId.isNotBlank()) put("sessionId", it.sessionId)
-                    // 序列化 summaryDetail（普通记忆为空串）
-                    if (it.summaryDetail.isNotBlank()) put("summaryDetail", it.summaryDetail)
-                })
+            // 工程包 A：序列化统一走 MemoryRepository，保证双端字段名一致。
+            val repo = net.xinkong.furagent.shared.memory.MemoryRepository
+            val records = list.map {
+                net.xinkong.furagent.shared.memory.MemoryRecord(
+                    id = it.id,
+                    content = it.content,
+                    createdAt = it.createdAt,
+                    observedAt = it.observedAt,
+                    enabled = it.enabled,
+                    injectMode = it.injectMode,
+                    sessionId = it.sessionId,
+                    summaryDetail = it.summaryDetail
+                )
             }
-            atomicWrite(file(), arr.toString())
+            atomicWrite(file(), repo.serialize(records))
             // 缓存同步 写盘成功后立即更新缓存，避免下次 list() 再读盘。
             // 用写入后的时间戳作为 mtime（atomicWrite 可能跨线程，取当前时间兜底）。
             synchronized(cacheLock) {
@@ -295,39 +365,29 @@ object MemoryStore {
      *
      * 缓存关键 取最近 maxEntries 条（list() 已按 createdAt 升序，故取尾部）。
      */
-    fun toPromptString(maxEntries: Int = 20): String {
-        val enabledList = list().filter { it.enabled }
-        if (enabledList.isEmpty()) return ""
-        val list = if (enabledList.size > maxEntries) {
-            enabledList.takeLast(maxEntries)
-        } else {
-            enabledList
+    fun toPromptString(maxEntries: Int = 20, query: String = ""): String {
+        // 工程包 C：渲染委托给 shared LegacyPromptAdapter，双端共用一套分组/预算语义。
+        val records = list().map {
+            net.xinkong.furagent.shared.memory.MemoryRecord(
+                id = it.id, content = it.content, createdAt = it.createdAt,
+                observedAt = it.observedAt,
+                enabled = it.enabled, injectMode = it.injectMode, sessionId = it.sessionId,
+                summaryDetail = it.summaryDetail
+            )
         }
-        // 三层记忆：用户长期信息 / 项目工作区笔记 / 近期工作日志。
-        // 旧数据没有前缀一律归入用户信息，不破坏存量。
-        val user = mutableListOf<String>()
-        val project = mutableListOf<String>()
-        val daily = mutableListOf<String>()
-        list.forEach {
-            when {
-                it.content.startsWith("[项目]") -> project.add(it.content.removePrefix("[项目]").trim())
-                it.content.startsWith("[日志]") -> daily.add(it.content.removePrefix("[日志]").trim())
-                else -> user.add(it.content)
-            }
-        }
-        val sb = StringBuilder()
-        if (user.isNotEmpty()) {
-            sb.append("已知关于用户的信息：\n")
-            user.forEach { sb.append("- $it\n") }
-        }
-        if (project.isNotEmpty()) {
-            sb.append("\n项目 / 工作区笔记：\n")
-            project.forEach { sb.append("- $it\n") }
-        }
-        if (daily.isNotEmpty()) {
-            sb.append("\n近期工作日志：\n")
-            daily.forEach { sb.append("- $it\n") }
-        }
-        return sb.toString().trim()
+        val verification = net.xinkong.furagent.shared.memory.MemoryVerification.read(DesktopPaths.dataDir())
+        val eligible = net.xinkong.furagent.shared.context.LegacyPromptAdapter.eligibleAlways(records, verification)
+        if (eligible.isEmpty()) return ""
+
+        val hits = if (query.isNotBlank()) {
+            try {
+                val ki = net.xinkong.furagent.shared.knowledge.KnowledgeIndex
+                ki.search(DesktopPaths.dataDir(), query, maxEntries, setOf(ki.SCOPE_MEMORY))
+                    .map { it.id.substringBefore('#') }
+            } catch (_: Exception) { emptyList() }
+        } else emptyList()
+
+        return net.xinkong.furagent.shared.context.LegacyPromptAdapter
+            .render(eligible, maxEntries, query, hits).text
     }
 }

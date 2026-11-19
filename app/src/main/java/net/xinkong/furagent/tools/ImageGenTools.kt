@@ -1,7 +1,9 @@
 package net.xinkong.furagent.tools
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.data.AppSettings
@@ -72,6 +74,9 @@ object ImageGenTools {
                     "已生成图片：$savePath（${result.bytes / 1024}KB）$extra"
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 AgentLogger.log(
                     "ERR",
                     "生图失败：${e.javaClass.simpleName}: ${e.message}"
@@ -91,7 +96,7 @@ object ImageGenTools {
         // 用 outputDir 而非直接 File(SDCARD_PATH, ...)：
         // 分区存储 / 无存储权限时 mkdirs() 静默失败，后续写入抛 FileNotFoundException，
         // 报错完全看不出是权限问题。outputDir 会自动回退到 app 私有目录。
-        val defaultDir = outputDir(context, "images")
+        val defaultDir = AndroidPaths.imagesDir(context)
         val name = raw.trim()
         if (name.isBlank()) {
             defaultDir.mkdirs()

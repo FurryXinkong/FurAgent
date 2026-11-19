@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package net.xinkong.furagent.ui.pages
 
 import android.Manifest
@@ -71,8 +69,8 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
         steps.add(
             OnboardingStep(
                 key = "notification",
-                title = "通知权限",
-                description = "定时任务触发时弹通知提醒，AI 完成任务时也能及时告知你。",
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.notification_permission"),
+                description = net.xinkong.furagent.shared.i18n.Localization.t("ui.notifications_on_schedule_triggers_and_when_ai_finishes_a_ta"),
                 icon = Icons.Default.Notifications,
                 type = StepType.RUNTIME,
                 runtimePermission = Manifest.permission.POST_NOTIFICATIONS,
@@ -81,7 +79,7 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
                         context, Manifest.permission.POST_NOTIFICATIONS
                     ) == PackageManager.PERMISSION_GRANTED
                 },
-                skipHint = "想改通知权限：系统设置 → 应用 → FurAgent → 通知",
+                skipHint = net.xinkong.furagent.shared.i18n.Localization.t("ui.to_change_notification_permission_system_settings_apps_furag"),
             )
         )
     }
@@ -92,15 +90,15 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
         steps.add(
             OnboardingStep(
                 key = "local_network",
-                title = "本地网络权限",
-                description = "Android 17 起访问局域网需要该权限：连接电脑、远程唤醒、本地文件传输都依赖它。",
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.local_network_permission"),
+                description = net.xinkong.furagent.shared.i18n.Localization.t("ui.android_17_requires_this_for_lan_access_pc_connection_remote"),
                 icon = Icons.Default.Wifi,
                 type = StepType.RUNTIME,
                 runtimePermission = net.xinkong.furagent.system.LocalNetworkPermission.PERMISSION,
                 grantedCheck = {
                     net.xinkong.furagent.system.LocalNetworkPermission.isGranted(context)
                 },
-                skipHint = "想开本地网络权限：系统设置 → 应用 → FurAgent → 权限 → 附近的设备",
+                skipHint = net.xinkong.furagent.shared.i18n.Localization.t("ui.to_enable_local_network_access_system_settings_apps_furagent"),
             )
         )
     }
@@ -109,8 +107,8 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
     steps.add(
         OnboardingStep(
             key = "location",
-            title = "定位权限",
-            description = "get_location 工具需要定位权限，才能读取你当前的位置。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.location_permission"),
+            description = net.xinkong.furagent.shared.i18n.Localization.t("ui.the_get_location_tool_needs_location_permission_to_read_your"),
             icon = Icons.Default.LocationOn,
             type = StepType.RUNTIME,
             runtimePermission = Manifest.permission.ACCESS_FINE_LOCATION,
@@ -122,7 +120,7 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
                             context, Manifest.permission.ACCESS_COARSE_LOCATION
                         ) == PackageManager.PERMISSION_GRANTED
             },
-            skipHint = "想改定位权限：系统设置 → 应用 → FurAgent → 权限 → 位置信息",
+            skipHint = net.xinkong.furagent.shared.i18n.Localization.t("ui.to_change_location_permission_system_settings_apps_furagent"),
         )
     )
 
@@ -130,8 +128,8 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
     steps.add(
         OnboardingStep(
             key = "overlay",
-            title = "悬浮窗权限",
-            description = "开启后可使用悬浮球（随时唤起对话）和后台启动应用。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.overlay_permission"),
+            description = net.xinkong.furagent.shared.i18n.Localization.t("ui.enables_the_floating_bubble_summon_chat_anytime_and_backgrou"),
             icon = Icons.Default.BubbleChart,
             type = StepType.SETTINGS,
             grantedCheck = { Settings.canDrawOverlays(context) },
@@ -146,7 +144,7 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
                     AgentLogger.log("SYS", "打开悬浮窗权限设置失败：${e.message}")
                 }
             },
-            skipHint = "想开悬浮窗权限：系统设置 → 应用 → FurAgent → 显示在其他应用上层",
+            skipHint = net.xinkong.furagent.shared.i18n.Localization.t("ui.to_enable_overlay_permission_system_settings_apps_furagent_d"),
         )
     )
 
@@ -155,8 +153,8 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
         steps.add(
             OnboardingStep(
                 key = "file_access",
-                title = "文件访问权限",
-                description = "让 AI 读写 /sdcard 下的文件（截图、下载、生成媒体等）。",
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.file_access_permission"),
+                description = net.xinkong.furagent.shared.i18n.Localization.t("ui.let_ai_read_write_files_under_sdcard_screenshots_downloads_g"),
                 icon = Icons.Default.Folder,
                 type = StepType.SETTINGS,
                 grantedCheck = {
@@ -181,7 +179,7 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
                         AgentLogger.log("SYS", "打开文件访问权限设置失败：${e.message}")
                     }
                 },
-                skipHint = "想开文件访问权限：系统设置 → 应用 → FurAgent → 所有文件访问权限",
+                skipHint = net.xinkong.furagent.shared.i18n.Localization.t("ui.to_enable_file_access_system_settings_apps_furagent_all_file"),
             )
         )
     }
@@ -190,8 +188,8 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
     steps.add(
         OnboardingStep(
             key = "notification_listener",
-            title = "通知使用权",
-            description = "读取手机当前播放的音乐 / 播客、系统通知（media_session / notifications 工具需要）。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.notification_access"),
+            description = net.xinkong.furagent.shared.i18n.Localization.t("ui.read_currently_playing_music_podcasts_and_system_notificatio"),
             icon = Icons.Default.NotificationsActive,
             type = StepType.SETTINGS,
             grantedCheck = {
@@ -221,7 +219,7 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
                     AgentLogger.log("SYS", "打开通知使用权设置失败：${e.message}")
                 }
             },
-            skipHint = "想开通知使用权：系统设置 → 通知 → 通知使用权 → FurAgent",
+            skipHint = net.xinkong.furagent.shared.i18n.Localization.t("ui.to_enable_notification_access_system_settings_notifications"),
         )
     )
 
@@ -229,8 +227,8 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
     steps.add(
         OnboardingStep(
             key = "accessibility",
-            title = "屏幕控制（无障碍）",
-            description = "让 AI 直接读取屏幕 UI 元素并操作，无需截图，Token 消耗低。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.screen_control_accessibility"),
+            description = net.xinkong.furagent.shared.i18n.Localization.t("ui.let_ai_read_and_operate_screen_ui_elements_directly_without"),
             icon = Icons.Default.TouchApp,
             type = StepType.SETTINGS,
             grantedCheck = { ScreenAccessibilityService.isEnabledInSettings(context) },
@@ -243,7 +241,7 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
                     AgentLogger.log("SYS", "打开无障碍设置失败：${e.message}")
                 }
             },
-            skipHint = "想开屏幕控制：系统设置 → 无障碍 → 已安装的服务 → FurAgent 屏幕控制",
+            skipHint = net.xinkong.furagent.shared.i18n.Localization.t("ui.to_enable_screen_control_system_settings_accessibility_insta"),
         )
     )
 
@@ -252,8 +250,8 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
         steps.add(
             OnboardingStep(
                 key = "exact_alarm",
-                title = "精确闹钟",
-                description = "让定时任务准点触发，否则系统可能延迟几分钟。",
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.exact_alarm"),
+                description = net.xinkong.furagent.shared.i18n.Localization.t("ui.let_scheduled_tasks_fire_exactly_on_time_otherwise_the_syste"),
                 icon = Icons.Default.Schedule,
                 type = StepType.SETTINGS,
                 grantedCheck = {
@@ -274,7 +272,7 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
                         AgentLogger.log("SYS", "打开精确闹钟设置失败：${e.message}")
                     }
                 },
-                skipHint = "想开精确闹钟：系统设置 → 应用 → FurAgent → 闹钟和提醒",
+                skipHint = net.xinkong.furagent.shared.i18n.Localization.t("ui.to_enable_exact_alarms_system_settings_apps_furagent_alarms"),
             )
         )
     }
@@ -283,8 +281,8 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
     steps.add(
         OnboardingStep(
             key = "shizuku",
-            title = "Shizuku（可选）",
-            description = "提供 ADB 级权限：执行 shell 命令、后台启动应用、截图。不装也能用大部分功能。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.shizuku_optional"),
+            description = net.xinkong.furagent.shared.i18n.Localization.t("ui.provides_adb_level_permissions_shell_commands_background_lau"),
             icon = Icons.Default.Terminal,
             type = StepType.SETTINGS,
             grantedCheck = { ShizukuHelper.isAvailable() && ShizukuHelper.hasPermission() },
@@ -305,9 +303,11 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
                             ctx.startActivity(market)
                         } catch (_: Exception) {
                             try {
+                                // 官方最新发行页：比官网首页少一跳，且能拿到最新 APK。
+                                // 本应用不打包、不转分发，只跳官方渠道。
                                 val web = Intent(
                                     Intent.ACTION_VIEW,
-                                    "https://shizuku.rikka.app/".toUri()
+                                    "https://github.com/RikkaApps/Shizuku/releases/latest".toUri()
                                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 ctx.startActivity(web)
                             } catch (_: Exception) { }
@@ -315,7 +315,7 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
                     }
                 }
             },
-            skipHint = "想装 Shizuku：https://shizuku.rikka.app/",
+            skipHint = net.xinkong.furagent.shared.i18n.Localization.t("ui.install_and_authorization_entries_are_under_settings_advance"),
         )
     )
 
@@ -462,7 +462,7 @@ fun OnboardingPermissionsFlow(onFinished: () -> Unit) {
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                "稍后再说",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.maybe_later"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -484,8 +484,8 @@ fun OnboardingPermissionsFlow(onFinished: () -> Unit) {
                         ) {
                             Text(
                                 when (step.type) {
-                                    StepType.RUNTIME -> "立即授权"
-                                    StepType.SETTINGS -> "前往设置"
+                                    StepType.RUNTIME -> net.xinkong.furagent.shared.i18n.Localization.t("ui.authorize_now")
+                                    StepType.SETTINGS -> net.xinkong.furagent.shared.i18n.Localization.t("ui.go_to_settings")
                                 },
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -530,46 +530,46 @@ fun OnboardingGuideDialog(onFinished: () -> Unit) {
                         .verticalScroll(rememberScrollState())
                 ) {
                     Text(
-                        "欢迎使用 FurAgent",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.welcome_to_furagent"),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Black,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "这里告诉你哪个功能在哪里，看一遍就记住了。",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.this_shows_you_where_each_feature_is_one_look_and_you_will_r"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(20.dp))
 
                     GuideItem(
-                        "打开侧边栏",
-                        "点左上角 FurAgent 标题，或从屏幕左边往右滑动。侧边栏里有全部功能入口。"
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.open_the_sidebar"),
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.tap_the_furagent_title_at_top_left_or_swipe_right_from_the_l")
                     )
                     GuideItem(
-                        "长期记忆",
-                        "侧边栏 → 长期记忆。AI 记住你的事（姓名、偏好、忌讳）都在这里。"
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.long_term_memory"),
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.sidebar_long_term_memory_everything_ai_remembers_about_you_n")
                     )
                     GuideItem(
-                        "定时任务",
-                        "侧边栏 → 定时任务。支持秒级 / 每天 / cron / 条件触发。"
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.scheduled_tasks"),
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.sidebar_schedules_supports_second_level_daily_cron_condition")
                     )
                     GuideItem(
-                        "MCP 服务器",
-                        "侧边栏 → MCP 服务器。接入第三方工具，让 AI 有更多能力。"
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.mcp_server"),
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.sidebar_mcp_servers_connect_third_party_tools_to_give_ai_mor")
                     )
                     GuideItem(
-                        "高级设置 · 权限",
-                        "侧边栏 → 高级设置 → 权限。在这里可以随时改各项系统权限。"
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.advanced_settings_permissions"),
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.sidebar_advanced_settings_permissions_change_any_system_perm")
                     )
                     GuideItem(
-                        "日志 / 会话列表",
-                        "主界面右上角：终端图标看日志，列表图标管理会话。"
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.logs_conversation_list"),
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.top_right_of_the_main_screen_terminal_icon_for_logs_list_ico")
                     )
                     GuideItem(
-                        "悬浮助手",
-                        "侧边栏 → 开启悬浮助手。悬浮球随时唤起对话，不打断当前应用。"
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.floating_assistant"),
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.sidebar_enable_floating_assistant_the_bubble_summons_chat_an")
                     )
 
                     Spacer(Modifier.height(20.dp))
@@ -582,7 +582,7 @@ fun OnboardingGuideDialog(onFinished: () -> Unit) {
                             onClick = onFinished,
                             shape = RoundedCornerShape(AppRadius.SM)
                         ) {
-                            Text("开始使用", fontWeight = FontWeight.SemiBold)
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.get_started"), fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }

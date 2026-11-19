@@ -9,9 +9,6 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.URLDecoder
-import java.security.MessageDigest
-import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -249,6 +246,48 @@ object AndroidHttpFileServer {
             when (method) {
                 "GET" if path == "/ping" -> respondText(output, 200, "ok")
 
+                // 同步：对端拉取本机数据快照
+                "GET" if path == "/sync_pull" -> {
+                    val ctx = appContext
+                    if (ctx == null) { respondText(output, 500, "no context"); return }
+                    val sectionsArg = params["sections"]
+                    val sections = if (sectionsArg.isNullOrBlank()) emptySet()
+                                   else sectionsArg.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                    val device = params["device"]?.takeIf { it.isNotBlank() } ?: "pc"
+                    AgentLogger.log(
+                        "SYNC",
+                        "sync_pull 请求 | 来源=${socket.remoteSocketAddress} | 目标角色=$device | " +
+                                "sections=${if (sections.isEmpty()) "all" else sections.joinToString(",")}"
+                    )
+                    val text = AndroidSyncBridge.export(ctx, device, sections)
+                    respondText(output, 200, text)
+                }
+
+                // 同步：返回本机指纹
+                "GET" if path == "/sync_fingerprint" -> {
+                    val ctx = appContext
+                    if (ctx == null) { respondText(output, 500, "no context"); return }
+                    respondText(output, 200, AndroidSyncBridge.fingerprint(ctx))
+                }
+
+                // 同步：接收对端同步包并按 LWW 合并。confirm=true 才落盘，默认预演。
+                "POST" if path == "/sync_push" -> {
+                    val ctx = appContext
+                    if (ctx == null) { respondText(output, 500, "no context"); return }
+                    val dryRun = params["confirm"]?.equals("true", ignoreCase = true) != true
+                    val text = readBodyText(input, headers)
+                    if (text.isBlank()) { respondText(output, 400, "empty body"); return }
+                    AgentLogger.log(
+                        "SYNC",
+                        "sync_push 请求 | 来源=${socket.remoteSocketAddress} | ${text.length} 字符 | confirm=${!dryRun}"
+                    )
+                    val report = AndroidSyncBridge.apply(
+                        ctx, text, dryRun,
+                        origin = "HTTP ${socket.remoteSocketAddress}"
+                    )
+                    respondText(output, 200, report.render())
+                }
+
                 "GET" if path == "/download" -> {
                     val remoteRaw = params["path"] ?: ""
                     val remote = resolveRemotePath(remoteRaw)
@@ -394,6 +433,49 @@ object AndroidHttpFileServer {
 
     private fun parseQuery(q: String): Map<String, String> =
         net.xinkong.furagent.shared.util.HttpQuery.parse(q)
+
+    /** 读请求体为 UTF-8 文本。同步包用 Content-Length 或 chunked 传输。 */
+    private fun readBodyText(input: InputStream, headers: Map<String, String>): String {
+        val len = headers["content-length"]?.toLongOrNull() ?: -1L
+        val te = headers["transfer-encoding"]?.lowercase() ?: ""
+        return try {
+            if (te.contains("chunked")) {
+                val buf = ByteArray(64 * 1024)
+                val out = java.io.ByteArrayOutputStream()
+                var total = 0L
+                while (true) {
+                    val sizeLine = readLine(input) ?: break
+                    val size = sizeLine.substringBefore(';').trim().toInt(16)
+                    if (size == 0) { readLine(input); break }
+                    var read = 0
+                    while (read < size) {
+                        val n = input.read(buf, 0, minOf(size - read, buf.size))
+                        if (n < 0) break
+                        out.write(buf, 0, n); read += n; total += n
+                    }
+                    readLine(input) // CRLF
+                    if (total > 32L * 1024 * 1024) break // 上限保护
+                }
+                out.toString(Charsets.UTF_8.name())
+            } else if (len > 0) {
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(64 * 1024)
+                var remain = len
+                while (remain > 0) {
+                    val n = input.read(buf, 0, minOf(remain.toInt(), buf.size))
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    remain -= n
+                }
+                String(out.toByteArray(), Charsets.UTF_8)
+            } else {
+                ""
+            }
+        } catch (e: Exception) {
+            AgentLogger.log("BRIDGE", "readBodyText 失败：${e.message}")
+            ""
+        }
+    }
 
     private fun respondText(out: OutputStream, code: Int, body: String) {
         val bytes = body.toByteArray(Charsets.UTF_8)

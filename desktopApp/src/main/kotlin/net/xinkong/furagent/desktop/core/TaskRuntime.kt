@@ -14,7 +14,7 @@ import kotlin.coroutines.CoroutineContext
 /**
  * 工具运行状态（统一浮层承载）。
  *
- * 单一职责：所有工具（通用 / ffmpeg / python / execute_command / 未来新增）都通过它上报状态。
+ * 单一职责：所有工具（通用 / python / execute_command / 未来新增）都通过它上报状态。
  */
 object TaskRuntime {
 

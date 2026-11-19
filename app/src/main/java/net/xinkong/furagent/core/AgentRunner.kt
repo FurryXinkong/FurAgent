@@ -201,7 +201,7 @@ object AgentRunner {
             }
 
             try {
-                kotlinx.coroutines.withContext(
+                withContext(
                     ToolRegistry.SessionIdElement(sessionId)
                 ) {
                 runAgentTurn(
@@ -284,6 +284,14 @@ object AgentRunner {
 
                             try {
                                 NotificationHelper.clearLiveActivity(ctx)
+                                // Live 通知撤掉后补一条持久完成通知：切到别的 App 也知道做完了，
+                                // 点通知回来看结果。只在 live 模式下发，避免与普通通知模式重复。
+                                if ((prefs.getString("notification_mode", "off") ?: "off") == "live") {
+                                    val lastReply = finalHistory.lastOrNull {
+                                        it.role == "assistant" && it.type == "text"
+                                    }?.content.orEmpty()
+                                    NotificationHelper.showAgentDoneNotification(ctx, lastReply)
+                                }
                             } catch (_: Exception) { }
                             try {
                                 AgentService.stop(ctx)

@@ -13,6 +13,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import net.xinkong.furagent.desktop.core.UiRefreshBus
 import net.xinkong.furagent.desktop.data.DesktopPaths
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.util.DateFormats
@@ -26,10 +27,14 @@ import net.xinkong.furagent.shared.util.DiaryStore
  */
 @Composable
 fun DiaryPage() {
-    val root = remember { DesktopPaths.rootDir() }
+    val root = remember { DesktopPaths.dataDir() }
     val today = remember { DateFormats.formatDate() }
 
     var refreshKey by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { refreshKey++ }
+    LaunchedEffect(Unit) {
+        UiRefreshBus.events.collect { if (it is UiRefreshBus.RefreshEvent.Diary) refreshKey++ }
+    }
     val days = remember(refreshKey) { DiaryStore.listDays(root, 365) }
     var selected by remember { mutableStateOf(days.firstOrNull()?.date ?: today) }
     var text by remember { mutableStateOf("") }
@@ -52,10 +57,10 @@ fun DiaryPage() {
 
     Column(Modifier.fillMaxSize()) {
         PageTitleBar(
-            title = "工作日记",
-            subtitle = if (status.isNotBlank()) status else "按天归档 · 修改即时保存 · ${days.size} 天",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.work_diary"),
+            subtitle = if (status.isNotBlank()) status else net.xinkong.furagent.shared.i18n.Localization.t("ui.archived_saved_days", days.size),
             actions = {
-                SecondaryButton(text = "今天", icon = Icons.Default.Add) {
+                SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.today"), icon = Icons.Default.Add) {
                     selected = today
                     if (DiaryStore.raw(root, today).isBlank()) {
                         DiaryStore.overwrite(root, today, "# $today 工作日记\n\n")

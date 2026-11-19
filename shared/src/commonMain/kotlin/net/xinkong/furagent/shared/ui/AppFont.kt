@@ -23,7 +23,7 @@ import furagent.shared.generated.resources.misans_vf
  */
 @Composable
 fun rememberMiSansFontFamily(): FontFamily {
-    val fonts = buildList<androidx.compose.ui.text.font.Font> {
+    val fonts = buildList {
         for (w in intArrayOf(100, 200, 300, 400, 500, 600, 700, 800, 900)) {
             add(
                 org.jetbrains.compose.resources.Font(

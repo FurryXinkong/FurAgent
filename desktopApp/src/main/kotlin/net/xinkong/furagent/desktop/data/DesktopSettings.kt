@@ -1,11 +1,10 @@
 package net.xinkong.furagent.desktop.data
 
-import net.xinkong.furagent.shared.WorkMode
-import net.xinkong.furagent.shared.ExpertPreset
-
 import net.xinkong.furagent.desktop.system.DesktopLogger
+import net.xinkong.furagent.shared.ExpertPreset
 import net.xinkong.furagent.shared.SecretCodec
 import net.xinkong.furagent.shared.ThinkingLevel
+import net.xinkong.furagent.shared.WorkMode
 import net.xinkong.furagent.shared.util.FileRecovery
 import org.json.JSONArray
 import org.json.JSONObject
@@ -110,15 +109,6 @@ data class DesktopSettings(
     val maxTurns: Int = 20,
 
     /**
-     * 同时最多几个子代理并行。
-     *
-     * 默认 4（与 SubSessionLimits.MAX_PARALLEL_SUB 一致）。
-     * 机器强 / 想批量清任务时可以调到 8，但注意：
-     * 每个子代理都是独立 API 会话，并行数直接乘在 token 消耗上。
-     */
-    val maxParallelSub: Int = 4,
-
-    /**
      * 上下文预算 历史的 token 上限（单位：千 token，0 = 不限制）。
      *
      * 为什么需要 maxTurns 只能按轮次数拦，拦不住“工具输出特别大”的会话：
@@ -151,8 +141,13 @@ data class DesktopSettings(
     val requireConfirmPython: Boolean = true,
     /* 运行自定义脚本（Skill）前是否弹确认框 */
     val requireConfirmSkill: Boolean = true,
-    /* FFmpeg 输出文件已存在时是否弹覆盖确认 */
-    val requireConfirmFfmpegOverwrite: Boolean = true,
+
+    /**
+     * 导出会话时默认是否包含工具调用与工具返回。
+     * 旧版每次弹「包含/不包含」二选一，零风险操作不该打断用户；
+     * 改为在设置里记住偏好，导出时直接用它，不再弹窗。
+     */
+    val exportIncludeToolCalls: Boolean = true,
 
     val customToolPaths: Map<String, String> = emptyMap(),
 
@@ -184,6 +179,8 @@ data class DesktopSettings(
 
     val tempCleanupDays: Int = 7,
 
+    /** 界面语言：system=跟随系统 / zh=中文 / en=English */
+    val languageMode: String = "system",
     /** 页面底部 token 消耗状态栏（轮次 / 工具步数 / 估算 token / 上下文占用） */
     val showTokenBar: Boolean = false,
     /** 输入区上方「本次修改的文件」折叠卡片 */
@@ -255,7 +252,6 @@ data class DesktopSettings(
                 put("subAgentProfileId", subAgentProfileId)
                 put("apiKeySource", apiKeySource)
                 put("maxToolCallLoops", maxToolCallLoops)
-        put("maxParallelSub", maxParallelSub)
                 put("maxTurns", maxTurns)
         put("contextTokenBudgetK", contextTokenBudgetK)
                 put("systemPromptMode", systemPromptMode)
@@ -271,7 +267,8 @@ data class DesktopSettings(
                 put("requireConfirmShell", requireConfirmShell)
                 put("requireConfirmPython", requireConfirmPython)
                 put("requireConfirmSkill", requireConfirmSkill)
-                put("requireConfirmFfmpegOverwrite", requireConfirmFfmpegOverwrite)
+                put("exportIncludeToolCalls", exportIncludeToolCalls)
+                put("languageMode", languageMode)
                 put("showTokenBar", showTokenBar)
                 put("showModifiedFiles", showModifiedFiles)
                 put("enableNewSessionSuggest", enableNewSessionSuggest)
@@ -336,7 +333,7 @@ data class DesktopSettings(
 
         fun load(): DesktopSettings {
             val f = File(DesktopPaths.configDir(), "settings.json")
-            return try {
+            val result = try {
                 if (!f.exists()) return DesktopSettings()
                 val o = JSONObject(f.readText(Charsets.UTF_8))
 
@@ -432,7 +429,6 @@ data class DesktopSettings(
                     apiKeySource = o.optString("apiKeySource", "profile")
                         .takeIf { it in listOf("profile", "env") } ?: "profile",
                     maxToolCallLoops = o.optInt("maxToolCallLoops", 20).coerceAtLeast(1),
-            maxParallelSub = o.optInt("maxParallelSub", 4).coerceIn(1, 16),
                     maxTurns = o.optInt("maxTurns", 20).coerceAtLeast(1),
         contextTokenBudgetK = o.optInt("contextTokenBudgetK", 100).coerceIn(0, 2000),
                     systemPromptMode = o.optString("systemPromptMode", "append")
@@ -452,7 +448,8 @@ data class DesktopSettings(
                     requireConfirmShell = o.optBoolean("requireConfirmShell", true),
                     requireConfirmPython = o.optBoolean("requireConfirmPython", true),
                     requireConfirmSkill = o.optBoolean("requireConfirmSkill", true),
-                    requireConfirmFfmpegOverwrite = o.optBoolean("requireConfirmFfmpegOverwrite", true),
+                    exportIncludeToolCalls = o.optBoolean("exportIncludeToolCalls", true),
+                    languageMode = o.optString("languageMode", "system"),
                     showTokenBar = o.optBoolean("showTokenBar", false),
                     showModifiedFiles = o.optBoolean("showModifiedFiles", false),
                     enableNewSessionSuggest = o.optBoolean("enableNewSessionSuggest", false),
@@ -480,6 +477,11 @@ data class DesktopSettings(
                 FileRecovery.backupCorrupted(f)
                 DesktopSettings()
             }
+            // 加载即同步界面语言，保证冷启动读到持久化选择
+            net.xinkong.furagent.shared.i18n.Localization.setLanguageMode(
+                net.xinkong.furagent.shared.i18n.Localization.LanguageMode.from(result.languageMode)
+            )
+            return result
         }
     }
 }
@@ -509,33 +511,31 @@ object DesktopPaths {
         return File(".", ".furagent")
     }
 
-    fun configDir(): File {
-        val d = File(rootDir(), "config"); if (!d.exists()) d.mkdirs(); return d
+    private fun under(parent: File, name: String): File {
+        val d = File(parent, name); if (!d.exists()) d.mkdirs(); return d
     }
-    fun sessionDir(): File {
-        val d = File(rootDir(), "sessions"); if (!d.exists()) d.mkdirs(); return d
-    }
-    fun screenshotsDir(): File {
-        val d = File(rootDir(), "screenshots"); if (!d.exists()) d.mkdirs(); return d
-    }
-    fun receivedDir(): File {
-        val d = File(rootDir(), "downloads"); if (!d.exists()) d.mkdirs(); return d
-    }
-    fun tempDir(): File {
-        val d = File(rootDir(), "temp"); if (!d.exists()) d.mkdirs(); return d
-    }
-    fun logsDir(): File {
-        val d = File(rootDir(), "logs"); if (!d.exists()) d.mkdirs(); return d
-    }
-    fun exportsDir(): File {
-        val d = File(rootDir(), "exports"); if (!d.exists()) d.mkdirs(); return d
-    }
-    fun scriptsDir(): File {
-        val d = File(rootDir(), "scripts"); if (!d.exists()) d.mkdirs(); return d
-    }
-    fun importedImagesDir(): File {
-        val d = File(rootDir(), "imported_images"); if (!d.exists()) d.mkdirs(); return d
-    }
+
+    // ── 顶层功能域：config / data / state / exports / assets / history / scripts / logs / temp ──
+    fun configDir(): File = under(rootDir(), "config")
+    fun dataDir(): File = under(rootDir(), "data")
+    fun stateDir(): File = under(rootDir(), "state")
+    fun exportsDir(): File = under(rootDir(), "exports")
+    fun assetsDir(): File = under(rootDir(), "assets")
+    fun historyDir(): File = under(rootDir(), "history")
+    fun scriptsDir(): File = under(rootDir(), "scripts")
+    fun logsDir(): File = under(rootDir(), "logs")
+    fun tempDir(): File = under(rootDir(), "temp")
+
+    // ── 域内子目录：保持旧方法名，所有调用点自动跟随到新布局 ──
+    fun sessionDir(): File = under(dataDir(), "sessions")
+    fun diaryDir(): File = under(dataDir(), "diary")
+    fun kbDir(): File = under(dataDir(), "kb")
+    fun draftsDir(): File = under(dataDir(), "drafts")
+    // 截图归入 temp：AI 自己截的临时图，配合 TempCleaner 的"聊天引用豁免"自动清理
+    fun screenshotsDir(): File = under(tempDir(), "screenshots")
+    fun importedImagesDir(): File = under(assetsDir(), "imported_images")
+    fun generatedImagesDir(): File = under(assetsDir(), "generated")
+    fun receivedDir(): File = under(tempDir(), "downloads")
 }
 
 object ApiKeyResolver {
@@ -718,6 +718,43 @@ private val VIRTUAL_MAC_PREFIXES = listOf(
     "52:54:00", "00:FF",
     "02:00:4C", "00:1C:42"
 )
+
+/**
+ * 选主网卡的局域网 IPv4（开源通用，不硬编码任何 IP）。
+ *
+ * 做法：UDP socket "connect" 到一个公网地址（不真正发包），内核会选出出口网卡，
+ * 读它的本地地址即主网卡 IP；离线/受限环境回退到枚举物理网卡（排除回环/虚拟）。
+ * 用于 MCP Server 等需要自动暴露到局域网的场景。
+ */
+fun primaryLanIp(): String {
+    // 1) 首选：内核路由表选出的出口 IP（无需真正联网，不发包）
+    try {
+        val socket = java.net.DatagramSocket()
+        socket.use { s ->
+            s.connect(java.net.InetAddress.getByName("223.5.5.5"), 80) // 公共 DNS，仅用于选路由
+            val ip = s.localAddress.hostAddress
+            if (!ip.isNullOrBlank() && ip != "0.0.0.0" && !ip.startsWith("127.")) return ip
+        }
+    } catch (_: Throwable) { }
+
+    // 2) 回退：枚举可用物理网卡，优先有线/无线
+    return try {
+        val nics = NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback && it.hardwareAddress?.isNotEmpty() == true }
+            .mapNotNull { nic ->
+                val name = nic.name.lowercase(Locale.ROOT)
+                if (VIRTUAL_NIC_KEYWORDS.any { name.contains(it) }) return@mapNotNull null
+                val mac = nic.hardwareAddress?.joinToString(":") { "%02X".format(it) } ?: ""
+                if (VIRTUAL_MAC_PREFIXES.any { mac.startsWith(it, ignoreCase = true) }) return@mapNotNull null
+                val ip = nic.inetAddresses.toList().firstOrNull { addr ->
+                    addr is java.net.Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress
+                }?.hostAddress ?: return@mapNotNull null
+                val wired = name.startsWith("eth") || name.contains("ethernet") || name.contains("以太网")
+                Triple(ip, wired, name)
+            }
+        (nics.firstOrNull { it.second } ?: nics.firstOrNull())?.first ?: ""
+    } catch (_: Throwable) { "" }
+}
 
 fun primaryMacAddress(): String {
     cachedMac?.let { return it }

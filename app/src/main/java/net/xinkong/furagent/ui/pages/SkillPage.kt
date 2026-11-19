@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package net.xinkong.furagent.ui.pages
 
 import androidx.compose.foundation.background
@@ -18,9 +16,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.skill.*
 import net.xinkong.furagent.system.notifyToast
@@ -40,7 +36,7 @@ import net.xinkong.furagent.ui.theme.AppRadius
  * 脚本格式与桌面端完全一致，同一份 .py 两端通用。
  */
 @Composable
-fun SkillPage(onBack: () -> Unit) {
+fun SkillPage(onBack: () -> Unit, embedded: Boolean = false) {
     ApplyBackgroundBlur(true)
     val context = androidx.compose.ui.platform.LocalContext.current
     // 用 Composable 作用域的 scope，避免每次执行脚本新建 MainScope() 泄漏
@@ -83,21 +79,21 @@ fun SkillPage(onBack: () -> Unit) {
             .background(glassPageBg())
     ) {
         Column(Modifier.fillMaxSize()) {
-            PocoPageTopBar(
-                title = "自定义脚本",
-                subtitle = "共 ${skills.size} 个 · 与桌面端通用",
+            if (!embedded) PocoPageTopBar(
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.custom_scripts"),
+                subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.p_total_shared_with_desktop_p1", skills.size),
                 onBack = onBack,
                 actions = {
                     IconButton(onClick = {
                         // 创建示例脚本
                         val err = SkillStore.createExample()
-                        notifyToast(context, err ?: "已创建示例脚本 example_hello")
+                        notifyToast(context, err ?: net.xinkong.furagent.shared.i18n.Localization.t("ui.created_sample_script_example_hello"))
                         refreshKey++
                     }) {
-                        Icon(Icons.Default.Add, contentDescription = "创建示例")
+                        Icon(Icons.Default.Add, contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.create_example"))
                     }
                     IconButton(onClick = { refreshKey++ }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "刷新")
+                        Icon(Icons.Default.Refresh, contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.refresh"))
                     }
                 }
             )
@@ -133,7 +129,7 @@ fun SkillPage(onBack: () -> Unit) {
                         ) {
                             Icon(
                                 Icons.Default.Close,
-                                contentDescription = "关闭警告",
+                                contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.disable_warnings"),
                                 modifier = Modifier.size(16.dp),
                                 tint = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -149,15 +145,15 @@ fun SkillPage(onBack: () -> Unit) {
             } else if (skills.isEmpty() && broken.isEmpty()) {
                 PocoEmptyState(
                     icon = Icons.Default.Extension,
-                    title = "还没有自定义脚本",
+                    title = net.xinkong.furagent.shared.i18n.Localization.t("ui.no_custom_scripts_yet"),
                     subtitle = "脚本放在 App 私有目录 scripts/ 下，一个 .py 一个脚本。\n" +
-                            "点右上角 + 创建示例脚本，或让 AI 用 pytool 工具创建。",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.tap_at_top_right_to_create_a_sample_script_or_let_ai_create"),
                     action = {
                         Button(onClick = {
                             val err = SkillStore.createExample()
-                            notifyToast(context, err ?: "已创建示例脚本 example_hello")
+                            notifyToast(context, err ?: net.xinkong.furagent.shared.i18n.Localization.t("ui.created_sample_script_example_hello"))
                             refreshKey++
-                        }) { Text("创建示例脚本") }
+                        }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.create_example_script")) }
                     }
                 )
             } else {
@@ -218,7 +214,7 @@ fun SkillPage(onBack: () -> Unit) {
                                         TextButton(onClick = {
                                             SkillStore.deleteBroken(b.fileName)
                                             refreshKey++
-                                        }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                                        }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error) }
                                     }
                                 }
                             }
@@ -259,8 +255,11 @@ fun SkillPage(onBack: () -> Unit) {
                     val timeout = SkillStore.effectiveTimeout(meta, cfg)
                     val r = withContext(Dispatchers.IO) {
                         try {
-                            net.xinkong.furagent.shared.skill.SkillTools.doRunByName(meta.name, args)
+                            SkillTools.doRunByName(meta.name, args)
                         } catch (e: Throwable) {
+                            if (e is CancellationException) {
+                                ensureActive()
+                            }
                             net.xinkong.furagent.shared.tools.ToolResult.fail(
                                 "执行异常：${e.javaClass.simpleName}: ${e.message}"
                             )
@@ -273,7 +272,7 @@ fun SkillPage(onBack: () -> Unit) {
                     if (!r.success && r.output.contains("后台继续运行")) {
                         backgroundWarning =
                             "脚本「${meta.name}」执行超时，Python 线程可能仍在后台运行。\n" +
-                            "请确认脚本没有死循环；如已卡死，重启 App 可释放。"
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.make_sure_the_script_has_no_infinite_loop_if_stuck_restart_t")
                     }
                 }
             },
@@ -286,9 +285,9 @@ fun SkillPage(onBack: () -> Unit) {
     deleteTarget?.let { meta ->
         PocoAlertDialog(
             onDismiss = { deleteTarget = null },
-            title = "删除脚本",
-            text = { Text("确定删除「${meta.name}」？脚本文件和配置会一起删除，不可恢复。") },
-            confirmText = "删除",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_script"),
+            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_p_script_files_and_config_will_be_removed_together_ca_p1", meta.name)) },
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
             confirmColor = MaterialTheme.colorScheme.error,
             onConfirm = {
                 SkillStore.delete(meta.name)
@@ -350,8 +349,8 @@ private fun SkillCard(
             if (meta.params.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "参数：" + meta.params.entries.joinToString(", ") { (k, p) ->
-                        k + if (p.required) "(必填)" else ""
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.parameters") + meta.params.entries.joinToString(", ") { (k, p) ->
+                        k + if (p.required) net.xinkong.furagent.shared.i18n.Localization.t("ui.required") else ""
                     },
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -369,20 +368,20 @@ private fun SkillCard(
                         CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(6.dp))
                     }
-                    Text(if (running) "执行中" else "试运行", fontSize = 12.sp)
+                    Text(if (running) net.xinkong.furagent.shared.i18n.Localization.t("ui.running") else net.xinkong.furagent.shared.i18n.Localization.t("ui.dry_run"), fontSize = 12.sp)
                 }
                 if (meta.configSpec.isNotEmpty()) {
                     OutlinedButton(
                         onClick = onConfig,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) { Text("配置", fontSize = 12.sp) }
+                    ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.configure"), fontSize = 12.sp) }
                 }
                 Spacer(Modifier.weight(1f))
                 TextButton(
                     onClick = onDelete,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                 ) {
-                    Text("删除", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                 }
             }
         }
@@ -407,7 +406,7 @@ private fun SkillConfigDialog(
 
     PocoAlertDialog(
         onDismiss = onDismiss,
-        title = "配置 ${meta.name}",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.configure_p_p1", meta.name),
         text = {
             Column(Modifier.fillMaxWidth()) {
                 Text(
@@ -421,7 +420,7 @@ private fun SkillConfigDialog(
                     // secret=true 时后面 description 丢失（label 只有 "k（敏感）"）。
                     val labelText = buildString {
                         append(k)
-                        if (spec.secret) append("（敏感）")
+                        if (spec.secret) append(net.xinkong.furagent.shared.i18n.Localization.t("ui.sensitive"))
                         if (spec.description.isNotBlank()) {
                             append(" · ").append(spec.description)
                         }
@@ -452,7 +451,7 @@ private fun SkillConfigDialog(
                                 ) {
                                     Icon(
                                         if (revealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                        contentDescription = if (revealed) "隐藏" else "显示"
+                                        contentDescription = if (revealed) net.xinkong.furagent.shared.i18n.Localization.t("ui.hide") else net.xinkong.furagent.shared.i18n.Localization.t("ui.show")
                                     )
                                 }
                             }
@@ -469,11 +468,11 @@ private fun SkillConfigDialog(
                 PocoTextField(
                     value = timeoutText,
                     onValueChange = { timeoutText = it },
-                    label = "超时秒数（留空用脚本默认 ${meta.timeout}s）"
+                    label = net.xinkong.furagent.shared.i18n.Localization.t("ui.timeout_seconds_blank_uses_script_default_p_s_p1", meta.timeout)
                 )
             }
         },
-        confirmText = "保存",
+        confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.save"),
         onConfirm = {
             val newValues = mutableMapOf<String, Any?>()
             meta.configSpec.forEach { (k, spec) ->
@@ -514,17 +513,17 @@ private fun SkillRunDialog(
 
     PocoAlertDialog(
         onDismiss = onDismiss,
-        title = "试运行 ${meta.name}",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.dry_run_p_p1", meta.name),
         text = {
             Column(Modifier.fillMaxWidth()) {
                 if (meta.params.isEmpty()) {
-                    Text("该脚本没有参数，直接运行即可。", fontSize = 12.sp)
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.this_script_has_no_parameters_just_run_it"), fontSize = 12.sp)
                 } else {
                     meta.params.forEach { (k, p) ->
                         // 同上，required=true 时 description 丢失
                         val labelText = buildString {
                             append(k)
-                            if (p.required) append("（必填）")
+                            if (p.required) append(net.xinkong.furagent.shared.i18n.Localization.t("ui.required_2"))
                             if (p.description.isNotBlank()) {
                                 append(" · ").append(p.description)
                             }
@@ -539,7 +538,7 @@ private fun SkillRunDialog(
                 }
                 if (result != null) {
                     Spacer(Modifier.height(12.dp))
-                    Text("执行结果：", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.result"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
                     Box(
                         Modifier
@@ -559,7 +558,7 @@ private fun SkillRunDialog(
                 }
             }
         },
-        confirmText = if (running) "执行中…" else "运行",
+        confirmText = if (running) net.xinkong.furagent.shared.i18n.Localization.t("ui.running_2") else net.xinkong.furagent.shared.i18n.Localization.t("ui.run_2"),
         confirmEnabled = !running,
         onConfirm = { onRun(values) }
     )

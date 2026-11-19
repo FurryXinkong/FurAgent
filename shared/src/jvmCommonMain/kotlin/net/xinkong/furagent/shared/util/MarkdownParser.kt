@@ -35,6 +35,51 @@ sealed class MdSpan {
 
 object MarkdownParser {
 
+    /**
+     * 把 Markdown 转成用于复制 / 朗读的纯文本。
+     *
+     * 为什么需要：菜单「复制」过去直接复制 msg.content 原文，
+     * 用户选中的是渲染后的文字，复制出来却带 **、`、``` 等标记，
+     * 还夹着被 UI 单独渲染成卡片的 chart / tasks 源码，非常奇怪。
+     * 这里按块还原成人类读到的文本，去掉标记但保留内容。
+     */
+    fun toPlainText(text: String): String {
+        // 块级解析只切块，行内标记（** * ` ~~ []）要再过一次 parseInline 才能去掉。
+        fun inline(s: String): String = parseInline(s).joinToString("") { span ->
+            when (span) {
+                is MdSpan.Text -> span.text
+                is MdSpan.Bold -> span.text
+                is MdSpan.Italic -> span.text
+                is MdSpan.BoldItalic -> span.text
+                is MdSpan.InlineCode -> span.text
+                is MdSpan.Strikethrough -> span.text
+                is MdSpan.Link -> span.text
+            }
+        }
+        // 富内容块（chart / tasks）在 UI 里被单独渲染成卡片，
+        // 复制时不能把它们的源码带进去。
+        val source = net.xinkong.furagent.shared.ui.stripInlineBlocks(text)
+        return buildString {
+            parseBlocks(source).forEachIndexed { index, block ->
+                if (index > 0) append("\n\n")
+                append(
+                    when (block) {
+                        is MdBlock.Heading -> inline(block.text)
+                        is MdBlock.Paragraph -> inline(block.text)
+                        is MdBlock.BulletList -> block.items.joinToString("\n") { "• ${inline(it)}" }
+                        is MdBlock.OrderedList -> block.items.mapIndexed { i, s -> "${block.start + i}. ${inline(s)}" }.joinToString("\n")
+                        is MdBlock.Quote -> block.text.lines().joinToString("\n") { "> ${inline(it)}" }
+                        is MdBlock.CodeBlock -> block.code
+                        MdBlock.Divider -> "────────"
+                        is MdBlock.Table -> (listOf(block.headers) + block.rows).joinToString("\n") { row ->
+                            row.joinToString(" | ") { inline(it) }
+                        }
+                    }
+                )
+            }
+        }.trim()
+    }
+
     // 预编译正则（原先在循环/方法内每次 Regex(...) 重新编译）
     private val RE_DIVIDER = Regex("""^\s*([-*_])\1{2,}\s*$""")
     private val RE_HEADING = Regex("""^\s*#{1,6}\s+.*""")

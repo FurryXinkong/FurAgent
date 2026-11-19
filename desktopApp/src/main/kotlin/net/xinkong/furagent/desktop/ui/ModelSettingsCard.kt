@@ -1,18 +1,13 @@
 package net.xinkong.furagent.desktop.ui
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -112,7 +107,7 @@ fun ModelSettingsButton(
 
                 // 模型行
                 Text(
-                    "模型",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.model"),
                     fontSize = 11.sp,
                     color = TextMuted(),
                     fontWeight = FontWeight.Medium,
@@ -132,7 +127,7 @@ fun ModelSettingsButton(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "推理强度",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.reasoning_effort"),
                             fontSize = 11.sp,
                             color = TextMuted(),
                             fontWeight = FontWeight.Medium

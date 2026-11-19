@@ -21,10 +21,8 @@ object TokenStats {
     private var _completion by mutableLongStateOf(0L)
     private var _total by mutableLongStateOf(0L)
 
-    @Suppress("unused")
     val prompt: Long get() = _prompt
 
-    @Suppress("unused")
     val completion: Long get() = _completion
 
     val total: Long get() = _total

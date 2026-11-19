@@ -179,7 +179,7 @@ class DesktopToolHost : ToolHost {
     }
 
     override suspend fun searchFiles(
-        root: String, keyword: String, maxResults: Int
+        root: String, keyword: String, maxResults: Int, nameRegex: Regex?
     ): List<String> = withContext(Dispatchers.IO) {
         try {
             val rootFile = File(root)
@@ -191,7 +191,7 @@ class DesktopToolHost : ToolHost {
                     visited++
                     visited < 50000 && it.canRead()
                 }
-                .filter { it.isFile && it.name.contains(keyword, ignoreCase = true) }
+                .filter { it.isFile && (nameRegex?.matches(it.name) ?: it.name.contains(keyword, ignoreCase = true)) }
                 .map { it.absolutePath }
                 .take(maxResults)
                 .toList()

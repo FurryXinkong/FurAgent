@@ -2,6 +2,7 @@ package net.xinkong.furagent.shared.skill
 
 import net.xinkong.furagent.shared.SecretCodec
 import net.xinkong.furagent.shared.tools.ToolLogger
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -192,17 +193,17 @@ object SkillStore {
         return try {
             val o = JSONObject(f.readText(Charsets.UTF_8))
             val values = mutableMapOf<String, Any?>()
-            // 敏感项在磁盘上是 SecretCodec 混淆过的，读出来必须解密。
-            // 声明里 secret=true 的项才解密；其余原样（兼容旧明文配置）。
-            val spec = find(name)?.configSpec ?: emptyMap()
+            // 不再靠 find(name)?.configSpec 判断「哪些项要解密」：
+            // find() 要启动 Python 进程做 AST 解析，Python 未就绪 / 脚本语法错 /
+            // 解析超时 / 脚本正被改写时都会返回 null，此时 spec 为空，磁盘上的
+            // 混淆串被原样当明文读出来，最终注入 _config 后接口报 invalid_api_key。
+            //
+            // deobfuscate 对明文幂等、且能解开历史遗留的多层嵌套，因此对所有
+            // 字符串值统一走一次解密是安全且必要的：声明丢失也能还原。
             o.optJSONObject("values")?.let { v ->
                 v.keys().forEach { k ->
                     val raw = v.opt(k)
-                    values[k] = if (spec[k]?.secret == true && raw is String) {
-                        SecretCodec.deobfuscate(raw)
-                    } else {
-                        raw
-                    }
+                    values[k] = if (raw is String) SecretCodec.deobfuscate(raw) else raw
                 }
             }
             SkillConfig(
@@ -218,21 +219,47 @@ object SkillStore {
         }
     }
 
-    /** 写脚本配置。返回 null 表示成功，否则是错误原因。 */
+    /**
+     * 写脚本配置。返回 null 表示成功，否则是错误原因。
+     *
+     * 敏感项清单同时写进配置文件的 "_secret_keys" 字段：脚本元数据解析失败时
+     * 也能知道哪些项要加密，避免「这次加密、下次不加密」的不对称嵌套。
+     * [SecretCodec.obfuscate] 自身已做归一化，传进密文也只会存一层。
+     */
     fun saveConfig(name: String, config: SkillConfig): String? {
         return try {
-            // 敏感项落盘前必须混淆：scripts/ 目录是明文可读的，
-            // AI 用 read_file 就能直接看到 API Key。
-            // 用与模型 apiKey 相同的 SecretCodec（XOR+Base64，伪装成 sk- 前缀）。
             val spec = find(name)?.configSpec ?: emptyMap()
+            val secretKeys = LinkedHashSet<String>()
+            // 1) 沿用配置文件里已记录的敏感项（脚本暂时解析不出来时靠它兜底）
+            try {
+                val old = configFile(name)
+                if (old.exists()) {
+                    val arr = JSONObject(old.readText(Charsets.UTF_8)).optJSONArray("_secret_keys")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val k = arr.optString(i, "").trim()
+                            if (k.isNotBlank()) secretKeys.add(k)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // 旧文件损坏就忽略，下面用声明补齐
+            }
+            // 2) 合并脚本头 CONFIG 里声明的 secret:true
+            spec.forEach { (k, p) -> if (p.secret) secretKeys.add(k) }
+
             val o = JSONObject().apply {
                 put("enabled", config.enabled)
                 if (config.timeout != null) put("timeout", config.timeout.coerceIn(1, 3600))
+                if (secretKeys.isNotEmpty()) {
+                    put("_secret_keys", JSONArray().apply { secretKeys.forEach { put(it) } })
+                }
                 put("values", JSONObject().apply {
                     config.values.forEach { (k, v) ->
+                        if (k == "_secret_keys") return@forEach
                         if (v == null) {
                             put(k, JSONObject.NULL)
-                        } else if (spec[k]?.secret == true) {
+                        } else if (k in secretKeys) {
                             put(k, SecretCodec.obfuscate(v.toString()))
                         } else {
                             put(k, v)
@@ -271,16 +298,24 @@ object SkillStore {
 
     /**
      * 把配置值转成注入脚本的 JSON 对象。
+     *
+     * 这里是注入前的最后一道关卡：无论上游因何故拿到了混淆串（脚本元数据
+     * 解析失败 / 历史坏数据 / AI 直接改过配置文件），都在这里解成明文，
+     * 保证脚本从 _config / FURAGENT_SKILL_CONFIG 拿到的一定能用。
      * 未填的项用声明里的默认值补齐。
      */
     fun configValuesJson(meta: SkillMeta, config: SkillConfig): JSONObject {
         val o = JSONObject()
+        fun putPlain(k: String, v: Any?) {
+            if (v == null) return
+            o.put(k, if (v is String) SecretCodec.deobfuscate(v) else v)
+        }
         meta.configSpec.forEach { (k, spec) ->
             val v = config.valueOf(k, meta.configSpec)
-            if (v != null) o.put(k, v) else if (spec.default != null) o.put(k, spec.default)
+            if (v != null) putPlain(k, v) else if (spec.default != null) putPlain(k, spec.default)
         }
         // 配置里声明之外的多余项也带上（用户/AI 手动加的）
-        config.values.forEach { (k, v) -> if (!o.has(k) && v != null) o.put(k, v) }
+        config.values.forEach { (k, v) -> if (!o.has(k) && v != null) putPlain(k, v) }
         return o
     }
 
@@ -522,6 +557,8 @@ object SkillStore {
 #   【敏感项（secret: True）的规则】
 #     - 落盘加密：存在 <脚本名>.config.json 里的是 sk-<base64> 混淆串，
 #       不是明文。AI 用 read_file 读配置文件也只能看到混淆串。
+#     - 运行时明文：FurAgent 注入 _config 前已解密，脚本拿到的就是明文；
+#       不要在脚本里自己解 sk- 前缀，更不要把值再写回配置文件。
 #     - UI 打码：配置弹窗里默认显示 gith****Qzxp，点小眼睛才看完整值。
 #     - AI 不写不读：密钥由用户手动填。AI 不能用 pytool(op=config) 写密钥，
 #       也不该去 read_file 读配置文件。
@@ -561,8 +598,38 @@ object SkillStore {
 #   6. 需要第三方库时，优先用标准库；非标准库要在 DESCRIPTION 里写明依赖。
 #   7. 敏感配置（API Key 等）一律声明 secret: True，不要写进 PARAMS，
 #      也不要硬编码在代码里。
+#   8. 【通用性铁律】凡是「换个人/换个场景就可能不同」的值，一律走 PARAMS 或 CONFIG，
+#      禁止写死在代码里。详见第九节。这是脚本能否复用的关键。
 #
-# 【八、调试方法】
+# 【八、通用性：禁止硬编码（最重要）】
+#   AI 写脚本最常见的毛病：把本该由调用方给的值写死进代码，导致脚本只能跑一次。
+#   写每个字面量前先问自己：「换个人用、换个文件/站点/阈值，这个值会不会变？」
+#   会变就必须参数化 —— 普通参数进 PARAMS，长期设置进 CONFIG，敏感值进 CONFIG(secret)。
+#
+#   必须参数化的典型值（禁止出现在函数体里）：
+#     - 路径/文件名/目录：不要写 "C:\\data\\report.xlsx"，用 PARAMS 传路径
+#     - 名字/关键词/ID：不要写死 "小明"、"issue 123"，用 PARAMS
+#     - URL / API 地址 / 模型名：用 CONFIG（换环境只改配置不改代码）
+#     - 阈值/次数/超时/间隔：用 CONFIG 给默认值，允许覆盖
+#     - 模板文案/标题/格式串：用 CONFIG 或 PARAMS，别揉进字符串常量
+#     - 分隔符/编码/日期格式：能配就配，至少集中成模块级常量并注释
+#
+#   正例（通用）：
+#     PARAMS = {"src": {"type":"string","description":"源文件路径","required":True}}
+#     CONFIG = {"model": {"type":"string","description":"模型名","default":"gpt-4o"}}
+#     def main():
+#         src = args["src"]; model = cfg["model"]   # 全部来自外部
+#
+#   反例（硬编码，禁止）：
+#     def main():
+#         src = "C:\\Users\\someone\\data.xlsx"   # ✗ 写死路径
+#         r = requests.get("https://api.xxx.com/v1")  # ✗ 写死 URL
+#         for i in range(5): ...                        # ✗ 写死次数
+#
+#   唯一允许写死的：协议常量、数学常数、固定的输出字段名（如 "ok"/"result"）、
+#   以及示例/默认值本身（放在 PARAMS/CONFIG 的 default 里）。
+#
+# 【九、调试方法】
 #   在「自定义脚本」页点「试运行」，填参数直接跑，看返回。
 #   或者命令行：
 #     echo {"who":"世界"} | python example_hello.py
@@ -573,6 +640,8 @@ DESCRIPTION = (
     "示例脚本 / 编写规范。向指定对象打招呼，演示参数传递、配置读取、"
     "敏感配置（secret）声明、错误处理和结果返回的完整写法。"
     "写新脚本时可以直接复制这个文件改。"
+    "【通用性铁律】凡是会变的值（路径/名字/URL/阈值/模板）必须走 PARAMS 或 CONFIG，"
+    "禁止硬编码在代码里，否则脚本只能跑一次、不通用。"
 )
 PARAMS = {
     "who": {

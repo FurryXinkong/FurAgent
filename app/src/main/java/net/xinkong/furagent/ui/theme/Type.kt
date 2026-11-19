@@ -1,13 +1,12 @@
 package net.xinkong.furagent.ui.theme
 
-import androidx.compose.material3.Typography as M3Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import net.xinkong.furagent.shared.ui.rememberMiSansFontFamily
+import androidx.compose.material3.Typography as M3Typography
 
 /**
  * 全局字体 MiSans —— 构造逻辑在 shared（rememberMiSansFontFamily），

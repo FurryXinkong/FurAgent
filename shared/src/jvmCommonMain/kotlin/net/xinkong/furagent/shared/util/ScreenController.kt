@@ -27,12 +27,20 @@ data class UiQuery(
     val editable: Boolean? = null,
     val scrollable: Boolean? = null,
     val enabled: Boolean? = null,
+    /**
+     * 只匹配来自该包名的节点。
+     *
+     * 用途：FurAgent 自己的悬浮气泡 / 确认弹窗也是窗口里的节点，AI 在做
+     * 「读微信消息」这类精准取值时会把气泡里的文字一起捞进来，污染结果。
+     * 指定 packageName 就能把这些噪声隔离掉。
+     */
+    val packageName: String = "",
     val maxResults: Int = 20,
 ) {
     val isEmpty: Boolean
         get() = text.isBlank() && textRegex.isBlank() && className.isBlank() &&
                 resourceId.isBlank() && clickable == null && editable == null &&
-                scrollable == null && enabled == null
+                scrollable == null && enabled == null && packageName.isBlank()
 }
 
 /**

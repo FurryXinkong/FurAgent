@@ -3,8 +3,8 @@ package net.xinkong.furagent.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import net.xinkong.furagent.shared.icons.Icons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -14,16 +14,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import net.xinkong.furagent.data.SessionStore
 import net.xinkong.furagent.data.HistoryStore
+import net.xinkong.furagent.data.SessionStore
+import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.tools.BackupHelper
 import net.xinkong.furagent.shared.util.DateFormats
-import java.io.File
-import kotlinx.coroutines.launch
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.foundation.shape.RoundedCornerShape
 import net.xinkong.furagent.ui.theme.AppRadius
+import java.io.File
 
 /**
  * Android 端对话框组件（从 MainActivity.kt 拆分）。
@@ -33,23 +32,26 @@ import net.xinkong.furagent.ui.theme.AppRadius
 
 /** 子代理入口：历史子会话列表（title 以 ↳ 开头），点击切入。 */
 @Composable
-fun AndroidSubSessionListDialog(onDismiss: () -> Unit) {
+fun AndroidSubSessionListDialog(sessionId: String?, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var items by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(sessionId) {
         items = withContext(Dispatchers.IO) {
-            SessionStore.list(context)
-                // 子会话识别 按 parentId 判定（不再靠标题前缀）：
-                // 标题被 persist 重算后会丢「↳」，子代理列表就再也找不到它了。
-                .filter { it.parentId != null }
+            // 若当前会话本身是子会话，归属到母会话，展示同一批子代理
+            val self = sessionId?.let { SessionStore.load(context, it) }
+            val owner = self?.parentId ?: sessionId
+            if (owner == null) emptyList()
+            else SessionStore.list(context)
+                // 只列当前会话（或所属母会话）派生的子会话
+                .filter { it.parentId == owner }
                 .map { it.id to it.title }
         }
     }
 
     PocoAlertDialog(
         onDismiss = onDismiss,
-        title = "子代理 · 子会话列表",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.sub_agents_sessions"),
         text = {
             Column(
                 Modifier
@@ -58,7 +60,7 @@ fun AndroidSubSessionListDialog(onDismiss: () -> Unit) {
             ) {
                 if (items.isEmpty()) {
                     Text(
-                        "暂无子会话。AI 需要以全新上下文执行子任务时会自动派生子会话（不带本对话历史），执行进度显示在顶部功能区。",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.no_sub_sessions_yet_when_ai_needs_a_fresh_context_for_a_subt"),
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -94,7 +96,7 @@ fun AndroidSubSessionListDialog(onDismiss: () -> Unit) {
                 }
             }
         },
-        confirmText = "关闭",
+        confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.close"),
         onConfirm = onDismiss,
         dismissText = null
     )
@@ -120,12 +122,12 @@ fun AndroidBackupHistoryDialog(onDismiss: () -> Unit) {
 
     PocoAlertDialog(
         onDismiss = onDismiss,
-        title = "修改历史",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_history"),
         text = {
             Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
                 if (entries.isEmpty()) {
                     Text(
-                        "暂无备份记录。开启「写前备份与回档」后，AI 覆盖已有文件时会自动留档。",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.no_backups_yet_after_enabling_pre_write_backup_restore_ai_ar"),
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -137,9 +139,9 @@ fun AndroidBackupHistoryDialog(onDismiss: () -> Unit) {
                     ) {
                         Column(Modifier.weight(1f)) {
                             val actionLabel = when (e.action) {
-                                "write" -> "写入"
-                                "append" -> "追加"
-                                "code_edit" -> "编辑"
+                                "write" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.write")
+                                "append" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.append")
+                                "code_edit" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.edit")
                                 else -> e.action
                             }
                             Text(
@@ -158,11 +160,11 @@ fun AndroidBackupHistoryDialog(onDismiss: () -> Unit) {
                         }
                         TextButton(onClick = {
                                 scope.launch(Dispatchers.IO) {
-                                status = "正在回档…"
+                                status = net.xinkong.furagent.shared.i18n.Localization.t("ui.restoring")
                                 statusIsError = false
                                 val bytes = store.readBackup(e)
                                 if (bytes == null) {
-                                    status = "备份文件缺失"
+                                    status = net.xinkong.furagent.shared.i18n.Localization.t("ui.backup_file_missing")
                                     statusIsError = true
                                     return@launch
                                 }
@@ -178,7 +180,7 @@ fun AndroidBackupHistoryDialog(onDismiss: () -> Unit) {
                                 }
                             }
                         }) {
-                            Text("回档")
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.restore"))
                         }
                     }
                     if (i != entries.lastIndex) PocoDivider()
@@ -200,7 +202,7 @@ fun AndroidBackupHistoryDialog(onDismiss: () -> Unit) {
                 }
             }
         },
-        confirmText = "关闭",
+        confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.close"),
         onConfirm = onDismiss,
         dismissText = null
     )
@@ -235,18 +237,18 @@ fun AndroidSessionPromptDialog(
 
     PocoAlertDialog(
         onDismiss = onDismiss,
-        title = "会话专用提示词",
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.session_prompt"),
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "只作用于当前会话，追加在全局系统提示词之后；留空即不使用。保存后下一条消息生效。",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.applies_only_to_this_conversation_appended_after_the_global"),
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (!loaded) {
                     Text(
-                        "加载中…",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.loading_2"),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -256,7 +258,7 @@ fun AndroidSessionPromptDialog(
                         onValueChange = { text = it },
                         placeholder = {
                             Text(
-                                "例如：本会话始终用中文简洁回复；讨论代码时先给结论再给过程",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_always_reply_concisely_in_chinese_for_code_give_the_conc"),
                                 fontSize = 12.sp
                             )
                         },
@@ -270,7 +272,7 @@ fun AndroidSessionPromptDialog(
                 }
             }
         },
-        confirmText = "保存",
+        confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.save"),
         onConfirm = {
             val trimmed = text.trim()
             val session = SessionStore.load(context, sessionId)
@@ -280,7 +282,7 @@ fun AndroidSessionPromptDialog(
             onSaved(trimmed)
             onDismiss()
         },
-        dismissText = "取消",
+        dismissText = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"),
         onDismissClick = onDismiss
     )
 }

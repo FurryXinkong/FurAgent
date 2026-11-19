@@ -1,6 +1,8 @@
 package net.xinkong.furagent.desktop.tools
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import net.xinkong.furagent.desktop.core.DesktopConfirmation
 import net.xinkong.furagent.desktop.core.TaskRuntime
@@ -160,13 +162,21 @@ object PythonTools {
         if (op == "run_code" || op == "run_file") {
             val src = if (op == "run_code") args.optString("code", "")
             else runCatching {
-                // 只读前 100KB 做静态检测：删除操作永远在文件开头（import 之后），
-                // 全量读大 .py（几十 MB 的日志脚本）纯浪费内存。
-                File(args.optString("path", "")).inputStream().use { ins ->
-                    val buf = ByteArray(100_000)
-                    val n = ins.read(buf)
-                    if (n > 0) String(buf, 0, n, Charsets.UTF_8) else ""
+                // 全文件流式检测，不再只读前 100KB——删除代码完全可能写在文件后段，
+                // 旧注释「删除操作永远在文件开头」是错误假设，会漏拦导致真删。
+                // 流式按块读，单块 64KB，不整文件读入内存；累计上限 4MB（超大脚本罕见，
+                // 且前 4MB 已足够覆盖任何正常书写的删除调用）。
+                val file = File(args.optString("path", ""))
+                val sb = StringBuilder()
+                file.bufferedReader(Charsets.UTF_8).use { rdr ->
+                    val buf = CharArray(65_536)
+                    while (sb.length < 4_000_000) {
+                        val n = rdr.read(buf)
+                        if (n == -1) break
+                        sb.append(buf, 0, n)
+                    }
                 }
+                sb.toString()
             }.getOrDefault("")
             detectDestructivePython(src)?.let { return ToolResult.fail(it) }
         }
@@ -229,7 +239,7 @@ object PythonTools {
                 "AI 请求执行以下 Python 代码：\n\n$preview$argsLine\n\n超时：${timeoutSec} 秒" +
                         if (workDirRaw.isNotBlank()) "\n工作目录：$workDirRaw" else ""
             )
-            if (!approved) return ToolResult.fail("用户已拒绝执行 Python 代码")
+            if (!approved) return ToolResult.fail("User rejected running Python code")
         }
 
         return withContext(Dispatchers.IO) {
@@ -291,6 +301,9 @@ object PythonTools {
                     )
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 DesktopLogger.error("Python", "run_code 异常：${e.javaClass.simpleName}: ${e.message}")
                 ToolResult.fail("执行失败：${e.message}")
             }
@@ -320,7 +333,7 @@ object PythonTools {
                         extraArgsLine +
                         "\n\n超时：${timeoutSec} 秒"
             )
-            if (!approved) return ToolResult.fail("用户已拒绝执行 Python 文件")
+            if (!approved) return ToolResult.fail("User rejected running the Python file")
         }
 
         return withContext(Dispatchers.IO) {
@@ -369,6 +382,9 @@ object PythonTools {
                     )
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 DesktopLogger.error("Python", "run_file 异常：${e.javaClass.simpleName}: ${e.message}")
                 ToolResult.fail("执行失败：${e.message}")
             }
@@ -396,6 +412,9 @@ object PythonTools {
 
             ToolResult.ok(sb.toString().trim())
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                ensureActive()
+            }
             DesktopLogger.warn("Python", "info 查询失败：${e.message}")
             ToolResult.fail("查询失败：${e.message}")
         }
@@ -414,7 +433,7 @@ object PythonTools {
                 "AI 请求通过 pip 安装：\n\n$pkg" +
                         if (upgrade) "\n\n（含 --upgrade）" else ""
             )
-            if (!approved) return ToolResult.fail("用户已拒绝安装")
+            if (!approved) return ToolResult.fail("User rejected the installation")
         }
 
         return withContext(Dispatchers.IO) {
@@ -435,6 +454,9 @@ object PythonTools {
                     )
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 DesktopLogger.error("Python", "pip 安装异常：${e.javaClass.simpleName}: ${e.message}")
                 ToolResult.fail("安装失败：${e.message}")
             }
@@ -486,7 +508,7 @@ object PythonTools {
         val stdoutThread = Thread {
             try {
                 p.inputStream.bufferedReader(Charsets.UTF_8).forEachLine { line ->
-                    if (stdoutSb.length < 100_000_000) stdoutSb.append(line).append("\n")
+                    if (stdoutSb.length < 2_000_000) stdoutSb.append(line).append("\n")
                     if (taskId != null) {
                         TaskRuntime.appendOutput(taskId, line)
                     }
@@ -498,7 +520,7 @@ object PythonTools {
         val stderrThread = Thread {
             try {
                 p.errorStream.bufferedReader(Charsets.UTF_8).forEachLine { line ->
-                    if (stderrSb.length < 100_000_000) stderrSb.append(line).append("\n")
+                    if (stderrSb.length < 2_000_000) stderrSb.append(line).append("\n")
                     if (taskId != null) {
                         TaskRuntime.appendOutput(taskId, "[err] $line")
                     }
@@ -535,7 +557,7 @@ object PythonTools {
 
     /**
      * 解析命令行参数字符串，支持单/双引号包裹。
-     * 与 FfmpegTools.parseCommandLine 同语义。
+     * 与 CommandLine.parse 同语义。
      */
     private fun parseArgsLine(cmd: String): List<String> =
         net.xinkong.furagent.shared.util.CommandLine.parse(cmd)

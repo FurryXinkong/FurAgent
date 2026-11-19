@@ -8,8 +8,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -21,6 +24,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import net.xinkong.furagent.shared.icons.Icons
 
 /**
  * Markdown 渲染配色。
@@ -47,7 +52,9 @@ fun ComposeMarkdownRenderer(
     maxLines: Int = Int.MAX_VALUE,
     onLinkClick: ((String) -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
-    onTap: (() -> Unit)? = null
+    onTap: (() -> Unit)? = null,
+    /** 代码块右上角复制按钮；不传则不显示。 */
+    onCopyCode: ((String) -> Unit)? = null
 ) {
     val blocks = remember(text) { MarkdownParser.parseBlocks(text) }
 
@@ -56,7 +63,7 @@ fun ComposeMarkdownRenderer(
             // key(block) 让每个块独立记忆：流式输出时只有最后一块在变，
             // 前面的块不会因为父组件重组而重新解析行内 markdown。
             key(index, block) {
-                RenderBlock(block, colors, maxLines, onLinkClick, onLongPress, onTap)
+                RenderBlock(block, colors, maxLines, onLinkClick, onLongPress, onTap, onCopyCode)
             }
             if (index < blocks.size - 1) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -66,13 +73,14 @@ fun ComposeMarkdownRenderer(
 }
 
 @Composable
-private fun RenderBlock(
+internal fun RenderBlock(
     block: MdBlock,
     colors: MarkdownColors,
     maxLines: Int,
     onLinkClick: ((String) -> Unit)?,
     onLongPress: (() -> Unit)?,
-    onTap: (() -> Unit)?
+    onTap: (() -> Unit)?,
+    onCopyCode: ((String) -> Unit)? = null
 ) {
     when (block) {
         is MdBlock.Heading -> {
@@ -189,16 +197,45 @@ private fun RenderBlock(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.codeBg, RoundedCornerShape(6.dp))
-                    .padding(12.dp)
             ) {
-                Text(
-                    text = block.code,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    color = colors.textColor,
-                    lineHeight = 18.sp,
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
-                )
+                // 复制按钮放在 Text 之外的兄弟节点。zIndex(2f) 保证它绘制在代码 Column 之上、
+                // 命中测试也优先——否则后声明的 Column(horizontalScroll) 会盖住按钮导致点不到。
+                if (onCopyCode != null) {
+                    IconButton(
+                        onClick = { onCopyCode(block.code) },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(2.dp)
+                            .zIndex(2f)
+                            .background(colors.codeBg, RoundedCornerShape(4.dp))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_code"),
+                            tint = colors.textColor.copy(alpha = 0.7f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.padding(12.dp)) {
+                    if (block.language.isNotBlank()) {
+                        Text(
+                            text = block.language,
+                            fontSize = 10.sp,
+                            color = colors.textColor.copy(alpha = 0.5f),
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    Text(
+                        text = block.code,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
+                        color = colors.textColor,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    )
+                }
             }
         }
 
@@ -278,22 +315,28 @@ private fun MarkdownStyledText(
 ) {
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
-    // pointerInput 的 key 不能放 text（AnnotatedString）。
-    // 每次重组都可能新建一个内容相同的 AnnotatedString，
-    // 作为 key 会触发手势检测器重建，重建瞬间正在进行的拖选会被打断
-    // ——这就是「有时能选中有时不能」的根因。
-    // 改用 text.text（纯字符串，内容不变则引用稳定）作为 key。
+    // 关键：pointerInput 的 key 只能是稳定值。
+    // 过去把 onLinkClick / onTap / onLongPress 三个 lambda 也放进 key，
+    // 而调用方每次重组都内联新建 lambda → key 变化 → detectTapGestures 协程被取消重建，
+    // 400ms 的长按计时反复归零。滚动长消息时列表持续重组，
+    // 于是「按住气泡按不到，必须翻到最上面静止后才能选中」。
+    // 改用 rememberUpdatedState 读取最新回调，key 只留纯字符串。
     val textKey = text.text
+    val latestLink by rememberUpdatedState(onLinkClick)
+    val latestTap by rememberUpdatedState(onTap)
+    val latestLong by rememberUpdatedState(onLongPress)
+    val hasGesture = onLinkClick != null || onTap != null || onLongPress != null
 
     Text(
         text = text,
-        modifier = modifier.pointerInput(textKey, onLinkClick, onTap, onLongPress) {
-            if (onLinkClick != null || onTap != null || onLongPress != null) {
+        modifier = modifier.pointerInput(textKey, hasGesture) {
+            if (hasGesture) {
                 detectTapGestures(
-                    onLongPress = { onLongPress?.invoke() },
+                    onLongPress = { latestLong?.invoke() },
                     onTap = { offset ->
                         val layout = layoutResult
-                        val hitLink = if (layout != null && onLinkClick != null) {
+                        val link = latestLink
+                        val hitLink = if (layout != null && link != null) {
                             try {
                                 val pos = layout.getOffsetForPosition(offset)
                                 text.getStringAnnotations("url", pos, pos).firstOrNull()
@@ -301,9 +344,9 @@ private fun MarkdownStyledText(
                         } else null
 
                         if (hitLink != null) {
-                            onLinkClick!!.invoke(hitLink.item)
+                            link?.invoke(hitLink.item)
                         } else {
-                            onTap?.invoke()
+                            latestTap?.invoke()
                         }
                     }
                 )
@@ -317,7 +360,7 @@ private fun MarkdownStyledText(
     )
 }
 
-private fun buildInlineAnnotatedString(
+internal fun buildInlineAnnotatedString(
     text: String,
     colors: MarkdownColors,
     fontSize: androidx.compose.ui.unit.TextUnit,

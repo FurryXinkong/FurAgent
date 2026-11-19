@@ -1,6 +1,9 @@
 package net.xinkong.furagent.desktop.tools
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import net.xinkong.furagent.desktop.data.Workflow
 import net.xinkong.furagent.desktop.data.WorkflowStep
 import net.xinkong.furagent.desktop.data.WorkflowStore
@@ -69,8 +72,10 @@ object WorkflowTools {
         val name = args.optString("name", "").trim()
         if (name.isBlank()) return ToolResult.fail("未提供 name")
         val description = args.optString("description", "").trim()
-        val paramsRaw = args.optString("params", "").trim()
-        val params = paramsRaw.split(',').map { it.trim() }.filter { it.isNotBlank() }
+        // schema 声明 params 是 object（{"k":"..."}），旧实现却用 optString + split(',')
+        // 读成字符串，org.json 把对象序列化成带花括号引号的串，参数名被污染，
+        // run 时必然报「缺少必需参数」。兼容三种传法：object / 逗号分隔字符串 / JSON 字符串。
+        val params = parseParamNames(args)
         val stepsJson = args.optString("steps_json", "").trim()
         if (stepsJson.isBlank()) return ToolResult.fail("未提供 steps_json")
 
@@ -190,22 +195,45 @@ object WorkflowTools {
         log.append("执行工作流「${wf.name}」共 ${wf.steps.size} 步：\n\n")
         val vars = mutableMapOf<String, String>()
         vars.putAll(paramsMap)
-        executeSteps(wf.steps, vars, executor, log, 0)
+        val failures = executeSteps(wf.steps, vars, executor, log, 0)
+        // 之前忽略步骤失败、恒返回 ok，AI 永远看不到工作流跑挂了。
+        if (failures > 0) {
+            log.append("\n工作流完成，但有 $failures 个步骤失败，请检查上面的 ✗ 项。\n")
+            return ToolResult.fail(log.toString())
+        }
         return ToolResult.ok(log.toString())
     }
 
+    /** 从 params 参数解析出参数名列表，兼容 object / 逗号串 / JSON 对象串。 */
+    private fun parseParamNames(args: JSONObject): List<String> {
+        val raw = args.opt("params") ?: return emptyList()
+        return when (raw) {
+            is JSONObject -> raw.keys().asSequence().toList()
+            is String -> {
+                val s = raw.trim()
+                if (s.startsWith("{")) {
+                    try { JSONObject(s).keys().asSequence().toList() }
+                    catch (_: Exception) { s.split(',').map { it.trim().trim('"') }.filter { it.isNotBlank() } }
+                } else s.split(',').map { it.trim().trim('"') }.filter { it.isNotBlank() }
+            }
+            else -> emptyList()
+        }
+    }
+
+    /** 返回失败步骤数，供 run 判断是否整体失败。 */
     private suspend fun executeSteps(
         steps: List<WorkflowStep>,
         vars: MutableMap<String, String>,
         executor: suspend (String, JSONObject) -> ToolResult,
         log: StringBuilder,
         depth: Int
-    ) {
+    ): Int {
+        var failures = 0
         // 步骤嵌套上限从 10 提到 30。
         // 10 层对正常用户太浅（循环套条件套循环就 3 层了）。
         if (depth > 30) {
             log.append("[警告] 工作流步骤嵌套过深（$depth），已终止\n")
-            return
+            return 1
         }
 
         // 脆弱解构清理 显式字段访问，不依赖 WorkflowStep 字段位置顺序。
@@ -235,10 +263,14 @@ object WorkflowTools {
                     val r = try {
                         executor(toolName, stepArgs)
                     } catch (e: Exception) {
+                        if (e is CancellationException) {
+                            currentCoroutineContext().ensureActive()
+                        }
                         ToolResult.fail("异常：${e.message}")
                     }
                     vars["prev"] = r.output
-                    log.append("$prefix  结果：${r.output.take(300)}\n\n")
+                    log.append("$prefix  ${if (r.success) "结果" else "✗ 失败"}：${r.output.take(300)}\n\n")
+                    if (!r.success) failures++
                 }
 
                 "condition" -> {
@@ -246,7 +278,7 @@ object WorkflowTools {
                     log.append("$prefix◇ 条件：$conditionExpr -> $condResult\n")
                     val branch = if (condResult) trueBranch else falseBranch
                     if (branch.isNotEmpty()) {
-                        executeSteps(branch, vars, executor, log, depth + 1)
+                        failures += executeSteps(branch, vars, executor, log, depth + 1)
                     } else {
                         log.append("$prefix  （分支为空）\n")
                     }
@@ -259,7 +291,7 @@ object WorkflowTools {
                     for ((idx, item) in items.withIndex()) {
                         vars[loopVar] = item
                         vars["index"] = idx.toString()
-                        executeSteps(loopBody, vars, executor, log, depth + 1)
+                        failures += executeSteps(loopBody, vars, executor, log, depth + 1)
                     }
                 }
 
@@ -275,9 +307,13 @@ object WorkflowTools {
                     log.append("$prefix✎ $name = ${value.take(200)}\n")
                 }
 
-                else -> log.append("$prefix[未知步骤类型：$stepType]\n")
+                else -> {
+                    log.append("$prefix[未知步骤类型：$stepType]\n")
+                    failures++
+                }
             }
         }
+        return failures
     }
 
     private fun displayNameFor(toolName: String): String {

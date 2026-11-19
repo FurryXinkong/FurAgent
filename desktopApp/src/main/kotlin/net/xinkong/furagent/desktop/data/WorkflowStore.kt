@@ -10,7 +10,7 @@ import java.util.*
 
 object WorkflowStore {
 
-    private fun file(): File = File(DesktopPaths.rootDir(), "workflows.json")
+    private fun file(): File = File(DesktopPaths.stateDir(), "workflows.json")
 
     private fun atomicWrite(target: File, content: String) {
         net.xinkong.furagent.shared.util.JsonFile.atomicWrite(target, content)

@@ -4,6 +4,7 @@ import kotlinx.coroutines.*
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.shared.SecretCodec
 import net.xinkong.furagent.shared.ThinkingLevel
+import net.xinkong.furagent.shared.backup.FullBackup
 import net.xinkong.furagent.shared.util.DateFormats
 import net.xinkong.furagent.shared.util.FileRecovery
 import org.json.JSONArray
@@ -188,7 +189,7 @@ object DesktopSessionStore {
                 try {
                     out.add(DesktopSessionMeta(
                         id = o.getString("id"),
-                        title = o.optString("title", "新会话"),
+                        title = o.optString("title", net.xinkong.furagent.shared.i18n.Localization.t("session.new_chat")),
                         createdAt = o.optLong("createdAt"),
                         updatedAt = o.optLong("updatedAt"),
                         messageCount = o.optInt("messageCount", 0),
@@ -213,7 +214,7 @@ object DesktopSessionStore {
             val msgs = parseMessages(o.optJSONArray("messages"))
             DesktopSession(
                 id = o.getString("id"),
-                title = o.optString("title", "新会话"),
+                title = o.optString("title", net.xinkong.furagent.shared.i18n.Localization.t("session.new_chat")),
                 createdAt = o.optLong("createdAt"),
                 updatedAt = o.optLong("updatedAt"),
                 parentId = o.optString("parentId", "").takeIf { it.isNotBlank() },
@@ -348,7 +349,7 @@ object DesktopSessionStore {
     fun newSession(): DesktopSession {
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        val s = DesktopSession(id, "新会话", now, now, emptyList())
+        val s = DesktopSession(id, net.xinkong.furagent.shared.i18n.Localization.t("session.new_chat"), now, now, emptyList())
         save(s)
         return s
     }
@@ -424,6 +425,276 @@ object DesktopSessionStore {
     }
 
 
+    /**
+     * 全量备份 v3：包含任何数据。
+     *
+     * 与 [exportAll]（旧 v2，仅部分设置）的区别：
+     * - settings 直接取 config/settings.json 原文 —— 全字段，不再手抄；
+     * - files 递归收集数据根目录下所有文本文件（配置/日记/知识库/脚本/MCP/定时任务/…），
+     *   新增文件只要落在根目录就自动进包，从机制上杜绝遗漏；
+     * - sessions / memory 沿用结构化序列化（含图片 base64、记忆全字段）。
+     *
+     * 排除：sessions/（走结构化）、memory.json（走结构化）、config/settings.json（走 settings）、
+     * exports/ config_backup/ temp/ logs/ screenshots/（运行产物）、history.db（二进制，体积大）。
+     */
+    fun exportFull(): File? {
+        return try {
+            val ts = DateFormats.formatFileTsNoMs()
+            val file = File(DesktopPaths.exportsDir(), "full_backup_$ts.json")
+            val root = DesktopPaths.rootDir()
+
+            // 1) settings 原文（完整真相源）
+            val settingsObj = try {
+                val f = File(DesktopPaths.configDir(), "settings.json")
+                if (f.exists()) JSONObject(f.readText(Charsets.UTF_8)) else null
+            } catch (e: Exception) {
+                DesktopLogger.warn("Backup", "读取 settings.json 失败：${e.message}")
+                null
+            }
+
+            // 2) 递归收集全部配置/数据文本文件
+            val files = mutableMapOf<String, String>()
+            // 顶层排除：运行产物/派生物不进文本备份。
+            // data/ state/ config/ scripts/ 必须保留——KB、日记、playbook、定时任务、脚本都在这些域下，
+            // 之前误把整个 data/ state/ 排除，导致全量备份静默丢失这些数据。
+            val excludeTopDirs = setOf("exports", "assets", "history", "temp", "logs", "config_backup")
+            val textExt = setOf("json", "md", "txt", "py", "yaml", "yml", "config")
+            fun walk(dir: File, relPrefix: String) {
+                val children = dir.listFiles() ?: return
+                for (f in children) {
+                    val rel = if (relPrefix.isEmpty()) f.name else "$relPrefix/${f.name}"
+                    if (f.isDirectory) {
+                        if (relPrefix.isEmpty() && f.name in excludeTopDirs) continue
+                        // sessions 已单独结构化导出，不重复塞进 files；其图片是二进制也不是文本
+                        if (rel == "data/sessions" || rel == "sessions") continue
+                        walk(f, rel)
+                    } else {
+                        val ext = f.name.substringAfterLast('.', "").lowercase()
+                        if (ext !in textExt) continue
+                        // 这些已单独导出/处理，避免重复；config/settings.json 走 settings 段
+                        if (rel == "data/memory.json" || rel == "memory.json" ||
+                            rel == "config/settings.json" || rel == "settings.json") continue
+                        try {
+                            files[rel] = f.readText(Charsets.UTF_8)
+                        } catch (e: Exception) {
+                            DesktopLogger.warn("Backup", "跳过不可读文件 $rel：${e.message}")
+                        }
+                    }
+                }
+            }
+            walk(root, "")
+
+            // 3) sessions 结构化（含图片 base64）
+            val sessionsArr = JSONArray()
+            list().forEach { meta ->
+                val s = load(meta.id) ?: return@forEach
+                sessionsArr.put(JSONObject().apply {
+                    put("id", s.id)
+                    put("title", s.title)
+                    put("createdAt", s.createdAt)
+                    put("updatedAt", s.updatedAt)
+                    put("parentId", s.parentId ?: "")
+                    put("systemPrompt", s.systemPrompt ?: "")
+                    put("titleLocked", s.titleLocked ?: false)
+                    put("messages", JSONArray().apply {
+                        s.messages.forEach { m ->
+                            put(net.xinkong.furagent.shared.data.SessionCodec.messageToJsonWithImages(
+                                m = m,
+                                maxImageBytes = MAX_EXPORT_IMAGE_BYTES,
+                                encodeBase64 = { Base64.getEncoder().encodeToString(it) }
+                            ))
+                        }
+                    })
+                })
+            }
+
+            // 4) memory 全字段
+            val memoryArr = net.xinkong.furagent.shared.memory.MemoryBackup
+                .toJsonArray(MemoryStore.backupEntries())
+
+            val text = FullBackup.serialize(
+                device = "desktop",
+                settings = settingsObj,
+                files = files,
+                sessions = sessionsArr,
+                memory = memoryArr
+            )
+            file.writeText(text, Charsets.UTF_8)
+            DesktopLogger.info("Backup", "全量备份导出：${file.absolutePath}（${files.size} 个配置文件）")
+            file
+        } catch (e: Exception) {
+            DesktopLogger.error("Backup", "全量导出失败：${e.javaClass.simpleName}: ${e.message}")
+            null
+        }
+    }
+
+    data class FullImportResult(
+        val ok: Boolean,
+        val sessions: Int = 0,
+        val memory: Int = 0,
+        val files: Int = 0,
+        val settingsRestored: Boolean = false,
+        val backupDir: String = "",
+        val error: String? = null
+    )
+
+    /**
+     * 全量备份 v3 导入。自动在 full_backup/<ts>/ 备份将被改写的原文件，失败整体回滚。
+     * @param strategy OVERWRITE=100% 还原备份；MERGE=按 id/key 合并、不覆盖较新的本地数据。
+     */
+    /**
+     * 旧备份包用的是扁平逻辑名，规范化后要映射到新布局域。
+     * 新备份包的 rel 已带域前缀（data/ state/ config/ scripts/），原样返回。
+     * 只映射明确的旧名，未知 rel 原样（保持向后与向前兼容）。
+     */
+    private fun mapFullBackupRel(rel: String): String {
+        // 已带域前缀 → 新包格式，原样
+        if (rel.startsWith("data/") || rel.startsWith("state/") ||
+            rel.startsWith("config/") || rel.startsWith("scripts/")) return rel
+        return when {
+            rel == "mcp.json" -> "config/$rel"
+            rel.startsWith("kb/") || rel.startsWith("diary/") ||
+                rel.startsWith("drafts/") || rel == "playbook.json" ||
+                rel == "memory-digest.json" || rel == "memory-digest.meta.json" ||
+                rel == "profile.json" || rel == "profile.md" || rel == "profile.meta.json" ||
+                rel == "project-profile.md" || rel == "project-profile.meta.json" ||
+                rel == "verification.json" -> "data/$rel"
+            rel == "workflows.json" || rel == "schedules.json" ||
+                rel == "sub_sessions.json" || rel == "session_summary_state.json" -> "state/$rel"
+            else -> rel
+        }
+    }
+
+    fun importFull(file: File, strategy: FullBackup.Strategy): FullImportResult {
+        val root = DesktopPaths.rootDir()
+        val ts = DateFormats.formatFileTsNoMs()
+        val backupDir = File(root, "full_backup/$ts")
+        val backedUp = mutableListOf<Pair<File, File>>() // 备份副本 → 原位置
+
+        fun backupFile(target: File) {
+            if (!target.exists()) return
+            val copy = File(backupDir, target.relativeTo(root).toString())
+            try {
+                copy.parentFile?.mkdirs()
+                target.copyTo(copy, overwrite = true)
+                backedUp += copy to target
+            } catch (e: Exception) {
+                DesktopLogger.warn("Backup", "备份失败 ${target.name}：${e.message}")
+            }
+        }
+        fun rollback() {
+            backedUp.forEach { (copy, target) ->
+                try { copy.copyTo(target, overwrite = true) } catch (e: Exception) {
+                    DesktopLogger.error("Backup", "回滚失败 ${target.name}：${e.message}")
+                }
+            }
+        }
+
+        return try {
+            val text = file.readText(Charsets.UTF_8)
+            val parsed = FullBackup.parse(text)
+            val overwrite = strategy == FullBackup.Strategy.OVERWRITE
+
+            // 1) 预备份所有将被改写的文件：settings 原文 + 每个 files 目标
+            backupFile(File(DesktopPaths.configDir(), "settings.json"))
+            parsed.files.keys.forEach { rel ->
+                if (FullBackup.isSafeLogicalName(rel)) backupFile(File(root, mapFullBackupRel(rel)))
+            }
+
+            // 2) 写回 files
+            var filesWritten = 0
+            parsed.files.forEach { (rel, content) ->
+                if (!FullBackup.isSafeLogicalName(rel)) return@forEach
+                val target = File(root, mapFullBackupRel(rel))
+                if (!overwrite && target.exists()) return@forEach // MERGE：只补缺失
+                target.parentFile?.mkdirs()
+                target.writeText(content, Charsets.UTF_8)
+                filesWritten++
+            }
+
+            // 3) settings：把备份里的 settings.json 原文写回（OVERWRITE），
+            //    MERGE 则逐 key 合并进本地，保留本地独有字段。
+            var settingsRestored = false
+            parsed.settings?.let { incoming ->
+                val localFile = File(DesktopPaths.configDir(), "settings.json")
+                val merged = if (overwrite) incoming else run {
+                    val local = try { JSONObject(localFile.readText(Charsets.UTF_8)) } catch (_: Exception) { JSONObject() }
+                    incoming.keys().forEach { k ->
+                        val v = incoming.opt(k)
+                        // profiles 整体用 incoming（模型列表以备份为准，避免半新半旧）
+                        // 标量：MERGE 时本地已有则保留本地，缺失才补
+                        if (local.has(k) && k != "profiles") { /* 保留本地 */ }
+                        else local.put(k, v)
+                    }
+                    local
+                }
+                localFile.parentFile?.mkdirs()
+                localFile.writeText(merged.toString(2), Charsets.UTF_8)
+                settingsRestored = true
+                DesktopSettingsHolder.current = DesktopSettings.load()
+            }
+
+            // 4) 会话：OVERWRITE 先清空目录；按 id 重建，保留 parentId/systemPrompt/titleLocked
+            val importedImagesDir = DesktopPaths.importedImagesDir()
+            if (overwrite) {
+                val sessionDir = DesktopPaths.sessionDir()
+                sessionDir.listFiles()?.forEach { f -> if (f.isFile) f.delete() }
+            }
+            val sessionCount = parseV3Sessions(parsed.sessions, importedImagesDir, overwrite)
+            synchronized(indexLock) { cachedIndex = null; cachedIndexMtime = -1L }
+
+            // 5) 记忆：OVERWRITE 整体恢复；MERGE 按 id 合并
+            val memoryCount = parsed.memory?.let { arr ->
+                val entries = net.xinkong.furagent.shared.memory.MemoryBackup.parseArray(arr)
+                MemoryStore.restoreAll(entries, replaceExisting = overwrite)
+            } ?: 0
+
+            FullImportResult(
+                ok = true, sessions = sessionCount, memory = memoryCount,
+                files = filesWritten, settingsRestored = settingsRestored, backupDir = backupDir.absolutePath
+            )
+        } catch (e: Exception) {
+            rollback()
+            DesktopLogger.error("Backup", "全量导入失败：${e.javaClass.simpleName}: ${e.message}")
+            FullImportResult(ok = false, backupDir = backupDir.absolutePath, error = "导入失败：${e.message}")
+        }
+    }
+
+    /** 从 v3 sessions 数组重建会话。返回写入条数。 */
+    private fun parseV3Sessions(
+        arr: JSONArray?,
+        importedImagesDir: File,
+        overwrite: Boolean
+    ): Int {
+        if (arr == null) return 0
+        if (!importedImagesDir.exists()) importedImagesDir.mkdirs()
+        var count = 0
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id", "").ifBlank { UUID.randomUUID().toString() }
+            if (!overwrite && File(DesktopPaths.sessionDir(), "$id.json").exists()) continue // MERGE 跳过已存在
+            val msgs = mutableListOf<DesktopMessage>()
+            o.optJSONArray("messages")?.let { mArr ->
+                for (j in 0 until mArr.length()) {
+                    val m = mArr.optJSONObject(j) ?: continue
+                    parseDesktopMessageFromJson(m, importedImagesDir)?.let { msgs.add(it) }
+                }
+            }
+            save(DesktopSession(
+                id = id, // 保留原 id，parentId 引用才有效
+                title = o.optString("title", "导入会话"),
+                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                messages = msgs,
+                parentId = o.optString("parentId", "").ifBlank { null },
+                systemPrompt = o.optString("systemPrompt", "").ifBlank { null },
+                titleLocked = o.optBoolean("titleLocked", false)
+            ))
+            count++
+        }
+        return count
+    }
+
     fun exportAll(settings: DesktopSettings): File? {
         return try {
             val ts = DateFormats.formatFileTsNoMs()
@@ -489,7 +760,6 @@ object DesktopSessionStore {
                 put("requireConfirmShell", settings.requireConfirmShell)
                 put("requireConfirmPython", settings.requireConfirmPython)
                 put("requireConfirmSkill", settings.requireConfirmSkill)
-                put("requireConfirmFfmpegOverwrite", settings.requireConfirmFfmpegOverwrite)
                 put("showTokenBar", settings.showTokenBar)
                 put("showModifiedFiles", settings.showModifiedFiles)
                 put("enableNewSessionSuggest", settings.enableNewSessionSuggest)
@@ -511,15 +781,10 @@ object DesktopSessionStore {
                 })
             })
 
-            val memArr = JSONArray()
-            MemoryStore.list().forEach {
-                memArr.put(JSONObject().apply {
-                    put("id", it.id)
-                    put("content", it.content)
-                    put("createdAt", it.createdAt)
-                })
-            }
-            root.put("memory", memArr)
+            // 阶段 0（BUG-1）：全字段序列化，与 Android 端共用同一套字段契约。
+            val backup = net.xinkong.furagent.shared.memory.MemoryBackup
+            root.put("memory", backup.toJsonArray(MemoryStore.backupEntries()))
+            root.put(net.xinkong.furagent.shared.memory.MemoryFormat.VERSION_KEY, backup.FORMAT_VERSION)
 
             file.writeText(root.toString(2), Charsets.UTF_8)
             file
@@ -530,6 +795,13 @@ object DesktopSessionStore {
     }
 
     fun importAll(file: File, replaceExisting: Boolean): ImportResult {
+        // 阶段 0（BUG-1）：导入前快照，任何一步失败都回滚记忆。
+        // null 表示快照读取失败——此时绝不回滚写空，否则反而破坏原数据。
+        val memoryBefore: List<net.xinkong.furagent.shared.memory.MemoryBackup.Entry>? = try {
+            MemoryStore.backupEntries()
+        } catch (_: Exception) {
+            null
+        }
         return try {
             val root = JSONObject(file.readText(Charsets.UTF_8))
             if (!root.has("sessions") && !root.has("settings")) {
@@ -570,8 +842,7 @@ object DesktopSessionStore {
 
             var sessionCount = 0
 
-            val importedImagesDir = File(DesktopPaths.rootDir(), "imported_images")
-            if (!importedImagesDir.exists()) importedImagesDir.mkdirs()
+            val importedImagesDir = DesktopPaths.importedImagesDir()
 
             root.optJSONArray("sessions")?.let { arr ->
                 for (i in 0 until arr.length()) {
@@ -596,13 +867,11 @@ object DesktopSessionStore {
                 }
             }
 
+            // 阶段 0（BUG-1）：共享字段契约解析并恢复，保留全部记忆元数据。
+            // 旧版备份只含 content/createdAt，parse 按兼容规则补默认值。
             root.optJSONArray("memory")?.let { arr ->
-                val contents = mutableListOf<String>()
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    contents.add(o.optString("content", ""))
-                }
-                MemoryStore.addAll(contents)
+                val entries = net.xinkong.furagent.shared.memory.MemoryBackup.parseArray(arr)
+                MemoryStore.restoreAll(entries, replaceExisting)
             }
 
             var restored: DesktopSettings? = null
@@ -692,7 +961,6 @@ object DesktopSessionStore {
                     requireConfirmDelete = s.optBoolean("requireConfirmDelete", current.requireConfirmDelete),
                     requireConfirmShell = s.optBoolean("requireConfirmShell", current.requireConfirmShell),
                     requireConfirmPython = s.optBoolean("requireConfirmPython", current.requireConfirmPython),
-                    requireConfirmFfmpegOverwrite = s.optBoolean("requireConfirmFfmpegOverwrite", current.requireConfirmFfmpegOverwrite),
                     showTokenBar = s.optBoolean("showTokenBar", current.showTokenBar),
                     showModifiedFiles = s.optBoolean("showModifiedFiles", current.showModifiedFiles),
                     enableNewSessionSuggest = s.optBoolean("enableNewSessionSuggest", current.enableNewSessionSuggest),
@@ -715,6 +983,18 @@ object DesktopSessionStore {
             ImportResult(sessionCount, restored != null, restored)
         } catch (e: Exception) {
             DesktopLogger.error("Session", "导入失败：${e.javaClass.simpleName}: ${e.message}")
+            // 失败回滚：把记忆恢复到导入前快照，避免「导入失败但记忆已被改坏」。
+            // 快照读取失败（null）时不回滚，以免写空反而破坏原数据。
+            if (memoryBefore != null) {
+                try {
+                    MemoryStore.restoreAll(memoryBefore, replaceExisting = true)
+                } catch (rb: Exception) {
+                    DesktopLogger.error(
+                        "Session",
+                        "导入失败后回滚记忆也失败：${rb.javaClass.simpleName}: ${rb.message}"
+                    )
+                }
+            }
             ImportResult(-1, false, null, "解析失败：${e.message}")
         }
     }
@@ -741,8 +1021,7 @@ object DesktopSessionStore {
                 )
             }
 
-            val importedImagesDir = File(DesktopPaths.rootDir(), "imported_images")
-            if (!importedImagesDir.exists()) importedImagesDir.mkdirs()
+            val importedImagesDir = DesktopPaths.importedImagesDir()
 
             val mArr = sessionJson.optJSONArray("messages")
             val msgs = mutableListOf<DesktopMessage>()

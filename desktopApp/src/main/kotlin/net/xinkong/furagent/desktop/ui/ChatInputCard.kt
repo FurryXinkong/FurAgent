@@ -58,6 +58,8 @@ fun ChatInputCard(
     onSend: () -> Unit,
     onStop: () -> Unit,
     isLoading: Boolean,
+    onQueue: () -> Unit = {},
+    queuedCount: Int = 0,
     enabled: Boolean,
     readOnlyHint: String? = null,
     attachments: List<PendingAttachment>,
@@ -150,7 +152,7 @@ fun ChatInputCard(
 
     fun pickImages() {
         val files = NativeFilePicker.pickFiles(
-            title = "选择图片",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.choose_image"),
             extensions = listOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
         )
         if (files.isEmpty()) return
@@ -160,7 +162,7 @@ fun ChatInputCard(
     }
 
     fun pickFiles() {
-        val files = NativeFilePicker.pickFiles(title = "选择文件")
+        val files = NativeFilePicker.pickFiles(title = net.xinkong.furagent.shared.i18n.Localization.t("ui.choose_file"))
         if (files.isEmpty()) return
         onAttachmentsChange(attachments + files.map {
             val ext = it.extension.lowercase()
@@ -248,9 +250,9 @@ fun ChatInputCard(
                             event.type == KeyEventType.KeyDown && event.key == Key.Enter && if (event.isShiftPressed) {
                                 false
                             } else {
-                                if (!isLoading &&
-                                    (fieldValue.text.isNotBlank() || attachments.isNotEmpty())
-                                ) {
+                                if (isLoading) {
+                                    if (fieldValue.text.isNotBlank() || attachments.isNotEmpty()) onQueue()
+                                } else if (fieldValue.text.isNotBlank() || attachments.isNotEmpty()) {
                                     onSend()
                                 }
                                 true
@@ -261,8 +263,8 @@ fun ChatInputCard(
                         Box {
                             if (fieldValue.text.isEmpty()) {
                                 Text(
-                                    if (enabled) "输入消息…（Shift+Enter 换行）"
-                                    else readOnlyHint ?: "请先在设置中配置 API Key",
+                                    if (enabled) net.xinkong.furagent.shared.i18n.Localization.t("input.placeholder_desktop")
+                                    else readOnlyHint ?: net.xinkong.furagent.shared.i18n.Localization.t("input.no_key"),
                                     fontSize = 15.sp, color = TextMuted()
                                 )
                             }
@@ -291,16 +293,34 @@ fun ChatInputCard(
                     // 上下文用量：放在添加附件按钮左边。
                     ContextUsageChip(
                         ratio = ctxUsage.ratio,
-                        onClick = { ctxPanelOpen = true }
+                        expanded = ctxPanelOpen,
+                        onToggle = { ctxPanelOpen = !ctxPanelOpen },
+                        panel = {
+                            ContextUsagePanelContent(
+                                usage = ctxUsage,
+                                budgetK = ctxUsage.budgetK,
+                                onBudgetChange = { k ->
+                                    val s = DesktopSettingsHolder.current.copy(contextTokenBudgetK = k)
+                                    DesktopSettingsHolder.current = s
+                                    s.save()
+                                    ContextUsageStore.report(ctxUsage.copy(budgetK = k))
+                                },
+                                onCompactNow = {
+                                    ContextUsageStore.requestCompact()
+                                    ctxPanelOpen = false
+                                },
+                                onDismiss = { ctxPanelOpen = false }
+                            )
+                        }
                     )
                     Spacer(Modifier.width(8.dp))
 
                     Box {
-                        HoverTip("添加附件") {
+                        HoverTip(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_attachment")) {
                             IconActionButton(
                                 Icons.Default.Add,
                                 onClick = { menuOpen = true },
-                                contentDescription = "更多",
+                                contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.more"),
                                 tint = TextSecondary()
                             )
                         }
@@ -314,7 +334,7 @@ fun ChatInputCard(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Default.Image, null, tint = TextSecondary(), modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(10.dp))
-                                        Text("选择图片", fontSize = 13.sp, color = TextPrimary())
+                                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.choose_image"), fontSize = 13.sp, color = TextPrimary())
                                     }
                                 },
                                 onClick = { menuOpen = false; pickImages() }
@@ -324,7 +344,7 @@ fun ChatInputCard(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null, tint = TextSecondary(), modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(10.dp))
-                                        Text("选择文件", fontSize = 13.sp, color = TextPrimary())
+                                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.choose_file"), fontSize = 13.sp, color = TextPrimary())
                                     }
                                 },
                                 onClick = { menuOpen = false; pickFiles() }
@@ -333,12 +353,33 @@ fun ChatInputCard(
                     }
 
                     if (isLoading) {
-                        Box(
-                            Modifier.size(36.dp).clip(CircleShape).background(ErrorColor())
-                                .clickable(onClick = onStop),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.Stop, "停止", tint = Color.White, modifier = Modifier.size(16.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (queuedCount > 0) {
+                                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.queue_p_p1", queuedCount), fontSize = 11.sp, color = AccentColor())
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            val canQueue = fieldValue.text.isNotBlank() || attachments.isNotEmpty()
+                            if (canQueue) {
+                                Box(
+                                    Modifier.size(36.dp).clip(CircleShape).background(AccentColor())
+                                        .clickable {
+                                            onQueue()
+                                            onInputChange("")
+                                            fieldValue = TextFieldValue("")
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Send, net.xinkong.furagent.shared.i18n.Localization.t("ui.add_to_queue"), tint = OnAccent(), modifier = Modifier.size(16.dp))
+                                }
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Box(
+                                Modifier.size(36.dp).clip(CircleShape).background(ErrorColor())
+                                    .clickable(onClick = onStop),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Stop, net.xinkong.furagent.shared.i18n.Localization.t("ui.stop"), tint = Color.White, modifier = Modifier.size(16.dp))
+                            }
                         }
                     } else {
                         val canSend = (fieldValue.text.isNotBlank() || attachments.isNotEmpty()) && enabled
@@ -356,7 +397,7 @@ fun ChatInputCard(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.AutoMirrored.Filled.Send, "发送",
+                                Icons.AutoMirrored.Filled.Send, net.xinkong.furagent.shared.i18n.Localization.t("ui.send"),
                                 tint = if (canSend) OnAccent() else TextMuted(),
                                 modifier = Modifier.size(16.dp)
                             )
@@ -375,30 +416,6 @@ fun ChatInputCard(
                     }
                 }
 
-                if (ctxPanelOpen) {
-                    AlertDialog(
-                        onDismissRequest = { ctxPanelOpen = false },
-                        confirmButton = {},
-                        containerColor = CardColor(),
-                        text = {
-                            ContextUsagePanelContent(
-                                usage = ctxUsage,
-                                budgetK = ctxUsage.budgetK,
-                                onBudgetChange = { k ->
-                                    val s = DesktopSettingsHolder.current.copy(contextTokenBudgetK = k)
-                                    DesktopSettingsHolder.current = s
-                                    s.save()
-                                    ContextUsageStore.report(ctxUsage.copy(budgetK = k))
-                                },
-                                onCompactNow = {
-                                    ContextUsageStore.requestCompact()
-                                    ctxPanelOpen = false
-                                },
-                                onDismiss = { ctxPanelOpen = false }
-                            )
-                        }
-                    )
-                }
             }
         }
     }
@@ -511,7 +528,7 @@ private fun AttachmentThumb(
                 .clickable(onClick = onRemove),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.Close, "移除", tint = Color.White, modifier = Modifier.size(12.dp))
+            Icon(Icons.Default.Close, net.xinkong.furagent.shared.i18n.Localization.t("ui.remove"), tint = Color.White, modifier = Modifier.size(12.dp))
         }
     }
 }

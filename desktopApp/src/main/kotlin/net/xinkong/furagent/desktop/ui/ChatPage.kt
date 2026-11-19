@@ -5,7 +5,10 @@
 package net.xinkong.furagent.desktop.ui
 
 import androidx.compose.animation.*
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
@@ -30,6 +33,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import net.xinkong.furagent.desktop.data.DesktopMessage
 import net.xinkong.furagent.desktop.system.DesktopSpeechHelper
@@ -94,6 +99,10 @@ fun ChatPage(
     onInputChange: (String) -> Unit,
     onSend: (List<PendingAttachment>) -> Unit,
     onStop: () -> Unit,
+    onQueue: (List<PendingAttachment>) -> Unit = {},
+    queuedCount: Int = 0,
+    /** 生成中已入队、即时显示但尚未被回复的用户消息（不写历史，仅展示） */
+    pendingUserMessages: List<String> = emptyList(),
     onOpenSettings: () -> Unit,
     onOpenHistory: () -> Unit = {},
     onCopyMessage: (DesktopMessage) -> Unit = {},
@@ -117,6 +126,7 @@ fun ChatPage(
     }
 
     Box(Modifier.fillMaxSize()) {
+        NoNativeTextMenu {
         ChatMessageList(
             sessionId = sessionId,
             messages = messages,
@@ -124,10 +134,12 @@ fun ChatPage(
             thinking = thinking,
             reasoning = reasoning,
             isLoading = isLoading,
+            pendingUserMessages = pendingUserMessages,
             errorText = errorText,
             hasApiKey = hasApiKey,
             onOpenSettings = onOpenSettings,
             onOpenHistory = onOpenHistory,
+            onPromptFill = onInputChange,
             onCopyMessage = onCopyMessage,
             onRegenerateMessage = onRegenerateMessage,
             onEditAndRegenerate = onEditAndRegenerate,
@@ -140,6 +152,7 @@ fun ChatPage(
             onRetryError = onRetryError,
             modifier = Modifier.fillMaxSize()
         )
+        }
 
         val bgBottom = BgGradientBottom()
         Box(
@@ -183,10 +196,13 @@ fun ChatPage(
                         if (!isSubSession) {
                             // 任务进度常驻条：与输入框同层，跟随输入框一起上移，不随消息列表滚动。
                             TaskProgressBanner(
-                                // 传全量历史（组件内带 400 条上限），避免并行工具消息
-                                // 把带清单的回复挤出固定窗口，进度条执行到一半消失。
-                                historyTexts = remember(messages, streamingText) {
-                                    messages.map { it.content } + streamingText
+                                // 只传已落库的 assistant 正文，理由同手机端：
+                                // streamingText 每 token 变化会导致每个字都重扫全量历史；
+                                // 工具消息里的 tasks 样本会覆盖真实进度。
+                                historyTexts = remember(messages) {
+                                    messages
+                                        .filter { it.role == "assistant" && it.type == "text" }
+                                        .map { it.content }
                                 },
                                 sessionKey = sessionId ?: "",
                                 modifier = Modifier.padding(bottom = 8.dp)
@@ -201,6 +217,8 @@ fun ChatPage(
                                 },
                                 onStop = onStop,
                                 isLoading = isLoading,
+                                onQueue = { onQueue(attachments) },
+                                queuedCount = queuedCount,
                                 enabled = hasApiKey,
                                 readOnlyHint = null,
                                 attachments = attachments,
@@ -215,7 +233,8 @@ fun ChatPage(
                                 onSelectProfile = onSelectProfile
                             )
                         }
-                        TokenStatusBar(messages)
+                        // TokenStatusBar 已移除：输入框工具行的 ContextUsageChip 显示的是
+                        // 准确用量，这里再放一条预估开销（0 轮 · ~0 tok）纯属重复且误导。
                     }
                 }
             }
@@ -292,7 +311,7 @@ private fun SpeechProgressBar(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        if (isError) "朗读失败" else "正在朗读",
+                        if (isError) net.xinkong.furagent.shared.i18n.Localization.t("ui.read_aloud_failed") else net.xinkong.furagent.shared.i18n.Localization.t("ui.reading_aloud"),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (isError) ErrorColor() else AccentColor()
@@ -318,7 +337,7 @@ private fun SpeechProgressBar(
                         ) {
                             Icon(
                                 Icons.Default.Close,
-                                contentDescription = "关闭",
+                                contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.close"),
                                 tint = TextSecondary(),
                                 modifier = Modifier.size(16.dp)
                             )
@@ -333,7 +352,7 @@ private fun SpeechProgressBar(
                         ) {
                             Icon(
                                 Icons.Default.Stop,
-                                contentDescription = "停止朗读",
+                                contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.stop_reading"),
                                 tint = ErrorColor(),
                                 modifier = Modifier.size(16.dp)
                             )
@@ -386,10 +405,14 @@ private fun ChatMessageList(
     reasoning: String,
     /** 任务是否进行中：实时思考只在运行中显示，结束后不残留 */
     isLoading: Boolean = false,
+    /** 生成中即时显示的用户消息（display-only，不在 messages 历史里） */
+    pendingUserMessages: List<String> = emptyList(),
     errorText: String = "",
     hasApiKey: Boolean,
     onOpenSettings: () -> Unit,
     onOpenHistory: () -> Unit = {},
+    /** 空态快捷引导点击：把建议文案填入输入框（不直接发送）。 */
+    onPromptFill: (String) -> Unit = {},
     onCopyMessage: (DesktopMessage) -> Unit,
     onRegenerateMessage: (DesktopMessage) -> Unit,
     onEditAndRegenerate: (DesktopMessage) -> Unit,
@@ -425,7 +448,8 @@ private fun ChatMessageList(
 
         val totalCount = chatItems.size +
                 (if (thinking.isNotEmpty() && streamingText.isEmpty()) 1 else 0) +
-                (if (streamingText.isNotEmpty()) 1 else 0)
+                (if (streamingText.isNotEmpty()) 1 else 0) +
+                pendingUserMessages.size
 
         suspend fun jumpToBottom() {
             if (totalCount <= 0) return
@@ -433,7 +457,9 @@ private fun ChatMessageList(
                 listState.scrollToItem(totalCount - 1)
                 // scrollBy 会被 clamp 到实际可滚动距离，不需要 repeat 循环
                 listState.scrollBy(100_000f)
-            } catch (_: Exception) { }
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+            }
         }
 
         LaunchedEffect(Unit) {
@@ -455,7 +481,9 @@ private fun ChatMessageList(
                 if (idx >= 0) {
                     try {
                         listState.animateScrollToItem(idx)
-                    } catch (_: Exception) { }
+                    } catch (_: Exception) {
+                        ensureActive()
+                    }
                 }
                 onScrollToMessageHandled()
             }
@@ -513,14 +541,14 @@ private fun ChatMessageList(
                         try {
                             listState.scrollToItem(count - 1)
                             listState.scrollBy(100_000f)
-                        } catch (_: Exception) { } finally {
+                        } catch (_: Exception) {
+                            currentCoroutineContext().ensureActive()
+                        } finally {
                             programmaticScroll = false
                         }
                     }
                 }
         }
-
-        val latestKey = chatItems.lastOrNull()?.key
 
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.fillMaxSize()) {
@@ -543,30 +571,70 @@ private fun ChatMessageList(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                 if (chatItems.isEmpty() && streamingText.isEmpty() && thinking.isEmpty()) {
-                    item { EmptyChatState(hasApiKey = hasApiKey, onOpenSettings = onOpenSettings) }
+                    item {
+                        EmptyChatState(
+                            hasApiKey = hasApiKey,
+                            onOpenSettings = onOpenSettings,
+                            // 快捷引导点击后填入输入框，用户可直接改写再发送。
+                            onPromptClick = { onPromptFill(it) }
+                        )
+                    }
+                }
+
+                // 团队成员聚合卡：把当前会话派生的所有子代理汇总成一行（对齐 WorkBuddy）。
+                // 数据来自消息里的 SUB_SESSION 返回；点击成员打开对应子会话。
+                val hasTeam = messages.any {
+                    it.type == "tool_result" && it.content.startsWith("SUB_SESSION:")
+                }
+                if (hasTeam) {
+                    item(key = "team_members") {
+                        val teamSubs = remember(messages) {
+                            net.xinkong.furagent.shared.util.SubSessionInfo.collectFromTexts(
+                                messages.filter { it.type == "tool_result" }.map { it.content }
+                            )
+                        }
+                        val progress by net.xinkong.furagent.desktop.tools.DesktopTools.SubSessionProgress.state.collectAsState()
+                        val members = teamSubs.map { sub ->
+                            val agent = progress.agents.firstOrNull { it.id == sub.id }
+                            val lastResult = progress.results[sub.id]
+                            val running = progress.running && agent != null
+                            net.xinkong.furagent.shared.ui.TeamMember(
+                                id = sub.id,
+                                name = sub.title,
+                                detail = if (running) {
+                                    (agent.snippet.ifBlank { agent.phase })
+                                } else {
+                                    (lastResult?.summary ?: sub.summary).take(60)
+                                },
+                                status = when {
+                                    running -> net.xinkong.furagent.shared.ui.MemberStatus.RUNNING
+                                    lastResult?.status == "failed" ->
+                                        net.xinkong.furagent.shared.ui.MemberStatus.FAILED
+                                    else -> net.xinkong.furagent.shared.ui.MemberStatus.DONE
+                                }
+                            )
+                        }
+                        net.xinkong.furagent.shared.ui.TeamMembersCard(
+                            members = members,
+                            onMemberClick = { m -> SubSessionNavigator.open?.invoke(m.id) },
+                            modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp)
+                        )
+                    }
                 }
 
                 itemsIndexed(chatItems, key = { _, it -> it.key }) { index, item ->
-                    val isLatest = item.key == latestKey
-                    // 新消息淡入 + 轻微上滑（参考 ChatGPT / Claude 的消息入场）
-                    val enter = remember(item.key) {
-                        Animatable(if (isLatest) 0f else 1f)
-                    }
-                    LaunchedEffect(item.key) {
-                        if (enter.value < 1f) {
-                            enter.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
-                        }
-                    }
-
+                    // 入场动画统一交给 LazyColumn 的 animateItem，不再自己维护 alpha。
+                    // 旧实现把「最后一条」用 remember 初始化成 alpha=0，再靠 item 内的
+                    // LaunchedEffect 拉回 1f；从其他页面切回来时 ChatPage 整棵 composition
+                    // 重建，底部工作过程条目若还没滚进可视区就不会被组合、LaunchedEffect
+                    // 也不启动，于是整块气泡长期全透明（看起来像凭空消失），要等新的
+                    // 工具调用触发滚动才回来。历史条目一律默认可见。
                     Box(
                         Modifier.animateItem(
                             fadeInSpec = tween(220, easing = FastOutSlowInEasing),
                             placementSpec = tween(260, easing = FastOutSlowInEasing),
                             fadeOutSpec = null
-                        ).graphicsLayer {
-                            alpha = enter.value
-                            translationY = (1f - enter.value) * 10.dp.toPx()
-                        }
+                        )
                     ) {
                             when (item) {
                                 is ChatListItem.Single -> {
@@ -679,6 +747,19 @@ private fun ChatMessageList(
                         }
                     }
                 }
+
+                // 生成中即时显示的用户消息：紧跟在正在生成的那条之后，
+                // 但不写入历史、不打断生成。等本轮结束由消费逻辑正式写入并触发下一轮。
+                pendingUserMessages.forEach { pending ->
+                    item {
+                        Box(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
+                            TextMessageRow(
+                                DesktopMessage(role = "user", content = pending, type = "text"),
+                                onImageClick = onImageClick
+                            )
+                        }
+                    }
+                }
             }
             
             if (chatItems.size >= 15) {
@@ -731,8 +812,8 @@ private fun ChatMessageList(
                             jumpToBottom()
                         }
                     },
-                    icon = { Icon(Icons.Default.VerticalAlignBottom, "回到底部") },
-                    text = { Text("最新") },
+                    icon = { Icon(Icons.Default.VerticalAlignBottom, net.xinkong.furagent.shared.i18n.Localization.t("ui.back_to_bottom")) },
+                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.latest")) },
                     containerColor = AccentColor(),
                     contentColor = OnAccent()
                 )
@@ -817,7 +898,7 @@ internal fun CollapsiblePanel(
                 )
                 Icon(
                     Icons.Default.ExpandMore,
-                    contentDescription = if (expanded) "收起" else "展开",
+                    contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                     tint = TextSecondary(),
                     modifier = Modifier
                         .size(16.dp)
@@ -870,9 +951,9 @@ private fun ToolsGroupRow(
             Spacer(Modifier.width(10.dp))
             Text(
                 buildString {
-                    append("${group.toolCallCount} 次工具调用")
+                    append(net.xinkong.furagent.shared.i18n.Localization.t("ui.n_tool_calls", group.toolCallCount))
                     if (group.toolResultCount != group.toolCallCount) {
-                        append(" · ${group.toolResultCount} 条返回")
+                        append(" · " + net.xinkong.furagent.shared.i18n.Localization.t("ui.n_results", group.toolResultCount))
                     }
                 },
                 fontSize = 12.sp,
@@ -882,7 +963,7 @@ private fun ToolsGroupRow(
             if (group.durationMs > 0) {
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "· 耗时 ${formatDuration(group.durationMs)}",
+                    "· " + net.xinkong.furagent.shared.i18n.Localization.t("ui.elapsed_colon", formatDuration(group.durationMs)),
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     color = TextMuted()

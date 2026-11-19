@@ -1,14 +1,15 @@
 package net.xinkong.furagent.desktop.tools
 
-import net.xinkong.furagent.shared.util.DateFormats
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import net.xinkong.furagent.desktop.core.DesktopConfirmation
 import net.xinkong.furagent.desktop.data.HistoryStore
 import net.xinkong.furagent.shared.tools.ToolResult
+import net.xinkong.furagent.shared.util.DateFormats
 import org.json.JSONObject
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.util.*
 
 /**
  * 修改历史（内置 git）。
@@ -129,9 +130,8 @@ object HistoryTools {
                                 "[警告] 该文件之后还有 $laterCount 次修改，回档会覆盖它们（但历史记录仍保留，可再回档撤销）。\n\n是否允许？"
                             else "是否允许？"
                 )
-                if (!approved) return ToolResult.fail("用户已拒绝回档")
-                val bytes = restoreBytes
-                return try {
+                if (!approved) return ToolResult.fail("User rejected the restore")
+                try {
                     val target = File(entry.path)
                     // 可撤销 回档前先把当前内容也备份一份，并记一条 restore 记录，
                     // 这样回档本身也能被回档（否则回档后历史里没有任何痕迹）。
@@ -139,10 +139,10 @@ object HistoryTools {
                         if (target.exists()) target.readBytes() else null
                     } catch (_: Exception) { null }
                     target.parentFile?.mkdirs()
-                    target.writeBytes(bytes)
+                    target.writeBytes(restoreBytes)
                     HistoryStore.recordEdit(
                         backupDir, entry.path, "restore",
-                        currentBytes, bytes, "history",
+                        currentBytes, restoreBytes, "history",
                         sessionId = net.xinkong.furagent.desktop.core.currentSessionId()
                     )
                     ToolResult.ok(
@@ -153,6 +153,9 @@ object HistoryTools {
                                 else "（本次回档已记入历史，可再回档撤销）"
                     )
                 } catch (e: Exception) {
+                    if (e is CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                    }
                     ToolResult.fail("回档失败：${e.message}")
                 }
             }

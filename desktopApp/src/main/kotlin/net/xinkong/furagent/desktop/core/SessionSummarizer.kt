@@ -83,7 +83,7 @@ object SessionSummarizer {
 
     // 脏标记状态（记录每个会话上次摘要时的 updatedAt / messageCount）
 
-    private fun stateFile(): File = File(DesktopPaths.rootDir(), "session_summary_state.json")
+    private fun stateFile(): File = File(DesktopPaths.stateDir(), "session_summary_state.json")
 
     private fun loadState(): MutableMap<String, LongArray> {
         val map = mutableMapOf<String, LongArray>()
@@ -231,6 +231,12 @@ object SessionSummarizer {
         val raw = callSummaryModel(settings, profile, prompt) ?: return null
         val label = raw.trim().replace("\n", " ").take(130)
         if (label.isBlank()) return null
+        // R2：推测型摘要不落盘为事实记忆——先守门，再存储。
+        val verdict = net.xinkong.furagent.shared.memory.SummaryGuard.check(label)
+        if (!verdict.accepted) {
+            DesktopLogger.warn(TAG, "会话 ${session.id} 摘要被质量门控拒绝：${verdict.reason}｜$label")
+            return null
+        }
         DesktopLogger.info(TAG, "会话 ${session.id} 摘要结果：$label")
 
         val date = DateFormats.formatDate(session.updatedAt)
@@ -373,15 +379,13 @@ object SessionSummarizer {
     }
 
     private fun buildSummaryPrompt(s: Signals): String {
-        val sb = StringBuilder()
-        sb.append("下面是一个 AI 助手会话的本地统计信号，请用一句 60-100 字的中文概括")
-        sb.append("这个会话在聊什么、用户可能的状态或需求。")
-        sb.append("严格不超过 120 字，只输出这一句话，不要解释、不要换行。\n\n")
-        if (s.tools.isNotEmpty()) sb.append("高频工具：${s.tools.joinToString("、")}\n")
-        if (s.paths.isNotEmpty()) sb.append("涉及文件：${s.paths.joinToString("、")}\n")
-        if (s.commands.isNotEmpty()) sb.append("执行命令：${s.commands.joinToString("；")}\n")
-        if (s.words.isNotEmpty()) sb.append("高频词：${s.words.joinToString("、")}\n")
-        return sb.toString()
+        // R2：事实型摘要 prompt——禁止把推测升级成事实（双端共用同一模板）。
+        val signals = StringBuilder()
+        if (s.tools.isNotEmpty()) signals.append("高频工具：${s.tools.joinToString("、")}\n")
+        if (s.paths.isNotEmpty()) signals.append("涉及文件：${s.paths.joinToString("、")}\n")
+        if (s.commands.isNotEmpty()) signals.append("执行命令：${s.commands.joinToString("；")}\n")
+        if (s.words.isNotEmpty()) signals.append("高频词：${s.words.joinToString("、")}\n")
+        return net.xinkong.furagent.shared.memory.SummaryGuard.buildFactPrompt(signals.toString())
     }
 
     // 调用摘要模型（非流式）

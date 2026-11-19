@@ -25,31 +25,31 @@ import net.xinkong.furagent.desktop.data.*
 import net.xinkong.furagent.desktop.system.DesktopVersion
 import net.xinkong.furagent.desktop.system.TempCleaner
 import net.xinkong.furagent.desktop.system.openExternalUrl
-import net.xinkong.furagent.desktop.tools.DesktopTools
 import net.xinkong.furagent.desktop.ui.theme.Radius
 import net.xinkong.furagent.desktop.ui.theme.Spacing
 import net.xinkong.furagent.shared.ExpertPreset
-import net.xinkong.furagent.shared.WorkMode
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.update.UpdateChecker
 import net.xinkong.furagent.shared.util.ApiUrlResolver
 import net.xinkong.furagent.shared.util.ModelDiscovery
 import java.io.File
 
+// Store i18n keys, not resolved strings. Resolving at class load locks labels to
+// the language active at startup and ignores later language changes.
 val HIDDEN_GROUPS: List<Pair<String, String>> = listOf(
-    "appearance" to "外观",
-    "files" to "文件",
-    "model" to "模型",
-    "agent" to "智能体",
-    "image" to "图片压缩",
-    "notification" to "通知与语音",
-    "security" to "安全确认",
-    "env" to "环境检测",
-    "tools" to "工具",
-    "storage" to "文件存储位置",
-    "workflow" to "工作流",
-    "backup" to "备份与恢复",
-    "service" to "服务"
+    "appearance" to "ui.appearance",
+    "files" to "ui.file",
+    "model" to "ui.model",
+    "agent" to "ui.agent",
+    "image" to "ui.image_compression",
+    "notification" to "ui.notifications_voice",
+    "security" to "ui.security_confirmation",
+    "env" to "ui.environment_detection",
+    "tools" to "ui.tools",
+    "storage" to "ui.file_storage_location",
+    "workflow" to "ui.workflow",
+    "backup" to "ui.backup_restore",
+    "service" to "ui.service"
 )
 
 @Composable
@@ -94,7 +94,7 @@ fun SettingsPage(
     fun isExpanded(key: String) = key !in settings.collapsedGroups
 
     Column(Modifier.fillMaxSize()) {
-        PageTitleBar(title = "设置", subtitle = "模型、外观、安全、工具、环境检测、备份")
+        PageTitleBar(title = net.xinkong.furagent.shared.i18n.Localization.t("ui.settings"), subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.model_appearance_security_tools_env_detection_backup"))
 
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(
@@ -114,21 +114,40 @@ fun SettingsPage(
                 // 外观
                 if (isVisible("appearance")) {
                     SettingGroup(
-                        title = "外观",
+                        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.appearance"),
                         groupKey = "appearance",
                         expanded = isExpanded("appearance"),
                         onToggle = { toggleGroup("appearance") }
                     ) {
-                        Text("主题", fontSize = 13.sp, color = TextSecondary())
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.theme"), fontSize = 13.sp, color = TextSecondary())
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ThemeOption("跟随系统", "system", settings.themeMode) {
+                            ThemeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.follow_system"), "system", settings.themeMode) {
                                 onSettingsChange(settings.copy(themeMode = it))
                             }
-                            ThemeOption("浅色", "light", settings.themeMode) {
+                            ThemeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.light"), "light", settings.themeMode) {
                                 onSettingsChange(settings.copy(themeMode = it))
                             }
-                            ThemeOption("深色", "dark", settings.themeMode) {
+                            ThemeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.dark"), "dark", settings.themeMode) {
                                 onSettingsChange(settings.copy(themeMode = it))
+                            }
+                        }
+
+                        // 语言切换：跟随系统 / 中文 / English，切换即时生效并持久化。
+                        Spacer(Modifier.height(10.dp))
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.language"), fontSize = 13.sp, color = TextSecondary())
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val langOptions = listOf(
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.follow_system") to "system",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.chinese") to "zh",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.english") to "en"
+                            )
+                            langOptions.forEach { (label, value) ->
+                                ThemeOption(label, value, settings.languageMode) {
+                                    net.xinkong.furagent.shared.i18n.Localization.setLanguageMode(
+                                        net.xinkong.furagent.shared.i18n.Localization.LanguageMode.from(value)
+                                    )
+                                    onSettingsChange(settings.copy(languageMode = value))
+                                }
                             }
                         }
 
@@ -137,9 +156,9 @@ fun SettingsPage(
                         Spacer(Modifier.height(4.dp))
 
                         GlassSwitchRow(
-                            title = "桌面悬浮窗",
-                            subtitle = "永久置顶显示 AI 状态，可拖动、可吸附到屏幕边缘。" +
-                                    "关闭后只能在本设置里重新打开。",
+                            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.desktop_overlay"),
+                            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.always_on_top_ai_status_draggable_and_snap_to_edge") +
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.once_closed_it_can_only_be_reopened_here_in_settings"),
                             checked = settings.floatingWindowEnabled
                         ) { onSettingsChange(settings.copy(floatingWindowEnabled = it)) }
                     }
@@ -148,13 +167,13 @@ fun SettingsPage(
                 // 文件
                 if (isVisible("files")) {
                     SettingGroup(
-                        title = "文件",
+                        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.file"),
                         groupKey = "files",
                         expanded = isExpanded("files"),
                         onToggle = { toggleGroup("files") }
                     ) {
-                        SubSection("下载目录") {
-                            HintText("手机推过来的文件、AI 下载的文件都落在这里。留空则用默认目录。")
+                        SubSection(net.xinkong.furagent.shared.i18n.Localization.t("ui.download_directory")) {
+                            HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.files_pushed_from_phone_and_ai_downloads_land_here_leave_bla"))
                             var dirInput by remember { mutableStateOf(settings.receiveDir) }
                             LaunchedEffect(settings.receiveDir) {
                                 if (dirInput != settings.receiveDir) dirInput = settings.receiveDir
@@ -167,16 +186,16 @@ fun SettingsPage(
                                 GlassTextField(
                                     value = dirInput,
                                     onValueChange = { dirInput = it },
-                                    label = "下载目录",
+                                    label = net.xinkong.furagent.shared.i18n.Localization.t("ui.download_directory"),
                                     placeholder = DesktopPaths.receivedDir().absolutePath,
                                     monospace = true,
                                     modifier = Modifier.weight(1f)
                                 )
-                                SecondaryButton(text = "应用") {
+                                SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.app")) {
                                     val v = dirInput.trim().ifBlank { DesktopPaths.receivedDir().absolutePath }
                                     onSettingsChange(settings.copy(receiveDir = v))
                                 }
-                                SecondaryButton(text = "默认") {
+                                SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.default")) {
                                     val v = DesktopPaths.receivedDir().absolutePath
                                     dirInput = v
                                     onSettingsChange(settings.copy(receiveDir = v))
@@ -196,15 +215,15 @@ fun SettingsPage(
                 // 模型
                 if (isVisible("model")) {
                     SettingGroup(
-                        title = "模型",
+                        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.model"),
                         groupKey = "model",
                         expanded = isExpanded("model"),
                         onToggle = { toggleGroup("model") }
                     ) {
-                        HintText("点击卡片切换当前模型。对话模型和文生图模型分两组，生图模型只能用于 AI 生图。")
+                        HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.tap_a_card_to_switch_model_chat_and_image_models_are_separat"))
 
                         // 对话模型组
-                        Text("对话模型", fontSize = 12.sp, color = TextMuted())
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_model"), fontSize = 12.sp, color = TextMuted())
                         Spacer(Modifier.height(6.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             settings.chatProfiles().forEach { profile ->
@@ -224,7 +243,7 @@ fun SettingsPage(
 
                         Spacer(Modifier.height(8.dp))
                         SecondaryButton(
-                            text = "添加对话模型",
+                            text = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_chat_model"),
                             icon = Icons.Default.Add,
                             modifier = Modifier.fillMaxWidth()
                         ) { showAddProfile = true }
@@ -232,11 +251,11 @@ fun SettingsPage(
                         Spacer(Modifier.height(14.dp))
 
                         // 文生图模型组：卡片上直接选中，不再另设下拉框
-                        Text("文生图模型", fontSize = 12.sp, color = TextMuted())
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.image_generation_model"), fontSize = 12.sp, color = TextMuted())
                         Spacer(Modifier.height(6.dp))
                         val imageProfiles = settings.imageProfiles()
                         if (imageProfiles.isEmpty()) {
-                            HintText("还没有文生图模型。添加后 AI 才能生图。")
+                            HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.no_image_model_yet_add_one_to_enable_ai_image_generation"))
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 imageProfiles.forEach { profile ->
@@ -261,7 +280,7 @@ fun SettingsPage(
 
                         Spacer(Modifier.height(8.dp))
                         SecondaryButton(
-                            text = "添加文生图模型",
+                            text = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_image_model"),
                             icon = Icons.Default.Add,
                             modifier = Modifier.fillMaxWidth()
                         ) { showAddImageProfile = true }
@@ -280,12 +299,12 @@ fun SettingsPage(
                 // 智能体
                 if (isVisible("agent")) {
                     SettingGroup(
-                        title = "智能体",
+                        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.agent"),
                         groupKey = "agent",
                         expanded = isExpanded("agent"),
                         onToggle = { toggleGroup("agent") }
                     ) {
-                        SubSection("上下文") {
+                        SubSection(net.xinkong.furagent.shared.i18n.Localization.t("ui.context")) {
                             var turnsInput by remember { mutableStateOf(settings.maxTurns.toString()) }
                             LaunchedEffect(settings.maxTurns) {
                                 if (turnsInput != settings.maxTurns.toString()) {
@@ -298,15 +317,6 @@ fun SettingsPage(
                                     loopsInput = settings.maxToolCallLoops.toString()
                                 }
                             }
-                            var parallelSubInput by remember {
-                                mutableStateOf(settings.maxParallelSub.toString())
-                            }
-                            LaunchedEffect(settings.maxParallelSub) {
-                                if (parallelSubInput != settings.maxParallelSub.toString()) {
-                                    parallelSubInput = settings.maxParallelSub.toString()
-                                }
-                            }
-
                             var budgetInput by remember {
                                 mutableStateOf(settings.contextTokenBudgetK.toString())
                             }
@@ -315,54 +325,17 @@ fun SettingsPage(
                                     budgetInput = settings.contextTokenBudgetK.toString()
                                 }
                             }
+                            // Max context turns is kept internally as a fallback for old sessions,
+                            // but hidden: Context token limit is the user-facing control now.
                             Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("最多上下文轮数", fontSize = 13.sp, color = TextPrimary())
+                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.context_token_limit_thousands"), fontSize = 13.sp, color = TextPrimary())
                                     Text(
-                                        "保留最近 N 轮对话发给模型，设大不设小",
-                                        fontSize = 11.sp,
-                                        color = TextMuted()
-                                    )
-                                }
-                                OutlinedTextField(
-                                    value = turnsInput,
-                                    onValueChange = { s ->
-                                        val filtered = s.filter { it.isDigit() }.take(10)
-                                        turnsInput = filtered
-                                        val v = filtered.toIntOrNull()
-                                        if (v != null && v >= 1) {
-                                            onSettingsChange(settings.copy(maxTurns = v))
-                                        }
-                                    },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(Radius.SM),
-                                    modifier = Modifier.width(110.dp),
-                                    textStyle = androidx.compose.ui.text.TextStyle(
-                                        color = TextPrimary(),
-                                        fontSize = 13.sp,
-                                        fontFamily = FontFamily.Monospace
-                                    ),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedContainerColor = CardColor(),
-                                        unfocusedContainerColor = CardColor(),
-                                        focusedBorderColor = AccentColor(),
-                                        unfocusedBorderColor = BorderColor()
-                                    )
-                                )
-                            }
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("上下文 token 上限（千）", fontSize = 13.sp, color = TextPrimary())
-                                    Text(
-                                        "超出后从最旧的工具过程开始省略，保留对话内容；0 = 不限制",
+                                        net.xinkong.furagent.shared.i18n.Localization.t("ui.beyond_this_oldest_tool_processes_are_omitted_first_while_co"),
                                         fontSize = 11.sp,
                                         color = TextMuted()
                                     )
@@ -399,48 +372,9 @@ fun SettingsPage(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("并行子代理上限", fontSize = 13.sp, color = TextPrimary())
+                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.max_tool_call_loops"), fontSize = 13.sp, color = TextPrimary())
                                     Text(
-                                        "同时最多几个子代理并行，1~16；每个都是独立 API 会话，调大直接乘在 token 消耗上",
-                                        fontSize = 11.sp,
-                                        color = TextMuted()
-                                    )
-                                }
-                                OutlinedTextField(
-                                    value = parallelSubInput,
-                                    onValueChange = { s ->
-                                        val filtered = s.filter { it.isDigit() }.take(2)
-                                        parallelSubInput = filtered
-                                        val v = filtered.toIntOrNull()
-                                        if (v != null && v in 1..16) {
-                                            onSettingsChange(settings.copy(maxParallelSub = v))
-                                        }
-                                    },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(Radius.SM),
-                                    modifier = Modifier.width(110.dp),
-                                    textStyle = androidx.compose.ui.text.TextStyle(
-                                        color = TextPrimary(),
-                                        fontSize = 13.sp,
-                                        fontFamily = FontFamily.Monospace
-                                    ),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedContainerColor = CardColor(),
-                                        unfocusedContainerColor = CardColor(),
-                                        focusedBorderColor = AccentColor(),
-                                        unfocusedBorderColor = BorderColor()
-                                    )
-                                )
-                            }
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("最多工具调用轮数", fontSize = 13.sp, color = TextPrimary())
-                                    Text(
-                                        "数值越大能连续完成的步骤越多，建议 20~50",
+                                        net.xinkong.furagent.shared.i18n.Localization.t("ui.higher_values_allow_more_consecutive_steps_recommended_20_50"),
                                         fontSize = 11.sp,
                                         color = TextMuted()
                                     )
@@ -480,16 +414,16 @@ fun SettingsPage(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("会话摘要模型", fontSize = 13.sp, color = TextPrimary())
+                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_summary_model"), fontSize = 13.sp, color = TextPrimary())
                                     Text(
-                                        "每天首次打开时，用该模型把历史会话压成一句标签存入记忆。不选则不启用。",
+                                        net.xinkong.furagent.shared.i18n.Localization.t("ui.on_first_open_each_day_compress_history_into_a_one_line_tag"),
                                         fontSize = 11.sp,
                                         color = TextMuted()
                                     )
                                 }
                                 var summaryMenuOpen by remember { mutableStateOf(false) }
                                 val summaryName = settings.profiles
-                                    .firstOrNull { it.id == settings.summaryProfileId }?.name ?: "不启用"
+                                    .firstOrNull { it.id == settings.summaryProfileId }?.name ?: net.xinkong.furagent.shared.i18n.Localization.t("ui.disabled")
                                 Box {
                                     SecondaryButton(
                                         text = summaryName,
@@ -502,7 +436,7 @@ fun SettingsPage(
                                         containerColor = CardColor()
                                     ) {
                                         DropdownMenuItem(
-                                            text = { Text("不启用", fontSize = 12.sp, color = TextPrimary()) },
+                                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.disabled"), fontSize = 12.sp, color = TextPrimary()) },
                                             onClick = {
                                                 summaryMenuOpen = false
                                                 onSettingsChange(settings.copy(summaryProfileId = ""))
@@ -529,16 +463,16 @@ fun SettingsPage(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("上下文压缩模型", fontSize = 13.sp, color = TextPrimary())
+                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.context_compaction_model"), fontSize = 13.sp, color = TextPrimary())
                                     Text(
-                                        "把较早的整段对话压成事实总结时用该模型。不选则跟随会话摘要模型；都没选时用主模型。",
+                                        net.xinkong.furagent.shared.i18n.Localization.t("ui.model_used_to_compress_older_conversations_into_fact_summari"),
                                         fontSize = 11.sp,
                                         color = TextMuted()
                                     )
                                 }
                                 var compactMenuOpen by remember { mutableStateOf(false) }
                                 val compactName = settings.chatProfiles()
-                                    .firstOrNull { it.id == settings.compactProfileId }?.name ?: "跟随摘要模型"
+                                    .firstOrNull { it.id == settings.compactProfileId }?.name ?: net.xinkong.furagent.shared.i18n.Localization.t("ui.follow_summary_model")
                                 Box {
                                     SecondaryButton(
                                         text = compactName,
@@ -551,7 +485,7 @@ fun SettingsPage(
                                         containerColor = CardColor()
                                     ) {
                                         DropdownMenuItem(
-                                            text = { Text("跟随摘要模型", fontSize = 12.sp, color = TextPrimary()) },
+                                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.follow_summary_model"), fontSize = 12.sp, color = TextPrimary()) },
                                             onClick = {
                                                 compactMenuOpen = false
                                                 onSettingsChange(settings.copy(compactProfileId = ""))
@@ -578,9 +512,9 @@ fun SettingsPage(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("子代理模型", fontSize = 13.sp, color = TextPrimary())
+                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.sub_agent_model"), fontSize = 13.sp, color = TextPrimary())
                                     Text(
-                                        "AI 派发子代理（run_sub_session）时用该模型。",
+                                        net.xinkong.furagent.shared.i18n.Localization.t("ui.model_used_when_ai_dispatches_sub_agents_run_sub_session"),
                                         fontSize = 11.sp,
                                         color = TextMuted()
                                     )
@@ -588,7 +522,7 @@ fun SettingsPage(
                                 var subAgentMenuOpen by remember { mutableStateOf(false) }
                                 val subAgentName = settings.profiles
                                     .firstOrNull { it.id == settings.subAgentProfileId && it.kind != "image" }?.name
-                                    ?: "跟随主模型"
+                                    ?: net.xinkong.furagent.shared.i18n.Localization.t("ui.follow_main_model")
                                 Box {
                                     SecondaryButton(
                                         text = subAgentName,
@@ -601,7 +535,7 @@ fun SettingsPage(
                                         containerColor = CardColor()
                                     ) {
                                         DropdownMenuItem(
-                                            text = { Text("跟随主模型", fontSize = 12.sp, color = TextPrimary()) },
+                                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.follow_main_model"), fontSize = 12.sp, color = TextPrimary()) },
                                             onClick = {
                                                 subAgentMenuOpen = false
                                                 onSettingsChange(settings.copy(subAgentProfileId = ""))
@@ -622,30 +556,30 @@ fun SettingsPage(
                         }
 
                         Spacer(Modifier.height(4.dp))
-                        SubSection("系统提示词") {
+                        SubSection(net.xinkong.furagent.shared.i18n.Localization.t("ui.system_prompt_2")) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                PromptModeOption("追加默认规则", "append", settings.systemPromptMode) {
+                                PromptModeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.append_default_rules"), "append", settings.systemPromptMode) {
                                     onSettingsChange(settings.copy(systemPromptMode = it))
                                 }
-                                PromptModeOption("完全替换", "replace", settings.systemPromptMode) {
+                                PromptModeOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.fully_replace"), "replace", settings.systemPromptMode) {
                                     onSettingsChange(settings.copy(systemPromptMode = it))
                                 }
                             }
 
                             if (settings.systemPromptMode == "replace") {
-                                HintText("完全替代内置规则。可用 {TIME} 和 {OS} 占位符。留空则回退到内置规则。")
+                                HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.fully_replaces_built_in_rules_supports_time_and_os_placehold"))
                                 GlassTextField(
                                     settings.systemPromptFull,
                                     { onSettingsChange(settings.copy(systemPromptFull = it)) },
-                                    placeholder = "例如：你是一个只做文件操作的助手…",
+                                    placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_you_are_an_assistant_that_only_handles_files"),
                                     singleLine = false, minLines = 8, maxLines = 16
                                 )
                             } else {
-                                HintText("以下内容会追加在内置规则之后。可用 {TIME} 和 {OS} 占位符。")
+                                HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.the_following_is_appended_after_the_built_in_rules_supports"))
                                 GlassTextField(
                                     settings.systemPromptAddon,
                                     { onSettingsChange(settings.copy(systemPromptAddon = it)) },
-                                    placeholder = "例如：回答尽量简短",
+                                    placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_keep_answers_brief"),
                                     singleLine = false, minLines = 3, maxLines = 6
                                 )
                             }
@@ -656,14 +590,14 @@ fun SettingsPage(
                 // 图片压缩
                 if (isVisible("image")) {
                     SettingGroup(
-                        title = "图片压缩",
+                        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.image_compression"),
                         groupKey = "image",
                         expanded = isExpanded("image"),
                         onToggle = { toggleGroup("image") }
                     ) {
                         GlassSwitchRow(
-                            "发送前自动压缩",
-                            "缩小尺寸并降低 JPEG 质量",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_compress_before_sending"),
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.reduce_size_and_jpeg_quality"),
                             settings.imageCompress
                         ) {
                             onSettingsChange(settings.copy(imageCompress = it))
@@ -671,7 +605,9 @@ fun SettingsPage(
                         Spacer(Modifier.height(4.dp))
                         Column {
                             Text(
-                                "压缩质量：${settings.imageCompressQuality}",
+                                net.xinkong.furagent.shared.i18n.Localization.t(
+                                    "ui.compression_quality", settings.imageCompressQuality
+                                ),
                                 fontSize = 13.sp,
                                 color = if (settings.imageCompress) TextPrimary() else TextMuted()
                             )
@@ -685,7 +621,9 @@ fun SettingsPage(
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "最长边上限：${settings.imageCompressMaxDim}px",
+                                net.xinkong.furagent.shared.i18n.Localization.t(
+                                    "ui.max_edge_limit", settings.imageCompressMaxDim
+                                ),
                                 fontSize = 13.sp,
                                 color = if (settings.imageCompress) TextPrimary() else TextMuted()
                             )
@@ -708,64 +646,36 @@ fun SettingsPage(
                 // 通知与语音
                 if (isVisible("notification")) {
                     SettingGroup(
-                        title = "通知与语音",
+                        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.notifications_voice"),
                         groupKey = "notification",
                         expanded = isExpanded("notification"),
                         onToggle = { toggleGroup("notification") }
                     ) {
                         GlassSwitchRow(
-                            "启用工具调用通知",
-                            "AI 调用工具时弹一条系统通知",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.enable_tool_call_notifications"),
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.show_a_system_notification_when_ai_calls_a_tool"),
                             settings.notificationsEnabled
                         ) {
                             onSettingsChange(settings.copy(notificationsEnabled = it))
                         }
                         Spacer(Modifier.height(4.dp))
                         GlassSwitchRow(
-                            "自动朗读 AI 回复",
-                            "AI 每次回复完成后朗读内容",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_read_ai_replies_aloud"),
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.read_content_aloud_after_each_ai_reply"),
                             settings.autoSpeak
                         ) {
                             onSettingsChange(settings.copy(autoSpeak = it))
                         }
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "工作模式",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.expert_presets"),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "默认「自动」：由 AI 自己判断要不要制定任务清单并连续执行，系统不再按关键词猜意图。",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            WorkMode.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = settings.workMode == mode.id,
-                                    onClick = {
-                                        onSettingsChange(settings.copy(workMode = mode.id))
-                                    },
-                                    label = { Text(mode.displayName) }
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            "专家预设",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "按角色注入工作规范到系统提示词，不改变工具与权限。",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.injects_role_based_work_conventions_into_the_system_prompt_d"),
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -780,7 +690,9 @@ fun SettingsPage(
                                     onClick = {
                                         onSettingsChange(settings.copy(expertPreset = preset.id))
                                     },
-                                    label = { Text(preset.displayName) }
+                                    label = {
+                                        Text(net.xinkong.furagent.shared.i18n.Localization.t(preset.labelKey))
+                                    }
                                 )
                             }
                         }
@@ -790,41 +702,34 @@ fun SettingsPage(
                 // 安全确认
                 if (isVisible("security")) {
                     SettingGroup(
-                        title = "安全确认",
+                        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.security_confirmation"),
                         groupKey = "security",
                         expanded = isExpanded("security"),
                         onToggle = { toggleGroup("security") }
                     ) {
-                        HintText("关闭后 AI 执行对应操作时不再弹窗，直接执行。")
-                        GlassSwitchRow("删除文件前确认", "AI 删除时弹窗", settings.requireConfirmDelete) {
+                        HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.when_off_ai_performs_the_action_without_a_confirmation_promp"))
+                        GlassSwitchRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_before_deleting_files"), net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_on_ai_delete"), settings.requireConfirmDelete) {
                             onSettingsChange(settings.copy(requireConfirmDelete = it))
                         }
-                        GlassSwitchRow("写入文件前确认", "覆盖 / 追加时弹窗", settings.requireConfirmWrite) {
+                        GlassSwitchRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_before_writing_files"), net.xinkong.furagent.shared.i18n.Localization.t("ui.prompt_on_overwrite_append"), settings.requireConfirmWrite) {
                             onSettingsChange(settings.copy(requireConfirmWrite = it))
                         }
-                        GlassSwitchRow("Shell 命令前确认", "执行系统命令时弹窗", settings.requireConfirmShell) {
+                        GlassSwitchRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_before_shell_commands"), net.xinkong.furagent.shared.i18n.Localization.t("ui.prompt_on_system_commands"), settings.requireConfirmShell) {
                             onSettingsChange(settings.copy(requireConfirmShell = it))
                         }
                         GlassSwitchRow(
-                            "运行自定义脚本前确认",
-                            "AI 调用 skill(op=run) 执行脚本前弹窗",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_before_running_custom_scripts"),
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.popup_before_ai_calls_skill_op_run_to_run_a_script"),
                             settings.requireConfirmSkill
                         ) {
                             onSettingsChange(settings.copy(requireConfirmSkill = it))
                         }
                         GlassSwitchRow(
-                            "执行 Python 前确认",
-                            "运行 Python 代码、.py 文件、pip 安装前弹窗",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_before_python_execution"),
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.popup_before_running_python_code_py_files_or_pip_installs"),
                             settings.requireConfirmPython
                         ) {
                             onSettingsChange(settings.copy(requireConfirmPython = it))
-                        }
-                        GlassSwitchRow(
-                            "FFmpeg 覆盖前确认",
-                            "输出文件已存在时弹窗询问是否覆盖",
-                            settings.requireConfirmFfmpegOverwrite
-                        ) {
-                            onSettingsChange(settings.copy(requireConfirmFfmpegOverwrite = it))
                         }
 
                         // —— 新功能开关 ——
@@ -832,11 +737,18 @@ fun SettingsPage(
                         // 「AI 建议新对话」已废弃（由子代理 run_sub_session 取代）；
                         // 「修改历史」入口已移到聊天页底栏。
                         GlassSwitchRow(
-                            "写前备份与回档",
-                            "覆盖已有文件前自动留档，可从聊天页「修改历史」一键回档",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.pre_write_backup_restore"),
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_archive_before_overwriting_a_file_one_click_restore_fro"),
                             settings.fileBackupEnabled
                         ) {
                             onSettingsChange(settings.copy(fileBackupEnabled = it))
+                        }
+                        GlassSwitchRow(
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.include_tool_calls"),
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_export_includes_tool_calls_and_results_by_defau"),
+                            settings.exportIncludeToolCalls
+                        ) {
+                            onSettingsChange(settings.copy(exportIncludeToolCalls = it))
                         }
                     }
                 }
@@ -844,7 +756,7 @@ fun SettingsPage(
                 // 环境检测
                 if (isVisible("env")) {
                     SettingGroup(
-                        title = "环境检测",
+                        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.environment_detection"),
                         groupKey = "env",
                         expanded = isExpanded("env"),
                         onToggle = { toggleGroup("env") }
@@ -857,62 +769,34 @@ fun SettingsPage(
                     }
                 }
 
-                // 工具
-                if (isVisible("tools")) {
-                    SettingGroup(
-                        title = "工具",
-                        groupKey = "tools",
-                        expanded = isExpanded("tools"),
-                        onToggle = { toggleGroup("tools") }
-                    ) {
-                        HintText("关闭不需要的工具可以减少模型误调用，并节省 token 消耗。")
-
-                        Column {
-                            val toolList = DesktopTools.getToolList()
-                            toolList.forEachIndexed { i, t ->
-                                ToolRow(
-                                    displayName = t.displayName,
-                                    toolName = t.name,
-                                    description = t.description,
-                                    enabled = t.name !in settings.disabledTools
-                                ) { en ->
-                                    val newSet = if (en) settings.disabledTools - t.name
-                                    else settings.disabledTools + t.name
-                                    onSettingsChange(settings.copy(disabledTools = newSet))
-                                }
-                                if (i != toolList.lastIndex) GlassDivider(color = BorderSubtle())
-                            }
-                        }
-                    }
-                }
-
+                // 工具开关已移至侧边栏「功能」页：内置工具按分类折叠，MCP 按服务器聚合。
                 // 文件存储位置
                 if (isVisible("storage")) {
                     SettingGroup(
-                        title = "文件存储位置",
+                        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.file_storage_location"),
                         groupKey = "storage",
                         expanded = isExpanded("storage"),
                         onToggle = { toggleGroup("storage") }
                     ) {
-                        HintText("以下目录都由 FurAgent 自动管理，AI 会把对应文件放到这些位置。")
+                        HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.the_following_directories_are_managed_by_furagent_ai_places"))
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            StoragePathRow("配置文件", DesktopPaths.configDir().absolutePath)
+                            StoragePathRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.config_files"), DesktopPaths.configDir().absolutePath)
                             GlassDivider(color = BorderSubtle())
-                            StoragePathRow("会话数据", DesktopPaths.sessionDir().absolutePath)
+                            StoragePathRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_data"), DesktopPaths.sessionDir().absolutePath)
                             GlassDivider(color = BorderSubtle())
-                            StoragePathRow("自定义脚本", DesktopPaths.scriptsDir().absolutePath)
+                            StoragePathRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.custom_scripts"), DesktopPaths.scriptsDir().absolutePath)
                             GlassDivider(color = BorderSubtle())
-                            StoragePathRow("截图", DesktopPaths.screenshotsDir().absolutePath)
+                            StoragePathRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.screenshot"), DesktopPaths.screenshotsDir().absolutePath)
                             GlassDivider(color = BorderSubtle())
-                            StoragePathRow("接收文件", DesktopPaths.receivedDir().absolutePath)
+                            StoragePathRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.receive_files"), DesktopPaths.receivedDir().absolutePath)
                             GlassDivider(color = BorderSubtle())
-                            StoragePathRow("会话导出 / 备份", DesktopPaths.exportsDir().absolutePath)
+                            StoragePathRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_export_backup"), DesktopPaths.exportsDir().absolutePath)
                             GlassDivider(color = BorderSubtle())
-                            StoragePathRow("导入图片", DesktopPaths.importedImagesDir().absolutePath)
+                            StoragePathRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.import_image"), DesktopPaths.importedImagesDir().absolutePath)
                             GlassDivider(color = BorderSubtle())
-                            StoragePathRow("临时文件", DesktopPaths.tempDir().absolutePath)
+                            StoragePathRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.temporary_files"), DesktopPaths.tempDir().absolutePath)
                             GlassDivider(color = BorderSubtle())
-                            StoragePathRow("日志", DesktopPaths.logsDir().absolutePath)
+                            StoragePathRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.logs"), DesktopPaths.logsDir().absolutePath)
                         }
 
                         Spacer(Modifier.height(4.dp))
@@ -930,7 +814,7 @@ fun SettingsPage(
                         Spacer(Modifier.height(4.dp))
 
                         SecondaryButton(
-                            text = "打开 .furagent 根目录",
+                            text = net.xinkong.furagent.shared.i18n.Localization.t("ui.open_furagent_root_directory"),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             try {
@@ -950,15 +834,15 @@ fun SettingsPage(
                 // 工作流
                 if (isVisible("workflow")) {
                     SettingGroup(
-                        title = "工作流",
+                        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.workflow"),
                         groupKey = "workflow",
                         expanded = isExpanded("workflow"),
                         onToggle = { toggleGroup("workflow") }
                     ) {
-                        HintText("工作流把多个工具调用串成命名流程，AI 可以通过 workflow 工具执行。")
+                        HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.workflows_chain_multiple_tool_calls_into_a_named_flow_execut"))
                         val workflows = remember(wfRefreshKey) { WorkflowStore.list() }
                         if (workflows.isEmpty()) {
-                            Text("暂无工作流", fontSize = 12.sp, color = TextMuted())
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.no_workflows"), fontSize = 12.sp, color = TextMuted())
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 workflows.forEach { w ->
@@ -992,11 +876,11 @@ fun SettingsPage(
                                                     color = TextMuted()
                                                 )
                                             }
-                                            SecondaryButton(text = "编辑") {
+                                            SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("common.edit")) {
                                                 editingWorkflow = w; showWorkflowEditor = true
                                             }
                                             Spacer(Modifier.width(6.dp))
-                                            DangerButton(text = "删除") {
+                                            DangerButton(text = net.xinkong.furagent.shared.i18n.Localization.t("common.delete")) {
                                                 WorkflowStore.delete(w.id); wfRefreshKey++
                                             }
                                         }
@@ -1005,7 +889,7 @@ fun SettingsPage(
                             }
                         }
                         SecondaryButton(
-                            text = "添加工作流",
+                            text = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_workflow"),
                             modifier = Modifier.fillMaxWidth()
                         ) { editingWorkflow = null; showWorkflowEditor = true }
                     }
@@ -1014,22 +898,22 @@ fun SettingsPage(
                 // 备份与恢复
                 if (isVisible("backup")) {
                     SettingGroup(
-                        title = "备份与恢复",
+                        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.backup_restore"),
                         groupKey = "backup",
                         expanded = isExpanded("backup"),
                         onToggle = { toggleGroup("backup") }
                     ) {
-                        HintText("导出位置：~/.furagent/exports/（API Key 混淆后导出）")
-                        PrimaryButton(text = "导出全部会话与设置", modifier = Modifier.fillMaxWidth()) { onExportAll() }
+                        HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.export_to_furagent_exports_api_keys_obfuscated"))
+                        PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.export_all_conversations_settings"), modifier = Modifier.fillMaxWidth()) { onExportAll() }
                         Spacer(Modifier.height(6.dp))
-                        SecondaryButton(text = "导入备份（JSON）", modifier = Modifier.fillMaxWidth()) { onImport() }
+                        SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.import_backup_json"), modifier = Modifier.fillMaxWidth()) { onImport() }
                     }
                 }
 
                 // 服务
                 if (isVisible("service")) {
                     SettingGroup(
-                        title = "服务",
+                        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.service"),
                         groupKey = "service",
                         expanded = isExpanded("service"),
                         onToggle = { toggleGroup("service") }
@@ -1040,9 +924,9 @@ fun SettingsPage(
                                 val p = s.toIntOrNull()
                                 if (p != null && p in 1..65535) onSettingsChange(settings.copy(port = p))
                             },
-                            label = "监听端口", placeholder = "8425"
+                            label = net.xinkong.furagent.shared.i18n.Localization.t("ui.listen_port"), placeholder = "8425"
                         )
-                        HintText("修改端口后需要重启应用生效")
+                        HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.restart_the_app_after_changing_the_port"))
 
                         GlassDivider(color = BorderSubtle())
 
@@ -1050,11 +934,11 @@ fun SettingsPage(
                         val autostartSupported = isAutoStartSupported()
 
                         GlassSwitchRow(
-                            title = "开机自启动",
+                            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.launch_at_startup"),
                             subtitle = when {
-                                !autostartSupported -> "当前系统暂不支持（仅 Windows）"
-                                autostartEnabled -> "已启用 · 登录系统后自动运行 FurAgent"
-                                else -> "关闭后需要手动启动"
+                                !autostartSupported -> net.xinkong.furagent.shared.i18n.Localization.t("ui.not_supported_on_this_system_windows_only")
+                                autostartEnabled -> net.xinkong.furagent.shared.i18n.Localization.t("ui.enabled_furagent_runs_automatically_after_login")
+                                else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.once_closed_it_must_be_started_manually")
                             },
                             checked = autostartEnabled,
                             enabled = autostartSupported
@@ -1063,7 +947,7 @@ fun SettingsPage(
                             if (ok) {
                                 autostartEnabled = isAutoStartEnabled()
                                 onSettingsChange(settings.copy(launchOnBoot = autostartEnabled))
-                                infoMsg = if (autostartEnabled) "已启用开机自启动" else "已禁用开机自启动"
+                                infoMsg = if (autostartEnabled) net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_start_at_boot_enabled") else net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_start_at_boot_disabled")
                             } else {
                                 infoMsg = msg
                                 autostartEnabled = isAutoStartEnabled()
@@ -1076,11 +960,11 @@ fun SettingsPage(
                         // 放在「服务」组：它和开机自启动一样，都属于
                         // 「这个程序在后台怎么活着」。
                         GlassSwitchRow(
-                            title = "关闭时最小化到托盘",
+                            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.minimize_to_tray_on_close"),
                             subtitle = if (settings.closeToTray) {
-                                "点×只隐藏窗口，后台任务继续跑；托盘右键可真正退出"
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.clicking_only_hides_the_window_background_tasks_keep_running")
                             } else {
-                                "点×直接退出，正在跑的任务会被中断"
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.clicking_exits_directly_running_tasks_will_be_interrupted")
                             },
                             checked = settings.closeToTray
                         ) { want ->
@@ -1092,7 +976,7 @@ fun SettingsPage(
 
                 // 关于我们
                 SettingGroup(
-                    title = "关于我们",
+                    title = net.xinkong.furagent.shared.i18n.Localization.t("ui.about_us"),
                     groupKey = "about",
                     expanded = isExpanded("about"),
                     onToggle = { toggleGroup("about") },
@@ -1106,7 +990,7 @@ fun SettingsPage(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        if (hasUpdate) "检测到新版本，点下方按钮查看" else "已经是最新版本",
+                        if (hasUpdate) net.xinkong.furagent.shared.i18n.Localization.t("ui.a_new_version_is_available_tap_the_button_below_to_view") else net.xinkong.furagent.shared.i18n.Localization.t("ui.already_the_latest_version"),
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                         color = if (hasUpdate) AccentColor() else TextSecondary()
@@ -1120,16 +1004,16 @@ fun SettingsPage(
                         // 检测到更新时，主按钮直接下安装包；否则是普通项目页入口
                         if (hasUpdate) {
                             PrimaryButton(
-                                text = "下载更新",
+                                text = net.xinkong.furagent.shared.i18n.Localization.t("ui.download_update"),
                                 onClick = onDownloadUpdate
                             )
                         }
                         SecondaryButton(
-                            text = "QQ 群",
+                            text = net.xinkong.furagent.shared.i18n.Localization.t("ui.qq_group"),
                             onClick = { openExternalUrl(UpdateChecker.QQ_GROUP_URL) }
                         )
                         SecondaryButton(
-                            text = if (hasUpdate) "更新页面" else "GitHub",
+                            text = if (hasUpdate) net.xinkong.furagent.shared.i18n.Localization.t("ui.update_page") else "GitHub",
                             onClick = {
                                 openExternalUrl(
                                     if (hasUpdate) UpdateChecker.RELEASES_URL
@@ -1138,7 +1022,7 @@ fun SettingsPage(
                             }
                         )
                         SecondaryButton(
-                            text = "检查更新",
+                            text = net.xinkong.furagent.shared.i18n.Localization.t("ui.check_for_updates"),
                             onClick = onCheckUpdate
                         )
                     }
@@ -1146,16 +1030,16 @@ fun SettingsPage(
 
                 // 高级
                 SettingGroup(
-                    title = "高级",
+                    title = net.xinkong.furagent.shared.i18n.Localization.t("ui.advanced"),
                     groupKey = "advanced",
                     expanded = isExpanded("advanced"),
                     onToggle = { toggleGroup("advanced") }
                 ) {
-                    HintText("勾选后，对应设置分组会在上方隐藏。此分组本身不可隐藏。")
+                    HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.when_checked_the_group_is_hidden_above_this_group_cannot_be"))
                     // 体验优化 一键恢复所有隐藏分组
                     if (settings.hiddenSettings.isNotEmpty()) {
                         SecondaryButton(
-                            text = "全部恢复显示",
+                            text = net.xinkong.furagent.shared.i18n.Localization.t("ui.show_all"),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             onSettingsChange(settings.copy(hiddenSettings = emptySet()))
@@ -1163,9 +1047,9 @@ fun SettingsPage(
                         Spacer(Modifier.height(8.dp))
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        HIDDEN_GROUPS.forEachIndexed { i, (key, label) ->
+                        HIDDEN_GROUPS.forEachIndexed { i, (key, labelKey) ->
                             GlassSwitchRow(
-                                title = label,
+                                title = net.xinkong.furagent.shared.i18n.Localization.t(labelKey),
                                 subtitle = null,
                                 checked = key in settings.hiddenSettings
                             ) { checked ->
@@ -1186,7 +1070,7 @@ fun SettingsPage(
     // 弹窗
     editingProfile?.let { profile ->
         EditModelProfileDialog(
-            title = "编辑模型",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_model"),
             initial = profile,
             onDismiss = { editingProfile = null },
             onConfirm = { updated ->
@@ -1202,7 +1086,7 @@ fun SettingsPage(
 
     if (showAddProfile) {
         EditModelProfileDialog(
-            title = "添加对话模型",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_chat_model"),
             initial = DesktopModelProfile(
                 id = "custom_${System.currentTimeMillis()}",
                 name = "", baseUrl = "", model = "", kind = "chat"
@@ -1247,7 +1131,7 @@ fun SettingsPage(
 
     if (showAddImageProfile) {
         EditModelProfileDialog(
-            title = "添加文生图模型",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_image_model"),
             initial = DesktopModelProfile(
                 id = "image_${System.currentTimeMillis()}",
                 name = "", baseUrl = "", model = "", kind = "image"
@@ -1271,14 +1155,14 @@ fun SettingsPage(
         // 过滤掉语音/嵌入等非对话模型
         val chatModels = result.modelIds.filter { !ModelDiscovery.isNonChatModel(it) }
         ConfirmDialog(
-            title = "识别到 ${chatModels.size} 个模型",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.detected_p_models_p1", chatModels.size),
             message = buildString {
                 append("探测地址：${result.probeUrl}\n\n")
                 append("是否把这些模型全部添加到模型列表？\n\n")
                 chatModels.take(30).forEach { append("· $it\n") }
                 if (chatModels.size > 30) append("...（还有 ${chatModels.size - 30} 个）")
             },
-            confirmText = "全部添加",
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_all"),
             onConfirm = {
                 if (src != null && chatModels.isNotEmpty()) {
                     val provider = ModelDiscovery.hostOf(src.baseUrl)
@@ -1316,10 +1200,10 @@ fun SettingsPage(
         val p = settings.profiles.firstOrNull { it.id == id }
         val canDelete = settings.profiles.size > 1
         ConfirmDialog(
-            title = "删除模型",
-            message = if (!canDelete) "至少保留一个模型"
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_model"),
+            message = if (!canDelete) net.xinkong.furagent.shared.i18n.Localization.t("ui.keep_at_least_one_model")
             else "确定删除「${p?.name ?: ""}」？",
-            confirmText = "删除", danger = true,
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"), danger = true,
             onConfirm = {
                 if (canDelete) {
                     val newProfiles = settings.profiles.filter { it.id != id }
@@ -1346,7 +1230,13 @@ fun SettingsPage(
         )
     }
 
-    infoMsg?.let { msg -> InfoDialog(title = "提示", message = msg, onDismiss = { infoMsg = null }) }
+    // 短提示无需全屏弹窗：用可点击 Toast，点一下才消失。
+    infoMsg?.let { msg ->
+        LaunchedEffect(msg) {
+            ToastBus.info(msg)
+            infoMsg = null
+        }
+    }
 }
 
 // 分组组件（唯一一层折叠）
@@ -1395,7 +1285,7 @@ private fun SettingGroup(
             )
             Icon(
                 Icons.Default.ExpandMore,
-                contentDescription = if (expanded) "折叠" else "展开",
+                contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("ui.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
                 tint = TextSecondary(),
                 modifier = Modifier
                     .size(20.dp)
@@ -1505,23 +1395,23 @@ private fun ApiKeySourceSection(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            "API Key 来源",
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.api_key_source"),
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             color = TextPrimary()
         )
         Text(
-            "使用环境变量可以在多人共用一台电脑时避免把 Key 写进配置文件。",
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.environment_variables_avoid_writing_the_key_into_config_file"),
             fontSize = 11.sp, color = TextSecondary()
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ApiKeySourceOption(
-                "使用模型配置", "profile", settings.apiKeySource,
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.use_model_config"), "profile", settings.apiKeySource,
                 Modifier.weight(1f)
             ) { onSettingsChange(settings.copy(apiKeySource = it)) }
             ApiKeySourceOption(
-                "使用环境变量", "env", settings.apiKeySource,
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.use_environment_variable"), "env", settings.apiKeySource,
                 Modifier.weight(1f)
             ) { onSettingsChange(settings.copy(apiKeySource = it)) }
         }
@@ -1609,7 +1499,7 @@ private fun EnvStatusBlock() {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(ErrorColor()))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "未识别到环境变量或配置文件",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.no_environment_variable_or_config_file_detected"),
                     fontSize = 12.sp, color = ErrorColor()
                 )
             }
@@ -1634,7 +1524,7 @@ private fun EnvStatusBlock() {
             onClick = { refreshKey++ },
             contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
         ) {
-            Text("重新检测", fontSize = 11.sp, color = AccentColor())
+            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.re_check"), fontSize = 11.sp, color = AccentColor())
         }
     }
 }
@@ -1777,14 +1667,14 @@ private fun TempCleanupSection(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "临时文件清理",
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.temporary_file_cleanup"),
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             color = TextPrimary()
         )
         Text(
-            "只清理程序生成的临时文件（run_*.py / concat_*.txt / ffmpeg_* 等），" +
-                    "你自己放进 temp 的文件不会被删。",
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.only_cleans_temp_files_generated_by_the_program_run_py_conca") +
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.files_you_put_in_temp_yourself_are_not_deleted"),
             fontSize = 11.sp, color = TextSecondary(), lineHeight = 16.sp
         )
 
@@ -1798,43 +1688,43 @@ private fun TempCleanupSection(
                 onClick = { usageKey++ },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
             ) {
-                Text("刷新", fontSize = 11.sp, color = AccentColor())
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.refresh"), fontSize = 11.sp, color = AccentColor())
             }
         }
 
-        Text("自动清理周期", fontSize = 12.sp, color = TextSecondary())
+        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_clean_interval"), fontSize = 12.sp, color = TextSecondary())
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TempCleanupOption("1 天", 1, settings.tempCleanupDays, Modifier.weight(1f)) {
+            TempCleanupOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.1_day"), 1, settings.tempCleanupDays, Modifier.weight(1f)) {
                 onSettingsChange(settings.copy(tempCleanupDays = it))
             }
-            TempCleanupOption("3 天", 3, settings.tempCleanupDays, Modifier.weight(1f)) {
+            TempCleanupOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.3_days"), 3, settings.tempCleanupDays, Modifier.weight(1f)) {
                 onSettingsChange(settings.copy(tempCleanupDays = it))
             }
-            TempCleanupOption("7 天", 7, settings.tempCleanupDays, Modifier.weight(1f)) {
+            TempCleanupOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.7_days_2"), 7, settings.tempCleanupDays, Modifier.weight(1f)) {
                 onSettingsChange(settings.copy(tempCleanupDays = it))
             }
-            TempCleanupOption("14 天", 14, settings.tempCleanupDays, Modifier.weight(1f)) {
+            TempCleanupOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.14_days"), 14, settings.tempCleanupDays, Modifier.weight(1f)) {
                 onSettingsChange(settings.copy(tempCleanupDays = it))
             }
-            TempCleanupOption("永久", 0, settings.tempCleanupDays, Modifier.weight(1f)) {
+            TempCleanupOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.forever"), 0, settings.tempCleanupDays, Modifier.weight(1f)) {
                 onSettingsChange(settings.copy(tempCleanupDays = it))
             }
         }
         Text(
-            if (settings.tempCleanupDays <= 0) "永久不清理，临时文件会一直保留。"
+            if (settings.tempCleanupDays <= 0) net.xinkong.furagent.shared.i18n.Localization.t("ui.never_clean_temporary_files_are_kept_indefinitely")
             else "启动时自动删除超过 ${settings.tempCleanupDays} 天未修改的临时文件。",
             fontSize = 11.sp, color = TextMuted()
         )
 
         SecondaryButton(
-            text = if (cleaning) "清理中…" else "立即清理",
+            text = if (cleaning) net.xinkong.furagent.shared.i18n.Localization.t("ui.cleaning") else net.xinkong.furagent.shared.i18n.Localization.t("ui.clean_now"),
             enabled = !cleaning,
             modifier = Modifier.fillMaxWidth()
         ) {
             cleaning = true
             val days = settings.tempCleanupDays
             if (days <= 0) {
-                onInfo("当前设置为「永久不清理」。请先选择一个清理周期，或直接手动清理全部程序生成的临时文件。")
+                onInfo(net.xinkong.furagent.shared.i18n.Localization.t("ui.currently_set_to_never_clean_choose_a_cleanup_interval_first"))
                 // 永久模式下「立即清理」按 0 天处理 = 删除全部程序生成的临时文件
                 val r = TempCleaner.cleanup(1)
                 onInfo(r.summary())

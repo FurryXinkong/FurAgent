@@ -139,11 +139,25 @@ object VisionHelper {
                 put("text", text)
             })
         }
+        val failedImages = mutableListOf<String>()
         for (path in validPaths) {
-            val dataUrl = readAsDataUrl(path) ?: continue
+            val dataUrl = readAsDataUrl(path)
+            if (dataUrl == null) {
+                failedImages += path
+                continue
+            }
             arr.put(JSONObject().apply {
                 put("type", "image_url")
                 put("image_url", JSONObject().put("url", dataUrl))
+            })
+        }
+        // 图片加载失败此前被 continue 静默跳过，AI 只看到文字，会以为是自己没看懂图。
+        // 明确告知 AI 哪些图片没加载成功，让它能自我纠正。
+        if (failedImages.isNotEmpty()) {
+            arr.put(JSONObject().apply {
+                put("type", "text")
+                put("text", "[提示] 以下图片加载失败，未包含在本次输入中：" +
+                    failedImages.joinToString(", ") + "。请告知用户图片无法读取，不要假装看到了图片内容。")
             })
         }
 
@@ -155,7 +169,7 @@ object VisionHelper {
 
     fun screenshotDir(context: android.content.Context): File {
         // 用 outputDir 而非直接 File(SDCARD_PATH, ...)：无存储权限时自动回退到 app 私有目录
-        return outputDir(context, "screenshots")
+        return AndroidPaths.screenshotsDir(context)
     }
 
     fun newScreenshotPath(context: android.content.Context): String {

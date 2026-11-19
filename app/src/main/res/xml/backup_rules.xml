@@ -1,17 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!-- 首选项里含 API Key 明文（混淆后），用户隐私，不上云 -->
+    <!--
+      隐私红线：FurAgent 的用户数据不上云、不随设备迁移。
+      FurAgentPrefs 含 API Key/baseUrl 明文，FurAgentEnv 可能含密钥，草稿/通知同步也是隐私。
+    -->
     <exclude domain="sharedpref" path="FurAgentPrefs.xml" />
     <exclude domain="sharedpref" path="FurAgentEnv.xml" />
+    <exclude domain="sharedpref" path="session_drafts.xml" />
+    <exclude domain="sharedpref" path="notification_sync.xml" />
 
-    <!-- 会话内容、记忆、MCP 配置、已知设备、日志都属于用户隐私数据 -->
+    <!-- 会话与对话正文（最高敏） -->
     <exclude domain="file" path="sessions" />
+    <exclude domain="database" path="history.db" />
+    <exclude domain="file" path="imported_images" />
+
+    <!-- 记忆 / 画像 / 知识 / 经验（用户画像证据层） -->
     <exclude domain="file" path="memory.json" />
-    <exclude domain="file" path="schedules.json" />
-    <exclude domain="file" path="workflows.json" />
+    <exclude domain="file" path="memory-digest.json" />
+    <exclude domain="file" path="memory-digest.meta.json" />
+    <exclude domain="file" path="verification.json" />
+    <exclude domain="file" path="profile.md" />
+    <exclude domain="file" path="profile.json" />
+    <exclude domain="file" path="profile.meta.json" />
+    <exclude domain="file" path="project-profile.md" />
+    <exclude domain="file" path="project-profile.meta.json" />
+    <exclude domain="file" path="playbook.json" />
+    <exclude domain="file" path="playbook.state.json" />
+    <exclude domain="file" path="kb" />
+    <exclude domain="file" path="diary" />
+
+    <!-- 凭据 / 配置 -->
     <exclude domain="file" path="mcp.json" />
+    <exclude domain="file" path="http_token.txt" />
+    <exclude domain="file" path="termux_http_token" />
     <exclude domain="file" path="known_pcs.json" />
     <exclude domain="file" path="direct_devices.json" />
-    <exclude domain="file" path="imported_images" />
+    <exclude domain="file" path="schedules.json" />
+    <exclude domain="file" path="workflows.json" />
+    <exclude domain="file" path="session_summary_state.json" />
+
+    <!-- 日志：含工具返回正文，且已迁到 /sdcard 外部目录，一并排除 -->
     <exclude domain="file" path="logs" />
 </full-backup-content>

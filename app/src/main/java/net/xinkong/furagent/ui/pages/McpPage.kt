@@ -1,7 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package net.xinkong.furagent.ui.pages
-import net.xinkong.furagent.ui.theme.AppRadius
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -10,32 +7,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import net.xinkong.furagent.shared.icons.Icons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import net.xinkong.furagent.core.mcp.McpClient
 import net.xinkong.furagent.core.mcp.McpManager
 import net.xinkong.furagent.data.McpConfigStore
 import net.xinkong.furagent.data.McpServerConfig
-import net.xinkong.furagent.ui.ApplyBackgroundBlur
-import net.xinkong.furagent.ui.GlassSheen
-import net.xinkong.furagent.ui.PocoCard
-import net.xinkong.furagent.ui.PocoEmptyState
-import net.xinkong.furagent.ui.SuccessColor
-import net.xinkong.furagent.ui.WarningColor
-import net.xinkong.furagent.ui.PocoPageTopBar
-import net.xinkong.furagent.ui.glassPageBg
-import net.xinkong.furagent.ui.pocoFieldColors
+import net.xinkong.furagent.shared.icons.Icons
+import net.xinkong.furagent.ui.*
+import net.xinkong.furagent.ui.theme.AppRadius
 
 /**
  * MCP 服务器列表 —— 整屏页面。
@@ -54,6 +42,43 @@ fun McpPage(
     onDisabledToolsChange: (Set<String>) -> Unit,
     onBack: () -> Unit
 ) {
+    ApplyBackgroundBlur(true)
+    Scaffold(
+        topBar = {
+            PocoPageTopBar(
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.mcp_server"),
+                subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.manage_external_tool_integrations"),
+                onBack = onBack
+            )
+        },
+        containerColor = glassPageBg(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0)
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
+            GlassSheen(
+                modifier = Modifier.align(Alignment.TopCenter),
+                height = 100.dp,
+                alpha = 0.06f
+            )
+            McpServerManagement(
+                disabledTools = disabledTools,
+                onDisabledToolsChange = onDisabledToolsChange,
+                showReloadAdd = true
+            )
+        }
+    }
+}
+
+/**
+ * MCP 服务器管理区（无 Scaffold / 无标题栏），功能页合并后作为 MCP tab 内容复用。
+ * 保留独立 McpPage 只是兼容旧路由，两处共用这一份实现。
+ */
+@Composable
+internal fun McpServerManagement(
+    disabledTools: Set<String>,
+    onDisabledToolsChange: (Set<String>) -> Unit,
+    showReloadAdd: Boolean = false
+) {
     val context = LocalContext.current
     var refreshKey by remember { mutableIntStateOf(0) }
     var editingServer by remember { mutableStateOf<McpServerConfig?>(null) }
@@ -63,8 +88,6 @@ fun McpPage(
 
     val configs = remember(refreshKey) { McpConfigStore.list(context) }
     val clientList by McpManager.clientList.collectAsState()
-
-    ApplyBackgroundBlur(true)
 
     if (showAddDialog) {
         McpEditDialog(
@@ -99,119 +122,89 @@ fun McpPage(
             onDismissRequest = { pendingDeleteId = null },
             shape = RoundedCornerShape(AppRadius.DIALOG),
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("删除 MCP 服务器") },
-            text = { Text("确定删除「${cfg?.name ?: id}」？") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_mcp_server")) },
+            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_p_p1", cfg?.name ?: id)) },
             confirmButton = {
                 TextButton(onClick = {
                     McpManager.stopServer(id)
                     McpConfigStore.delete(context, id)
                     refreshKey++
                     pendingDeleteId = null
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteId = null }) { Text("取消") }
+                TextButton(onClick = { pendingDeleteId = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         )
     }
 
-    Scaffold(
-        topBar = {
-            PocoPageTopBar(
-                title = "MCP 服务器",
-                subtitle = "${configs.size} 个配置 · ${clientList.count { it.state.value is McpClient.State.Ready }} 个在线",
-                onBack = onBack,
-                actions = {
-                    TextButton(onClick = {
-                        McpManager.reload()
-                        refreshKey++
-                    }) { Text("重载", color = MaterialTheme.colorScheme.primary) }
-                    IconButton(onClick = { showAddDialog = true }) {
-                        Icon(
-                            Icons.Default.Add,
-                            contentDescription = "添加服务器",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            )
-        },
-        containerColor = glassPageBg(),
-        contentWindowInsets = WindowInsets(0, 0, 0, 0)
-    ) { padding ->
-        Box(
-            Modifier
-                .fillMaxSize()
-                .padding(top = padding.calculateTopPadding())
-        ) {
-            GlassSheen(
-                modifier = Modifier.align(Alignment.TopCenter),
-                height = 100.dp,
-                alpha = 0.06f
-            )
-
-            if (configs.isEmpty()) {
-                PocoEmptyState(
-                    icon = Icons.Default.Extension,
-                    title = "未配置 MCP 服务器",
-                    subtitle = "MCP 允许把外部工具（文件系统、数据库等）接入 FurAgent。\nAndroid 端支持 http（Streamable HTTP）与 sse（旧版 HTTP+SSE）。",
-                    modifier = Modifier.fillMaxSize(),
-                    action = {
-                        Button(
-                            onClick = { showAddDialog = true },
-                            shape = RoundedCornerShape(AppRadius.MD_MINUS)
-                        ) {
-                            Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("添加服务器")
-                        }
-                    }
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+    if (configs.isEmpty()) {
+        PocoEmptyState(
+            icon = Icons.Default.Extension,
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.no_mcp_server_configured"),
+            subtitle = "MCP 允许把外部工具（文件系统、数据库等）接入 FurAgent。\nAndroid 端支持 http（Streamable HTTP）与 sse（旧版 HTTP+SSE）。",
+            modifier = Modifier.fillMaxSize(),
+            action = {
+                Button(
+                    onClick = { showAddDialog = true },
+                    shape = RoundedCornerShape(AppRadius.MD_MINUS)
                 ) {
-                    items(configs, key = { it.id }) { cfg ->
-                        Box(Modifier.animateItem()) {
-                            val client = clientList.firstOrNull { it.id == cfg.id }
-                            McpServerCard(
-                            config = cfg,
-                            client = client,
-                            disabledTools = disabledTools,
-                            onToggleTool = { toolName, enabled ->
-                                val fullName = McpManager.prefixedToolName(cfg.id, toolName)
-                                val newSet = if (enabled) {
-                                    disabledTools - fullName
-                                } else {
-                                    disabledTools + fullName
-                                }
-                                onDisabledToolsChange(newSet)
-                            },
-                            expanded = expandedId == cfg.id,
-                            onToggleExpand = {
-                                expandedId = if (expandedId == cfg.id) null else cfg.id
-                            },
-                            onToggleEnabled = { enabled ->
-                                McpConfigStore.update(context, cfg.copy(enabled = enabled))
-                                if (enabled) McpManager.startServer(cfg.copy(enabled = true))
-                                else McpManager.stopServer(cfg.id)
-                                refreshKey++
-                            },
-                            onEdit = { editingServer = cfg },
-                            onDelete = { pendingDeleteId = cfg.id },
-                            onReconnect = {
-                                McpManager.stopServer(cfg.id)
-                                McpManager.startServer(cfg)
-                                refreshKey++
-                            }
-                        )
-                        }
-                    }
-                    item { Spacer(Modifier.height(16.dp)) }
+                    Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_server"))
                 }
             }
+        )
+    } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (showReloadAdd) {
+                item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { McpManager.reload(); refreshKey++ }) {
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.reload"), color = MaterialTheme.colorScheme.primary)
+                        }
+                        IconButton(onClick = { showAddDialog = true }) {
+                            Icon(Icons.Default.Add, contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_server"),
+                                tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+            items(configs, key = { it.id }) { cfg ->
+                Box(Modifier.animateItem()) {
+                    val client = clientList.firstOrNull { it.id == cfg.id }
+                    McpServerCard(
+                        config = cfg,
+                        client = client,
+                        disabledTools = disabledTools,
+                        onToggleTool = { toolName, enabled ->
+                            val fullName = McpManager.prefixedToolName(cfg.id, toolName)
+                            val newSet = if (enabled) disabledTools - fullName else disabledTools + fullName
+                            onDisabledToolsChange(newSet)
+                        },
+                        expanded = expandedId == cfg.id,
+                        onToggleExpand = { expandedId = if (expandedId == cfg.id) null else cfg.id },
+                        onToggleEnabled = { enabled ->
+                            McpConfigStore.update(context, cfg.copy(enabled = enabled))
+                            if (enabled) McpManager.startServer(cfg.copy(enabled = true))
+                            else McpManager.stopServer(cfg.id)
+                            refreshKey++
+                        },
+                        onEdit = { editingServer = cfg },
+                        onDelete = { pendingDeleteId = cfg.id },
+                        onReconnect = {
+                            McpManager.stopServer(cfg.id)
+                            McpManager.startServer(cfg)
+                            refreshKey++
+                        }
+                    )
+                }
+            }
+            item { Spacer(Modifier.height(16.dp)) }
         }
     }
 }
@@ -241,12 +234,12 @@ private fun McpServerCard(
     }
 
     val (stateText, stateColor) = when {
-        !config.enabled -> "已禁用" to MaterialTheme.colorScheme.onSurfaceVariant
-        state is McpClient.State.Ready -> "在线 · ${tools.size} 个工具" to SuccessColor()
-        state is McpClient.State.Connecting -> "连接中…" to WarningColor()
+        !config.enabled -> net.xinkong.furagent.shared.i18n.Localization.t("ui.disabled_2") to MaterialTheme.colorScheme.onSurfaceVariant
+        state is McpClient.State.Ready -> net.xinkong.furagent.shared.i18n.Localization.t("ui.online_n_tools", tools.size) to SuccessColor()
+        state is McpClient.State.Connecting -> net.xinkong.furagent.shared.i18n.Localization.t("ui.connecting") to WarningColor()
         state is McpClient.State.Error -> "错误：${state.msg}" to MaterialTheme.colorScheme.error
-        client == null -> "未启动" to MaterialTheme.colorScheme.onSurfaceVariant
-        else -> "未连接" to MaterialTheme.colorScheme.onSurfaceVariant
+        client == null -> net.xinkong.furagent.shared.i18n.Localization.t("ui.not_started") to MaterialTheme.colorScheme.onSurfaceVariant
+        else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.not_connected") to MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     PocoCard {
@@ -310,7 +303,7 @@ private fun McpServerCard(
                         if (disabledCount > 0 && state is McpClient.State.Ready) {
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                "已禁用 $disabledCount 个",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.n_disabled", disabledCount),
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.error,
                                 fontWeight = FontWeight.Medium,
@@ -353,7 +346,7 @@ private fun McpServerCard(
                     ) {
                         Icon(Icons.Default.Refresh, null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("重连", fontSize = 12.sp)
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.reconnect"), fontSize = 12.sp)
                     }
                     OutlinedButton(
                         onClick = onEdit,
@@ -362,7 +355,7 @@ private fun McpServerCard(
                     ) {
                         Icon(Icons.Default.Edit, null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("编辑", fontSize = 12.sp)
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.edit"), fontSize = 12.sp)
                     }
                     OutlinedButton(
                         onClick = onDelete,
@@ -385,7 +378,7 @@ private fun McpServerCard(
 
                     // 单工具启用/禁用开关
                     Text(
-                        "工具（关闭后 AI 无法调用）",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.tools_ai_cannot_call_them_when_disabled"),
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 2.dp, bottom = 4.dp)
@@ -476,13 +469,13 @@ private fun McpEditDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(AppRadius.DIALOG),
         containerColor = MaterialTheme.colorScheme.surface,
-        title = { Text(if (initial == null) "添加 MCP 服务器" else "编辑 MCP 服务器") },
+        title = { Text(if (initial == null) net.xinkong.furagent.shared.i18n.Localization.t("ui.add_mcp_server") else net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_mcp_server")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it; errorMsg = null },
-                    label = { Text("名称") },
+                    label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.name")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(AppRadius.SM),
@@ -490,7 +483,7 @@ private fun McpEditDialog(
                 )
 
                 Text(
-                    "传输类型",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.transfer_type"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -511,7 +504,7 @@ private fun McpEditDialog(
                 OutlinedTextField(
                     value = headersText,
                     onValueChange = { headersText = it },
-                    label = { Text("Headers（每行 Key: Value）") },
+                    label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.headers_one_key_value_per_line")) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp),
                     minLines = 3,
                     shape = RoundedCornerShape(AppRadius.SM),
@@ -519,7 +512,7 @@ private fun McpEditDialog(
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "启用",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.enable"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f)
@@ -535,8 +528,8 @@ private fun McpEditDialog(
                 }
                 Text(
                     when (transport) {
-                        "sse" -> "sse：旧版 HTTP+SSE，先 GET 建长连接，响应从流中推送。"
-                        else -> "http：Streamable HTTP，POST 请求，支持 JSON 与 SSE 响应、会话保持。"
+                        "sse" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.sse_legacy_http_sse_get_first_to_open_a_long_connection_resp")
+                        else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.http_streamable_http_post_requests_supports_json_and_sse_res")
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -548,8 +541,8 @@ private fun McpEditDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                if (name.isBlank()) { errorMsg = "名称不能为空"; return@TextButton }
-                if (url.isBlank()) { errorMsg = "URL 不能为空"; return@TextButton }
+                if (name.isBlank()) { errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.name_cannot_be_empty"); return@TextButton }
+                if (url.isBlank()) { errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.url_cannot_be_empty"); return@TextButton }
 
                 val headersMap = headersText.lines()
                     .map { it.trim() }
@@ -567,10 +560,10 @@ private fun McpEditDialog(
                     enabled = enabled
                 )
                 onSave(cfg)
-            }) { Text("保存", color = MaterialTheme.colorScheme.primary) }
+            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save"), color = MaterialTheme.colorScheme.primary) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
         }
     )
 }

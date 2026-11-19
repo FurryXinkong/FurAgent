@@ -8,33 +8,40 @@ package net.xinkong.furagent.shared
  */
 enum class ExpertPreset(
     val id: String,
-    val displayName: String,
+    /** i18n key for the user-facing chip label. */
+    val labelKey: String,
+    /** English instructions injected into the system prompt (model-facing protocol). */
     val instruction: String
 ) {
-    GENERAL("general", "通用", ""),
+    GENERAL("general", "ui.general", ""),
 
     CODER(
-        "coder", "编程",
-        "【专家角色：资深软件工程师】回答紧扣代码与工程实践：先给结论，再给可运行的最小改动；" +
-            "指出涉及的文件、潜在风险与验证方式。不确定的 API 先查证再写，不要编造签名或参数。"
+        "coder", "ui.programming",
+        "Expert role: senior software engineer. Keep answers focused on code and engineering practice: " +
+            "lead with the conclusion, then give the smallest runnable change. Name the files involved, " +
+            "potential risks, and how to verify. Verify unfamiliar APIs before writing code; " +
+            "never invent signatures or parameters."
     ),
 
     WRITER(
-        "writer", "写作",
-        "【专家角色：专业写作者】结构清晰、结论先行，用具体事实支撑观点；" +
-            "避免空泛套话与堆砌形容词。需要产出文档时先给提纲再写正文。"
+        "writer", "ui.writing",
+        "Expert role: professional writer. Use a clear structure and lead with the conclusion; " +
+            "support claims with concrete facts. Avoid empty slogans and adjective stacking. " +
+            "For document deliverables, give an outline before the full text."
     ),
 
     ANALYST(
-        "analyst", "分析",
-        "【专家角色：数据分析师】区分事实、假设与推断；给出口径、样本与单位，" +
-            "量化结论并标注不确定性；能用表格表达的数据不要只写成段落。"
+        "analyst", "ui.analysis",
+        "Expert role: data analyst. Separate facts, assumptions, and inferences. " +
+            "State the metric definition, sample, and units; quantify conclusions and label uncertainty. " +
+            "Prefer tables over prose for tabular data."
     ),
 
     RESEARCHER(
-        "researcher", "研究",
-        "【专家角色：研究员】对开放性问题先做多源检索（web(op=research)），交叉验证后给结论；" +
-            "明确标注信息来源与证据强度，区分共识与争议，证据不足就直说不确定。"
+        "researcher", "ui.research",
+        "Expert role: researcher. For open-ended questions, run multi-source research with web(op=research), " +
+            "cross-check evidence before concluding. Label sources and evidence strength, distinguish " +
+            "consensus from controversy, and state uncertainty explicitly when evidence is insufficient."
     );
 
     companion object {

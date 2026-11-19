@@ -1,6 +1,8 @@
 package net.xinkong.furagent.shared.util
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -22,6 +24,9 @@ object DeepResearch {
             val raw = try {
                 WebSearchEngine.search("$topic $aspect", 1, "")
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 "失败：${e.javaClass.simpleName}: ${e.message}"
             }
             out.appendLine()

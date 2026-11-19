@@ -46,7 +46,7 @@ object CommonTools {
     private const val SPILL_PREVIEW_LINES = 200
 
     private val SPILL_TOOLS = setOf(
-        "grep", "list_files", "read_file",
+        "list_files", "read_file",
         "execute_command", "web", "pytool_ds_web",
         "ui", "sub_session", "run_sub_session",
         "view_image", "screenshot", "document",
@@ -59,6 +59,24 @@ object CommonTools {
         name in SPILL_TOOLS || name.startsWith("mcp__") || name.startsWith("pytool_")
 
     private val SPILL_FILE_MARKER = Regex("[/\\\\]temp[/\\\\]tool_[^/\\\\]+\\.txt$")
+
+    /**
+     * 读写失败时附带路径诊断，让 AI 能自助判断是路径写错、目标是目录、还是父目录不存在，
+     * 而不是只看到一句「读取失败」。（host 的 Boolean 返回值不带原因，故这里从路径侧补信息。）
+     */
+    private suspend fun ioFail(prefix: String, path: String, host: ToolHost): ToolResult {
+        val exists = host.exists(path)
+        val isDir = if (exists) host.isDirectory(path) else false
+        val parent = java.io.File(path).parentFile?.absolutePath ?: "(无父目录)"
+        val parentExists = host.exists(parent)
+        val hint = buildString {
+            append("路径=$path")
+            append("，存在=$exists")
+            if (exists) append("，是目录=$isDir")
+            append("，父目录=$parent（存在=$parentExists）")
+        }
+        return ToolResult.fail("$prefix（$hint）")
+    }
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -88,11 +106,12 @@ object CommonTools {
             "hash" -> doHash(args, host)
             "list_files" -> doListFiles(args, host)
             "read_file" -> doReadFile(args, host)
-            "grep" -> doGrep(args, host)
             "write_file" -> doWriteFile(args, host)
             "http_request" -> doHttpRequest(args)
             "env_store" -> doEnvStore(args, host)
             "sleep" -> doSleep(args)
+            "chat_history_search" -> ToolResult.fail("chat_history_search 需要端侧上下文支持，当前执行环境未接入会话能力")
+            "wait_sub_agents" -> ToolResult.fail("wait_sub_agents 需要端侧上下文支持，当前执行环境未接入子会话能力")
             "run_sub_session" -> ToolResult.fail("run_sub_session 需要端侧上下文支持，当前执行环境未接入子会话能力")
             "sub_session" -> ToolResult.fail("sub_session 需要端侧上下文支持，当前执行环境未接入子会话能力")
             else -> null
@@ -794,12 +813,62 @@ object CommonTools {
         val op = args.optString("op", "").lowercase(Locale.ROOT)
         return when (op) {
             "regex" -> doTextRegex(args)
-            "diff" -> doTextDiff(args)
+            "diff" -> doTextDiffFiles(args, host) ?: doTextDiff(args)
             "url_encode" -> doUrlCodec(args, encode = true)
             "url_decode" -> doUrlCodec(args, encode = false)
             "batch_replace" -> doBatchReplace(args, host)
             else -> ToolResult.fail("op 只能是 regex / diff / url_encode / url_decode / batch_replace")
         }
+    }
+
+    /** batch_replace 的预览结果，供端侧在真正写入前弹确认。 */
+    data class BatchReplacePreview(
+        val matchedFiles: List<String>,
+        val totalMatches: Int,
+        val sample: String
+    )
+
+    /**
+     * 预览 text op=batch_replace 将要改动哪些文件（不写盘）。
+     * 双端分发层在 requireConfirmWrite 时调用它，把命中清单展示给用户确认，
+     * 堵住"批量替换绕过写确认"的口子。非 batch_replace 返回 null。
+     */
+    fun previewBatchReplace(args: JSONObject, host: ToolHost): BatchReplacePreview? {
+        if (args.optString("op", "").trim().lowercase(Locale.ROOT) != "batch_replace") return null
+        val dirRaw = args.optString("dir", "").trim()
+        if (dirRaw.isBlank()) return null
+        val dir = host.resolvePath(dirRaw) ?: return null
+        val pattern = args.optString("pattern", "").trim()
+        if (pattern.isBlank()) return null
+        val regex = try { Regex(pattern) } catch (_: Exception) { return null }
+        val replacement = args.optString("replacement", "")
+        val glob = args.optString("glob", "*").trim()
+        val globRegex = BatchTargets.globToRegex(glob)
+
+        val matched = ArrayList<String>()
+        var total = 0
+        val sampleSb = StringBuilder()
+        try {
+            java.io.File(dir).walkTopDown().maxDepth(15).forEach { f ->
+                if (!f.isFile || (globRegex != null && !globRegex.matches(f.name))) return@forEach
+                try {
+                    val text = f.readText(Charsets.UTF_8)
+                    val n = regex.findAll(text).count()
+                    if (n > 0) {
+                        matched.add(f.absolutePath)
+                        total += n
+                        if (sampleSb.lines().size < 8) {
+                            val firstOld = regex.find(text)?.value ?: ""
+                            sampleSb.append("· ${f.name}（$n 处）: ")
+                                .append(firstOld.take(60))
+                                .append(" → ").append(replacement.take(60)).append('\n')
+                        }
+                    }
+                } catch (_: Exception) { }
+            }
+        } catch (_: Exception) { return null }
+        if (matched.isEmpty()) return null
+        return BatchReplacePreview(matched, total, sampleSb.toString().trim())
     }
 
     private suspend fun doBatchReplace(args: JSONObject, host: ToolHost): ToolResult {
@@ -817,6 +886,7 @@ object CommonTools {
 
         var filesChanged = 0
         var totalReplacements = 0
+        var failedFiles = 0
         val details = StringBuilder()
 
         // glob 改成 Regex 匹配，之前 "*" -> "" 加 contains 会误匹配 foo.kt.bak。
@@ -848,7 +918,12 @@ object CommonTools {
                             totalReplacements += matchCount
                             details.append("- ${f.name}: 替换 $matchCount 处\n")
                         }
-                    } catch (_: Exception) { }
+                    } catch (e: Exception) {
+                        // 单个文件读/写失败（权限、占用、非 UTF-8）此前被静默吞掉，
+                        // 导致成功数与失败数不符。计数并回报。
+                        failedFiles++
+                        details.append("- ${f.name}: 跳过（${e.message ?: "读写失败"}）\n")
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -856,9 +931,12 @@ object CommonTools {
         }
 
         if (filesChanged == 0) {
-            return ToolResult.ok("未找到匹配的文件内容。")
+            return if (failedFiles > 0) ToolResult.fail("批量替换失败：0 个文件成功，$failedFiles 个跳过。\n\n$details")
+            else ToolResult.ok("未找到匹配的文件内容。")
         }
-        return ToolResult.ok("批量替换完成：修改了 $filesChanged 个文件，共替换 $totalReplacements 处。\n\n$details")
+        val summary = "批量替换完成：修改了 $filesChanged 个文件，共替换 $totalReplacements 处" +
+            (if (failedFiles > 0) "，跳过 $failedFiles 个" else "") + "。\n\n$details"
+        return if (failedFiles > filesChanged) ToolResult.fail(summary) else ToolResult.ok(summary)
     }
 
     private fun doTextRegex(args: JSONObject): ToolResult {
@@ -916,6 +994,46 @@ object CommonTools {
         } catch (e: Exception) {
             ToolResult.fail("处理失败：${e.message}")
         }
+    }
+
+    /**
+     * op=diff 的 file1/file2 分支：直接比较两个文件，省去先 read_file 再传文本。
+     * 返回 null 表示没传文件路径，调用方回退到 text1/text2 比较。
+     * 大文件（>2000 行）改用 LineDiff 的 unified patch，避免 text1/text2 分支的 O(m×n) 爆内存。
+     */
+    private suspend fun doTextDiffFiles(args: JSONObject, host: ToolHost): ToolResult? {
+        val f1 = args.optString("file1", "").trim()
+        val f2 = args.optString("file2", "").trim()
+        if (f1.isBlank() && f2.isBlank()) return null
+        if (f1.isBlank() || f2.isBlank()) return ToolResult.fail("file1/file2 必须成对提供")
+        val p1 = host.resolvePath(f1) ?: return ToolResult.fail("路径无效：$f1")
+        val p2 = host.resolvePath(f2) ?: return ToolResult.fail("路径无效：$f2")
+        if (!host.exists(p1)) return ToolResult.fail("文件不存在：$p1")
+        if (!host.exists(p2)) return ToolResult.fail("文件不存在：$p2")
+        if (host.isDirectory(p1) || host.isDirectory(p2)) {
+            return ToolResult.fail("file1/file2 必须是文件；目录比较暂不支持")
+        }
+        val a = host.readTextFile(p1) ?: return ioFail("读取失败", p1, host)
+        val b = host.readTextFile(p2) ?: return ioFail("读取失败", p2, host)
+        if (a == b) return ToolResult.ok("两个文件内容完全相同：$p1 与 $p2")
+        val la = a.lines().size
+        val lb = b.lines().size
+        if (la > 2000 || lb > 2000) {
+            // 大文件交给 LineDiff，它裁公共前后缀后只对差异区做 LCS，不会 O(m×n) 爆内存。
+            val r = net.xinkong.furagent.shared.tools.LineDiff.diff(a, b, p1)
+            val sb = StringBuilder("比较：$p1 与 $p2（$la 行 vs $lb 行）\n")
+            sb.append("unified diff（+新增 / -删除）：\n\n").append(r.patch)
+            sb.append("\n\n共 +${r.added} / -${r.removed} 行")
+            return ToolResult.ok(sb.toString())
+        }
+        // 小文件沿用现有逐行 diff，但把标签换成真实文件名
+        val labelled = JSONObject(args.toString()).apply {
+            put("text1", a); put("text2", b)
+        }
+        val r = doTextDiff(labelled)
+        return if (r.success) {
+            ToolResult.ok("比较：$p1 与 $p2\n\n" + r.output)
+        } else r
     }
 
     private fun doTextDiff(args: JSONObject): ToolResult {
@@ -1129,7 +1247,7 @@ object CommonTools {
         if (!host.exists(path)) return ToolResult.fail("文件不存在")
         if (host.isDirectory(path)) return ToolResult.fail("这是目录")
         return try {
-            val bytes = host.readBytes(path) ?: return ToolResult.fail("读取失败")
+            val bytes = host.readBytes(path) ?: return ioFail("读取失败", path, host)
             val digest = MessageDigest.getInstance(algorithmName)
             val hex = digest.digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
             val fileName = path.substringAfterLast('/').substringAfterLast('\\')
@@ -1182,6 +1300,7 @@ object CommonTools {
         val raw = args.optString("path", "").trim()
         val keyword = args.optString("keyword", "").trim()
         val maxResults = args.optInt("max_results", 100).coerceIn(1, 2000)
+        val offset = args.optInt("offset", 0).coerceAtLeast(0)
 
         val mode = if (args.has("mode")) {
             args.optString("mode", "name").trim().lowercase(Locale.ROOT)
@@ -1199,15 +1318,23 @@ object CommonTools {
             host.resolvePath(raw) ?: return ToolResult.fail("路径无效或为空：$raw")
         }
 
-        if (mode == "content" || mode == "grep") {
+        if (mode == "content") {
             return doContentSearch(args, host, path, keyword, maxResults)
         }
+        if (mode == "tree") {
+            return doTree(host, path, args, maxResults)
+        }
         if (mode != "name") {
-            return ToolResult.fail("mode 只能是 name（按文件名）/ content（搜正文）")
+            return ToolResult.fail("mode 只能是 name（按文件名）/ content（搜正文）/ tree（树形结构）")
         }
 
         if (keyword.isNotBlank()) {
-            val hits = host.searchFiles(path, keyword, maxResults)
+            // keyword 含通配符时按 glob 全匹配文件名（*.kt / Foo?.kt），否则维持子串匹配。
+            val nameGlobRegex = if (keyword.contains('*') || keyword.contains('?'))
+                BatchTargets.globToRegex(keyword) else null
+            // 修复分页：host.searchFiles 内部会 take(maxResults)，若这里只传 maxResults，
+            // 第二页(offset>=maxResults)必然为空。多取 offset 条再在下面 drop，分页才真正生效。
+            val hits = host.searchFiles(path, keyword, offset + maxResults, nameGlobRegex)
             if (hits.isEmpty()) {
                 return ToolResult.ok(
                     "未找到文件名匹配 \"$keyword\" 的文件\n" +
@@ -1215,8 +1342,10 @@ object CommonTools {
                             "提示：这是按【文件名】搜。要搜文件【内容】请传 mode=content。"
                 )
             }
-            val sb = StringBuilder("找到 ${hits.size} 个匹配（最多 $maxResults）：\n\n")
-            hits.forEach { sb.append("$it\n") }
+            val page = if (offset >= hits.size) emptyList() else hits.drop(offset).take(maxResults)
+            val sb = StringBuilder("找到 ${hits.size} 个匹配，显示第 ${offset + 1}-${offset + page.size} 条：\n\n")
+            page.forEach { sb.append("$it\n") }
+            if (offset + page.size < hits.size) sb.append("\n（还有 ${hits.size - offset - page.size} 条，用 offset=${offset + maxResults} 继续）")
             return ToolResult.ok(sb.toString().trim())
         }
 
@@ -1228,9 +1357,15 @@ object CommonTools {
 
         val sortBy = args.optString("sort_by", "name").lowercase(Locale.ROOT)
         val descending = args.optBoolean("descending", false)
+        val withSize = args.optBoolean("with_size", false)
+
+        // 目录体积汇总（with_size=true）只对【当前页】的子目录做递归统计，
+        // 避免一次给上千个目录各跑一遍 walkTopDown 把工具拖死。
+        val total = files.size
+        val page = if (offset >= total) emptyList() else files.drop(offset).take(maxResults)
 
         val sb = StringBuilder()
-        sb.append("目录：$path\n共 ${files.size} 项\n\n")
+        sb.append("目录：$path\n共 $total 项，显示第 ${offset + 1}-${offset + page.size} 条\n\n")
 
         val comparator: Comparator<FileEntry> = when (sortBy) {
             "time" -> compareBy { java.io.File(it.absolutePath).lastModified() }
@@ -1243,19 +1378,44 @@ object CommonTools {
             files.sortedWith(compareByDescending<FileEntry> { it.isDirectory }.then(comparator))
         }
 
-        for (entry in sorted) {
+        for (entry in page) {
             val name = entry.name
             val isDirectory = entry.isDirectory
             val size1 = entry.size
             val type = if (isDirectory) "[目录]" else "[文件]"
-            val size = if (isDirectory) "" else " (${host.formatSize(size1)})"
+            val size = if (isDirectory) {
+                if (withSize) {
+                    val r = FileTree.directorySize(java.io.File(entry.absolutePath))
+                    val mark = if (r.truncated) "+" else ""
+                    " (${host.formatSize(r.bytes)}$mark, ${r.files}文件)"
+                } else ""
+            } else " (${host.formatSize(size1)})"
             // 之前 File(name) 用的是文件名不是绝对路径，lastModified 读的是 cwd 同名文件，
             // 时间列几乎总是错的。必须用 absolutePath。
             val time = java.text.SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
                 .format(java.util.Date(java.io.File(entry.absolutePath).lastModified()))
             sb.append("$type $name$size  [$time]\n")
         }
+        if (offset + page.size < total) {
+            sb.append("\n（还有 ${total - offset - page.size} 条，用 offset=${offset + maxResults} 继续；" +
+                "要看体积加 with_size=true，要看结构用 mode=tree）")
+        }
         return ToolResult.ok(sb.toString().trim())
+    }
+
+    /** mode=tree：树形展示目录结构，自带各文件大小，受深度/条目上限保护。 */
+    private suspend fun doTree(host: ToolHost, path: String, args: JSONObject, maxResults: Int): ToolResult {
+        if (!host.exists(path)) return ToolResult.fail("目录不存在：$path" + pathHint(path, true, host))
+        if (!host.isDirectory(path)) return ToolResult.fail("这不是一个目录：$path" + pathHint(path, true, host))
+        val maxDepth = args.optInt("max_depth", 4).coerceIn(1, 20)
+        val dirsOnly = args.optBoolean("dirs_only", false)
+        val opts = FileTree.Options(
+            maxDepth = maxDepth,
+            maxEntries = maxResults,
+            includeFiles = !dirsOnly
+        )
+        val body = FileTree.render(java.io.File(path), opts) { host.formatSize(it) }
+        return ToolResult.ok("目录树：$path（深度≤$maxDepth）\n\n$body")
     }
 
     private suspend fun doContentSearch(
@@ -1446,7 +1606,7 @@ object CommonTools {
                                 "请改用行区间分页读：read_file(path=..., offset=1, limit=200)" + lines
                     )
                 }
-                val content = host.readTextFile(path) ?: return ToolResult.fail("读取失败")
+                val content = host.readTextFile(path) ?: return ioFail("读取失败", path, host)
                 val total = if (content.isEmpty()) 0
                 else content.count { it == '\n' } +
                         if (content.endsWith("\n")) 0 else 1
@@ -1464,7 +1624,7 @@ object CommonTools {
                                 "请用 offset/limit 分页读。"
                     )
                 }
-                val content = host.readTextFile(path) ?: return ToolResult.fail("读取失败")
+                val content = host.readTextFile(path) ?: return ioFail("读取失败", path, host)
                 return buildOutline(path, content, size, host)
             }
             "base64" -> {
@@ -1472,7 +1632,7 @@ object CommonTools {
                 if (size > MAX_BINARY_FILE_SIZE) {
                     return ToolResult.fail("文件过大（${host.formatSize(size)}），上限 ${host.formatSize(MAX_BINARY_FILE_SIZE)}")
                 }
-                val bytes = host.readBytes(path) ?: return ToolResult.fail("读取失败")
+                val bytes = host.readBytes(path) ?: return ioFail("读取失败", path, host)
                 val b64 = Base64.getEncoder().encodeToString(bytes)
                 ToolResult.ok(b64)
             }
@@ -1492,7 +1652,7 @@ object CommonTools {
                 return ToolResult.ok(sb.toString().trimEnd())
             }
             "hex" -> {
-                val bytes = host.readBytes(path) ?: return ToolResult.fail("读取失败")
+                val bytes = host.readBytes(path) ?: return ioFail("读取失败", path, host)
                 val shown = bytes.take(length).toByteArray()
                 if (shown.isEmpty()) return ToolResult.ok("文件为空")
                 val sb = StringBuilder()
@@ -1634,7 +1794,9 @@ object CommonTools {
         limit: Int
     ): ToolResult {
         val start = if (offset <= 0) 1 else offset
-        val take = if (limit <= 0) 0 else limit
+        // 防 token 炸弹：limit 无上限时，任意正数都会绕过 1MB 检查把整个大文件读进上下文。
+        // 单次最多读 4000 行；需要更多用 offset 分页。0 表示调用方未指定，也按上限处理。
+        val take = if (limit <= 0) 4000 else limit.coerceIn(1, 4000)
         val total = host.textLineCount(path)
         val lines = host.readTextLines(path, start, take)
             ?: return ToolResult.fail("读取失败（可能不是文本文件）")
@@ -1704,7 +1866,9 @@ object CommonTools {
                     sb.append("[失败] 写入失败：$p\n")
                 }
             }
-            return ToolResult.ok("批量写入完成：成功 $okCount 个文件。\n\n$sb")
+            // 全部失败不能报成功——上层据 success 决定写历史/继续推理，会制造假象。
+            return if (okCount == 0) ToolResult.fail("批量写入失败：0 个文件成功。\n\n$sb")
+            else ToolResult.ok("批量写入完成：成功 $okCount 个文件。\n\n$sb")
         }
 
         val raw = args.optString("path", "").trim()
@@ -1735,7 +1899,7 @@ object CommonTools {
                         val tag = if (existed) "（覆盖已有文件）" else "（新建）"
                         ToolResult.ok("已写入 ${content.length} 字符到 $path$tag")
                     } else {
-                        ToolResult.fail("写入失败")
+                        ioFail("写入失败", path, host)
                     }
                 }
             }
@@ -1751,7 +1915,7 @@ object CommonTools {
                     if (host.writeBytes(path, bytes)) {
                         ToolResult.ok("已写入 ${bytes.size} 字节到 $path")
                     } else {
-                        ToolResult.fail("写入失败")
+                        ioFail("写入失败", path, host)
                     }
                 } catch (e: Exception) {
                     ToolResult.fail("解码/写入失败：${e.message}")
@@ -1760,6 +1924,14 @@ object CommonTools {
             else -> ToolResult.fail("mode 只能是 text / base64")
         }
     }
+
+    /** HTTP 响应体回传上限，防止大响应灌爆上下文。超限截断并明确提示 AI。 */
+    private const val HTTP_BODY_MAX_CHARS = 262_144
+
+    private fun truncateHttpBody(body: String): String =
+        if (body.length <= HTTP_BODY_MAX_CHARS) body
+        else body.substring(0, HTTP_BODY_MAX_CHARS) +
+            "\n\n…（响应体共 ${body.length} 字符，已截断到 $HTTP_BODY_MAX_CHARS。要取局部请加查询参数缩小范围，或用 download_file 下载后 read_file 分段读）"
 
     private suspend fun doHttpRequest(args: JSONObject): ToolResult = withContext(Dispatchers.IO) {
         val url = args.optString("url", "").trim()
@@ -1775,13 +1947,15 @@ object CommonTools {
             val results = coroutineScope {
                 urlsList.map { u ->
                     async {
-                        val builder = Request.Builder().url(u)
-                        headers?.keys()?.forEach { k ->
-                            try { builder.header(k, headers.optString(k, "")) } catch (_: Exception) {}
-                        }
+                        // URL 构造移进 try：非法 URL（如 "abc"）此前在 try 外抛异常，
+                        // 经 awaitAll 冒泡让整批失败，连已成功的请求结果都丢弃。
                         try {
+                            val builder = Request.Builder().url(u)
+                            headers?.keys()?.forEach { k ->
+                                try { builder.header(k, headers.optString(k, "")) } catch (_: Exception) {}
+                            }
                             client.newCall(builder.build()).execute().use { resp ->
-                                val body = resp.body.string()
+                                val body = truncateHttpBody(resp.body.string())
                                 "[$u] HTTP ${resp.code}\n$body"
                             }
                         } catch (e: Exception) {
@@ -1797,7 +1971,11 @@ object CommonTools {
         val method = args.optString("method", "GET").uppercase(Locale.ROOT)
         val body = args.optString("body", "")
 
-        val builder = Request.Builder().url(url)
+        val builder = try {
+            Request.Builder().url(url)
+        } catch (e: Exception) {
+            return@withContext ToolResult.fail("非法 URL：$url（${e.message}）")
+        }
         headers?.keys()?.forEach { k ->
             try {
                 builder.header(k, headers.optString(k, ""))
@@ -1827,16 +2005,17 @@ object CommonTools {
             val headersStr = resp.headers.names().take(20).joinToString("\n") { n ->
                 "$n: ${resp.headers[n]}"
             }
-            val bodyStr = resp.use { it.body.string() }
+            val bodyStr = resp.use { truncateHttpBody(it.body.string()) }
 
-            ToolResult.ok(
-                buildString {
-                    append("HTTP $code\n")
-                    if (headersStr.isNotBlank()) append("响应头：\n$headersStr\n\n")
-                    append("响应体：\n")
-                    append(bodyStr)
-                }
-            )
+            val text = buildString {
+                append("HTTP $code\n")
+                if (headersStr.isNotBlank()) append("响应头：\n$headersStr\n\n")
+                append("响应体：\n")
+                append(bodyStr)
+            }
+            // 4xx/5xx 必须算失败，否则 AI 拿到 success=true 会当成接口调用成功；
+            // 完整响应体仍保留在文案里，便于 AI 读错误详情自我纠正。
+            if (code >= 400) ToolResult.fail(text) else ToolResult.ok(text)
         } catch (e: Exception) {
             ToolResult.fail("请求失败：${e.message}")
         }

@@ -20,7 +20,7 @@ object CommandLine {
      *  - 引号内的空白不切分
      *  - 支持 " 和 ' 两种引号
      *  - 引号字符本身不出现在结果里
-     *  - 反斜杠不转义（保持简单，ffmpeg 参数很少含转义需求）
+     *  - 反斜杠不转义（保持简单，命令行参数很少含转义需求）
      */
     fun parse(cmd: String): List<String> {
         val result = mutableListOf<String>()

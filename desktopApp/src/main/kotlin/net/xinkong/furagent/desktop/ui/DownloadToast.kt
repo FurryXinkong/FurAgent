@@ -1,40 +1,15 @@
 package net.xinkong.furagent.desktop.ui
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import net.xinkong.furagent.shared.icons.Icons
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -42,8 +17,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import net.xinkong.furagent.desktop.core.DownloadManager
-import net.xinkong.furagent.desktop.ui.theme.Radius
-import net.xinkong.furagent.desktop.ui.theme.Shadow
+import net.xinkong.furagent.desktop.openPathInSystem
+import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.util.formatFileSize
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -170,7 +145,7 @@ private fun DownloadToastItem(task: DownloadManager.Task) {
                 HoverTip(
                     if (status == DownloadManager.Status.PENDING ||
                         status == DownloadManager.Status.DOWNLOADING
-                    ) "取消下载" else "移除记录"
+                    ) net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel_download") else net.xinkong.furagent.shared.i18n.Localization.t("ui.remove_record")
                 ) {
                     IconActionButton(
                         Icons.Default.Close,
@@ -211,19 +186,31 @@ private fun DownloadToastItem(task: DownloadManager.Task) {
                     )
                 }
                 DownloadManager.Status.PENDING -> {
-                    Text("准备中…", fontSize = 10.sp, color = TextMuted())
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.preparing"), fontSize = 10.sp, color = TextMuted())
                 }
                 DownloadManager.Status.COMPLETED -> {
-                    Text(
-                        "已完成 · ${formatFileSize(task.totalBytes)}",
-                        fontSize = 10.sp, color = ResultColor(), fontFamily = FontFamily.Monospace
-                    )
+                    // 完成后不自动打开；文件名可点击才打开（点 "打开" 跳到所在目录）。
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "已完成 · ${formatFileSize(task.totalBytes)}",
+                            fontSize = 10.sp, color = ResultColor(), fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.open_folder"),
+                            fontSize = 10.sp,
+                            color = AccentColor(),
+                            modifier = Modifier.clickable {
+                                openPathInSystem(java.io.File(task.savePath).parent ?: task.savePath)
+                            }
+                        )
+                    }
                 }
                 DownloadManager.Status.FAILED -> {
                     Text("失败：${task.error ?: "未知错误"}", fontSize = 10.sp, color = ErrorColor())
                 }
                 DownloadManager.Status.CANCELLED -> {
-                    Text("已取消", fontSize = 10.sp, color = TextMuted())
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancelled"), fontSize = 10.sp, color = TextMuted())
                 }
             }
         }

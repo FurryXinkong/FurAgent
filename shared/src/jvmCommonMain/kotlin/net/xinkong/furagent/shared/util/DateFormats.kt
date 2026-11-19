@@ -1,8 +1,7 @@
 package net.xinkong.furagent.shared.util
 
 import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.util.*
 
 /**
  * 集中管理常用日期格式化器。
@@ -156,4 +155,56 @@ object DateFormats {
     fun parseDateTime(text: String): Long? = try {
         tlDateTime.get()!!.parse(text)?.time
     } catch (_: Exception) { null }
+
+    /**
+     * 校验并规范化信息时点字符串，保留原始精度。
+     * 只接受 YYYY / YYYY-MM / YYYY-MM-DD，且必须是真实日历日期（2024-02-30 会被拒绝）。
+     * 返回规范化后的原字符串；非法返回 null。不涉及时区——它是日历日期，不是时间瞬间。
+     */
+    fun normalizeObservedAt(text: String): String? {
+        val t = text.trim()
+        if (t.isEmpty()) return null
+        if (!t.matches(Regex("\\d{4}|\\d{4}-\\d{2}|\\d{4}-\\d{2}-\\d{2}"))) return null
+        val fmt = when (t.length) {
+            4 -> "yyyy"
+            7 -> "yyyy-MM"
+            10 -> "yyyy-MM-dd"
+            else -> return null
+        }
+        return try {
+            java.text.SimpleDateFormat(fmt, java.util.Locale.getDefault()).apply {
+                isLenient = false
+                timeZone = java.util.TimeZone.getTimeZone("UTC")
+            }.parse(t) ?: return null
+            t
+        } catch (_: Exception) { null }
+    }
+
+    /** 旧版把信息时点误存为毫秒时间戳时，按 UTC 迁回 YYYY-MM-DD（精度不可恢复，按日存储）。 */
+    fun legacyMillisToDate(ms: Long): String = try {
+        if (ms <= 0L) ""
+        else java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }.format(ms)
+    } catch (_: Exception) { "" }
+
+    /**
+     * 记忆引用行：ID + 记录时间 + 信息时点，供 recall/list 返回给 AI。
+     * 让 AI 能指名某条记忆（纠偏/删除的前提），并判断信息时效。
+     * 放 shared 唯一实现，避免双端手抄分叉。
+     */
+    fun memoryRef(id: String, createdAt: Long, observedAt: String): String = buildString {
+        append("ID：").append(id)
+        val rec = utcDate(createdAt)
+        if (rec.isNotBlank()) append(" ｜ 记于 ").append(rec)
+        if (observedAt.isNotBlank()) append(" ｜ 信息时点 ").append(observedAt)
+    }
+
+    /** 固定 UTC 时区格式化日期，供 prompt 显示，保证双端跨时区一致。 */
+    fun utcDate(ms: Long): String = try {
+        if (ms <= 0L) ""
+        else java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }.format(ms)
+    } catch (_: Exception) { "" }
 }

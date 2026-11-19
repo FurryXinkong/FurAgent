@@ -406,7 +406,7 @@ object CodeEditTools {
                 cur[j] = if (a[i - 1] == b[j - 1]) prev[j - 1] + 1 else maxOf(prev[j], cur[j - 1])
             }
             val t = prev; prev = cur; cur = t
-            java.util.Arrays.fill(cur, 0)
+            Arrays.fill(cur, 0)
         }
         val lcs = prev[n]
         return 2.0 * lcs / (m + n)

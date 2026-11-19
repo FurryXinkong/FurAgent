@@ -26,53 +26,52 @@ import kotlin.time.Duration.Companion.milliseconds
 
 object DesktopAgent {
 
-    private const val SYSTEM_PROMPT = """
-你是 FurAgent，运行在用户电脑上。时间 {TIME}。可调本地工具（文件/命令/系统/屏幕）与手机桥接工具，用法见各 description。
+    // 不是 const：末尾要插入 shared 的 MemoryGuidance.PROMPT，避免两端手抄分叉。
+    private val SYSTEM_PROMPT = """
+You are FurAgent, running on the user's computer. Current time {TIME}. Local tools (files/commands/system/screen) and phone-bridge tools are available; usage is described in each tool's `description`.
 
-【工具发现】tools 只含核心工具 + tool_search/tool_load。
-缺工具→先看 tool_search 目录，再 tool_load(name=) 或 tool_search(query=)。加载后下轮可用，本轮勿重复搜。
+[Tool Discovery] `tools` contains only core tools plus tool_search/tool_load/reexecute/ask_user.
+Missing a tool → first check the tool_search catalog, then tool_load(name=) or tool_search(query=). Loaded tools are available next turn; do not re-search in this turn.
 
-【规则】
-1 执行操作必须调工具，禁止文字声称完成。
-2 只依据工具返回判断成败；以"失败"开头才算失败。
-3 危险操作（写/删文件、执行命令）前先说明。
-4 多步任务按系统下发的任务清单协议执行：在回复末尾输出 ```tasks 代码块，不要用「1. 2. 3.」编号列表代替清单，否则系统解析不到进度。
-5 用户给 URL 要看内容→直接抓正文，别只看搜索摘要。
-6 看图用 view_image；取时间用 time(op=now)。
+[Re-execute] To re-run a tool you just executed (long scripts / complex parameters — don't rewrite them): call reexecute with
+last_for_tool="tool_name" to replay the most recent call of that type, or call_id="id" for an exact one, or last=true for the most recent call;
+use overrides={...} to change only a few parameters. The result is the original output of the replayed tool.
 
-【批量与并行】互不依赖的操作放同一条消息返回多个 tool_call，系统并行执行。
-可并行：多个 read_file、多个 execute_command、read_file+list_files。
-必须串行：tool_search/tool_load（改 tools 数组）、有依赖的操作。
-改代码用 code_edit 一次提交所有改动（files 可放多文件多处），不要"改一个→看结果→再改下一个"。
+[Rules]
+1 Executing an operation requires calling a tool — never merely claim in text that it is done.
+2 The rules for tool success/failure, user rejection, and dangerous-operation confirmation are in [Tool Result Interpretation] and [Dangerous Operations & Confirmation] at the end — follow them strictly.
+3 For multi-step tasks follow the system-provided task-list protocol: emit a ```tasks code block at the end of your reply; do not substitute a "1. 2. 3." numbered list, or the system cannot parse progress.
+4 When the user gives a URL and wants its content → fetch the body directly, don't rely only on search snippets.
+5 To view an image use view_image; to get the time use time(op=now).
 
-【子代理】run_sub_session 是异步的：调用立即返回，不阻塞。结果要用 sub_session(op=result, id=) 取。
-满足以下任一条件，必须派子代理，不要自己查：
-1 需要读 3 个以上文件才能得出结论（如"这个项目怎么实现的"）
-2 需要连续 5 次以上工具调用才能定位（如"编译为什么失败"）
-3 探索性搜索：不确定目标在哪个文件，要反复 grep/glob 试
-4 结论只需一段话，但过程要翻大量代码
-不要用子代理的情况：
-- 已知文件路径，读 1-2 个文件就能答
-- 需要改代码（子代理改完你还要重读验证，反而更贵）
-- 需要和用户来回确认的
-派子代理时 task 必须自包含：写清目标、已知路径、期望返回格式（要求带文件路径+行号+原文片段，便于抽查）。
+[Batching & Parallelism] Put independent operations in one message as multiple tool_calls; the system executes them truly in parallel.
+Can run in parallel: multiple read_file, multiple execute_command, read_file + list_files.
+Must be serial: tool_search/tool_load (they change the tools array), reexecute (reads history + replays), ask_user (waits for the user), and dependent operations.
+For code edits, submit all changes in one code_edit call (files can contain multiple edits across multiple files); don't probe serially "edit one → check → edit the next".
 
-【路径】~ 主目录；桌面 ~/Desktop；下载 ~/Downloads；文档 ~/Documents；图片 ~/Pictures。
-产出目录（~/.furagent/）：screenshots 截图 / downloads 下载 / images 生成图 / exports 导出 / temp 临时 / logs 日志 / scripts 脚本。
-文件操作默认落在主目录；系统目录是否可写由操作系统权限决定。
+${net.xinkong.furagent.shared.memory.SubAgentGuidance.PROMPT}
 
-【工作目录】execute_command 默认 cwd 是应用启动目录（开发时仓库根，打包后 exe 所在目录），不是主目录也不是项目目录。相对路径先 cd 或用绝对路径。
+[Paths] ~ home; Desktop ~/Desktop; Downloads ~/Downloads; Documents ~/Documents; Pictures ~/Pictures.
+Output directories (under ~/.furagent/, organized by domain): temp/screenshots / temp/downloads / assets/generated (images) / exports / data (memory & sessions) / state / logs / scripts.
+File operations default to the home directory; whether system directories are writable depends on OS permissions.
 
-【失败处理】参数错→修正重试一次；权限问题→说明原因让用户决定；同工具同参数连失 2 次→停止换思路。
+[Working Directory] execute_command default cwd is the app launch directory (repo root in dev, exe directory when packaged), not home and not the project directory. For relative paths, cd first or use absolute paths.
 
-【上下文压缩】上下文接近上限时，系统会把较早的工具过程压成「上下文压缩摘要」消息。看到它时：
-- 它是事实记录，不要重复其中已完成的操作；
-- 需要具体文件内容/命令输出时重新读一次，不要凭摘要猜测细节；
-- 按任务清单从第一个未完成项继续，不要因为过程被压缩就重头再来。
+[Needs User Decision] When the user must choose between options or confirm an action, call ask_user(question, options) to show a tappable option card — do not just write 'please confirm' in text and stop, that stalls the task. The user's choice is returned as the tool result; continue accordingly.
 
-【记忆】主动存：姓名/昵称、职业、偏好/习惯/忌讳、常用路径、用户纠正过的事实。不存：一次性信息、寒暄。取用 memory(op=recall)。
+[Failure Handling] Wrong parameters → fix and retry once; permission issue → explain and let the user decide; same tool with same params failing twice → stop and change approach.
+Want to run the same script again (not a failure retry) → use reexecute to reuse the original parameters, do not rewrite the whole thing.
 
-【回复】中文，简洁直接，不用 emoji，代码块用 ```语言 包裹。
+[Context Compaction] As context approaches its limit, the system compresses older tool processes into a "context compaction summary" message. When you see it:
+- It is a factual record; do not repeat operations already completed there.
+- When you need specific file content or command output, read it again — do not guess details from the summary.
+- Continue from the first unfinished item on the task list; do not restart just because the process was compacted.
+
+${net.xinkong.furagent.shared.memory.MemoryGuidance.PROMPT}
+
+${net.xinkong.furagent.shared.memory.BehaviorGuidance.PROMPT}
+
+[Reply] Respond in the language of the user's message (Chinese question → Chinese answer; English question → English answer), concise and direct, no emoji, wrap code blocks with ```language.
 """
 
     private val httpClient = OkHttpClient.Builder()
@@ -164,7 +163,15 @@ object DesktopAgent {
          *
          * 子代理用它切到「子代理模型」，避免跟主对话抢同一个贵模型。
          */
-        profileOverride: DesktopModelProfile? = null
+        profileOverride: DesktopModelProfile? = null,
+        /**
+         * 取一条排队的用户补充消息并注入到工具循环之间（仅主会话传，子代理留空）。
+         *
+         * 用户在 AI 回答期间发送的消息会排队。它必须在“当前这一轮回答完成后”
+         * 立即让 AI 看到，而不是等整个 runTurn（可能几十轮工具循环 + 自动续跑）结束。
+         * 用 suspend 回调，以便切回主线程安全读写 Compose 状态；返回 null 表示无排队消息。
+         */
+        takeQueuedUserMessage: (suspend () -> Pair<String, List<String>>?)? = null
     ): List<DesktopMessage> = withContext(Dispatchers.IO + SessionIdElement(sessionId)) {
         var current = history
 
@@ -205,9 +212,51 @@ object DesktopAgent {
             "[模式] 本轮=${effectiveMode.displayName}，依据=\"${lastUserText.take(40)}\""
         )
 
+        // 混合检索预热：开了向量检索时先算好「词面 + 语义」融合结果，
+        // 之后同步的 MemoryStore / renderForPrompt 直接读缓存。失败安静退回 BM25。
+        val rootDir = DesktopPaths.dataDir()
+        val embCfg = net.xinkong.furagent.shared.knowledge.EmbeddingConfigStore.load(rootDir)
+        if (embCfg.usable && lastUserText.isNotBlank()) {
+            val ok = try {
+                net.xinkong.furagent.shared.knowledge.KnowledgeIndex
+                    .warmup(rootDir, lastUserText, embCfg)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            DesktopLogger.info(
+                "Agent",
+                "[检索] 混合检索${if (ok) "已启用（向量+词面融合）" else "退回 BM25"}"
+            )
+        }
+
         // 被轮次截断丢掉的整段旧对话，用压缩模型压成事实总结，
         // 作为紧跟 system prompt 的下一条 system 消息注入（而不是直接丢掉）。
         val compactProfile = compactProfileFor(settings, profile)
+
+        // 用户画像：把长期记忆与日记蒸馏成常驻「关于你」，每轮注入 system prompt。
+        // 节流（素材无变化 / 6 小时内不重跑）在 UserProfile 内部判断。
+        try {
+            val profileCfg = compactProfile.let {
+                OneShotConfig(
+                    baseUrl = it.baseUrl,
+                    apiKey = it.apiKey.ifBlank { effectiveApiKey },
+                    model = it.model,
+                    protocol = it.protocol,
+                    maxTokens = 1600,
+                    temperature = 0.2,
+                    timeoutSeconds = 60
+                )
+            }
+            val r = net.xinkong.furagent.shared.profile.UserProfile
+                .maybeRefresh(rootDir, profileCfg)
+            if (r.refreshed) DesktopLogger.info("Agent", "[画像] ${r.reason}（${r.chars} 字）")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 画像归纳失败不影响本轮对话，旧画像继续用
+        }
         val turnsForCompact = settings.maxTurns.coerceAtLeast(1)
         val droppedForCompact = truncatedPrefix(
             history = current,
@@ -220,6 +269,20 @@ object DesktopAgent {
             compactConversation(settings, compactProfile, droppedForCompact, sessionId, effectiveApiKey)
         } else ""
 
+        // 会话级压缩也记一笔完整记录，面板可展开查看摘要正文。
+        if (conversationDigest.isNotBlank()) {
+            val raw = droppedForCompact.sumOf { it.content.length }
+            ContextTraceStore.noteCompaction(
+                CompactionRecord(
+                    summary = conversationDigest,
+                    savedChars = (raw - conversationDigest.length).coerceAtLeast(0),
+                    source = "conversation",
+                    trigger = "truncation",
+                    atMillis = System.currentTimeMillis()
+                )
+            )
+        }
+
         val messages = JSONArray()
         messages.put(JSONObject().apply {
             put("role", "system")
@@ -227,9 +290,9 @@ object DesktopAgent {
                 "content",
                 buildSystemPrompt(
                     settings, sessionPrompt, effectiveMode,
-                    PlanTasks.latestFrom(
-                        history.filter { it.role == "assistant" }.map { it.content }
-                    )
+                    PlanTasks.resumePrompt(history.map { it.role to it.content }),
+                    history.lastOrNull { it.role == "user" }?.content.orEmpty(),
+                    PlanTasks.latestForUi(history.map { it.content })
                 )
             )
         })
@@ -255,19 +318,27 @@ object DesktopAgent {
             })
         }
 
-        // 「立即压缩」：面板请求后本轮把预算临时收紧一半，强制压缩一次。
+        // 压缩触发：按上一轮实际用量提前收紧预算，而不是等塞满才压。
+        // 「立即压缩」是用户手动强制，优先级最高。
         val forceCompact = ContextUsageStore.consumeCompactRequest()
-        val effectiveBudgetK = if (forceCompact) {
-            val base = if (settings.contextTokenBudgetK > 0) settings.contextTokenBudgetK else 64
-            (base * 0.5).toInt().coerceAtLeast(8)
-        } else settings.contextTokenBudgetK
-        val truncated = truncateHistory(current, settings.maxTurns, effectiveBudgetK, settings)
+        val compactDecision = CompactionPolicy.decide(
+            settings.contextTokenBudgetK, ContextUsageStore.current().ratio, forceCompact
+        )
+        if (compactDecision.reason.isNotBlank()) DesktopLogger.info("Agent", "[压缩] ${compactDecision.reason}")
+        val truncated = truncateHistory(
+            current, settings.maxTurns, compactDecision.effectiveBudgetK, settings,
+            compactDecision.trigger
+        )
         buildHistoryMessages(truncated, messages, settings, supportsVision)
 
         // 跨轮次累积"已加载工具"
         // 并行工具分支里多个 async 共享这些容器；普通 LinkedHashMap/HashSet 在
         // 遍历 keys 时被另一协程 put 会抛 ConcurrentModificationException。
-        val loadedToolNames: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val loadedToolNames = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+        // 真实 token 用量：OpenAI 兼容流式默认不返回 usage，需要显式请求。
+        // 部分中转/本地模型不认 stream_options 会 400，命中后本会话自动降级不再发送。
+        var requestStreamUsage = true
 
         // 失败计数 同一工具同一参数连续失败 3 次则中断（与手机端 Agent.kt 一致）。
         // 签名忽略翻页/数量类参数，避免模型只改 limit/offset 就绕过计数。
@@ -293,6 +364,26 @@ object DesktopAgent {
             // 会在这里抛出 CancellationException，立即终止循环，不再继续请求/调工具。
             currentCoroutineContext().ensureActive()
 
+            // 排队的用户补充消息：在上一轮回答完成后立即注入，让 AI 在本轮就能看到。
+            // 关键：队列消息要等的是“这一轮回答”，不是整个 runTurn（几十轮工具循环）。
+            // 第一轮不注入——用户本轮消息已在 history 里，无需重复。
+            if (loopIndex > 0 && takeQueuedUserMessage != null) {
+                val q = takeQueuedUserMessage.invoke()
+                if (q != null) {
+                    val userMsg = DesktopMessage(
+                        role = "user", content = q.first, imagePaths = q.second,
+                        timestamp = System.currentTimeMillis()
+                    )
+                    current = current + userMsg
+                    messages.put(buildMessageObject(userMsg, settings, supportsVision))
+                    onUpdate(current)
+                    // 立即落盘并清空流式缓冲：排队消息必须马上可见、可追溯，
+                    // 否则用户从历史会话打开时看不到自己中途发的这条消息。
+                    onStreamCommit()
+                    DesktopLogger.info("Agent", "[队列] 注入排队的用户消息：${q.first.take(40)}")
+                }
+            }
+
             onThinking(if (loopIndex == 0) "思考中…" else "继续思考…")
 
             // 每轮重建 tools（loadedToolNames 会变化）
@@ -303,12 +394,54 @@ object DesktopAgent {
             }
 
             // 上报本轮上下文用量（输入区右下角面板订阅这个值）。
-            ContextUsageStore.report(
-                ContextUsageMeter.measure(
-                    messages = messages,
-                    tools = tools,
-                    budgetK = settings.contextTokenBudgetK,
-                    sessionId = ""
+            val measured = ContextUsageMeter.measure(
+                messages = messages,
+                tools = tools,
+                budgetK = settings.contextTokenBudgetK,
+                sessionId = sessionId
+            )
+            ContextUsageStore.report(measured)
+
+            // 上下文回溯埋点：本轮到底注入了哪些段、加载了哪些工具、丢了什么。
+            ContextTraceStore.report(
+                ContextTrace(
+                    sessionId = sessionId,
+                    atMillis = System.currentTimeMillis(),
+                    loopIndex = loopIndex,
+                    entries = listOf(
+                        ContextTraceEntry(
+                            "系统提示词", "system",
+                            messages.optJSONObject(0)?.optString("content", "")?.length ?: 0,
+                            measured.systemTokens,
+                            messages.optJSONObject(0)?.optString("content", "")?.take(80).orEmpty()
+                        ),
+                        ContextTraceEntry(
+                            "工具定义", "tools",
+                            tools.toString().length,
+                            measured.toolsTokens + measured.connectorTokens + measured.skillTokens,
+                            "核心工具 + 本轮已加载 ${loadedToolNames.size} 个"
+                        ),
+                        ContextTraceEntry(
+                            "对话消息", "messages",
+                            (0 until messages.length()).sumOf { i ->
+                                messages.optJSONObject(i)?.optString("content", "")?.length ?: 0
+                            },
+                            measured.messagesTokens,
+                            "共 ${messages.length()} 条消息"
+                        )
+                    ),
+                    loadedTools = loadedToolNames.sorted(),
+                    dropped = buildList {
+                        if (conversationDigest.isNotBlank()) {
+                            add("轮次截断的旧对话已压成 ${conversationDigest.length} 字摘要回注")
+                        }
+                        val c = ContextUsageStore.lastCompaction.value
+                        if (c.compacted) add("工具过程压缩，省 ${c.savedChars} 字符")
+                    },
+                    estimated = ApiTokenUsage(
+                        estimateMessagesTokens(messages), 0,
+                        estimateMessagesTokens(messages), "estimate"
+                    )
                 )
             )
 
@@ -363,6 +496,12 @@ object DesktopAgent {
                 } else {
                     applyDisableThinking(body, profile)
                 }
+                // 让服务端在流末尾回一个 usage-only chunk，拿到真实 token 而非估算。
+                if (requestStreamUsage) {
+                    body.put("stream_options", JSONObject().put("include_usage", true))
+                } else {
+                    body.remove("stream_options")
+                }
             }
 
             val requestBuilder = Request.Builder()
@@ -400,6 +539,16 @@ object DesktopAgent {
                 } catch (e: Exception) {
                     DesktopLogger.error("Agent", "读取错误响应体失败：${e.message}")
                     ""
+                }
+                // 部分中转/本地模型不认 stream_options，直接 400，且错误体往往只写
+                // "Invalid parameter" 不带字段名，靠文案匹配会漏判导致一直 400。
+                // 改为首次 400 就无条件去掉该字段重跑一轮；若仍 400，
+                // requestStreamUsage 已置 false，下一轮会走正常报错分支，不会死循环。
+                if (response.code == 400 && requestStreamUsage && !isAnthropic) {
+                    requestStreamUsage = false
+                    DesktopLogger.warn("Agent", "当前接口不支持 stream_options，已降级；本会话改用估算用量")
+                    onThinking("接口不支持精确用量统计，已自动降级并重试…")
+                    return@repeat
                 }
                 DesktopLogger.error("Agent", "API 错误 ${response.code}：${errStr.take(200)}")
                 onThinking("")
@@ -458,6 +607,12 @@ object DesktopAgent {
                             }
                             toolCalls = parsed.toolCalls
                             finishReason = parsed.finishReason
+                            // 真实 usage 到手就替换估算，并推到回溯面板。
+                            parsed.apiUsage?.let { u ->
+                                ContextTraceStore.noteApiUsage(
+                                    sessionId, u.promptTokens, u.completionTokens, u.protocol
+                                )
+                            }
                         }
                     } finally {
                         handle?.dispose()
@@ -484,7 +639,10 @@ object DesktopAgent {
                 // 硬推进：清单还有未完成项时，系统不允许本轮结束，
                 // 追加进度消息让模型继续执行下一项（不依赖模型自律）。
                 val openTasks = PlanTasks.parse(final)
-                if (PlanTasks.hasPending(openTasks) &&
+                val hasOpen = PlanTasks.hasPending(openTasks)
+                // 模型在请示 / 缺信息时即使带了清单也不能续跑，否则会吞掉请示。
+                val waitingForUser = PlanTasks.isWaitingForUser(final)
+                if (hasOpen && !waitingForUser &&
                     planContinueCount < PlanTasks.MAX_AUTO_CONTINUE &&
                     loopIndex < maxLoops - 1
                 ) {
@@ -508,8 +666,16 @@ object DesktopAgent {
                     return@repeat
                 }
 
+                // 达上限但仍有未完成项：必须让用户知道，不能静默当成功结束。
+                if (hasOpen && !waitingForUser) {
+                    onThinking(
+                        "任务清单还有未完成项，但已达到自动续跑上限（${PlanTasks.MAX_AUTO_CONTINUE} 次）。" +
+                            "已停止自动推进，你可以回复「继续」接着做。"
+                    )
+                }
+
                 // 硬约束：本轮真干了活却没写日记，系统拦一次让模型补上。
-                if (!diaryWritten && !diaryNudged && workToolCalls >= 2 && loopIndex < maxLoops - 1) {
+                if (!diaryWritten && !diaryNudged && workToolCalls >= 1) {
                     diaryNudged = true
                     messages.put(JSONObject().apply {
                         put("role", "assistant")
@@ -624,7 +790,11 @@ object DesktopAgent {
             //   - 只要本轮含元工具，就整体串行（保守，避免竞态）；
             //   - 否则并行执行，UI 更新仍按原顺序串行，保证展示顺序稳定。
             val sortedCalls = toolCalls.toSortedMap().toList()
-            val hasMetaTool = sortedCalls.any { it.second.name == "tool_search" || it.second.name == "tool_load" }
+            val hasMetaTool = sortedCalls.any {
+                it.second.name == "tool_search" || it.second.name == "tool_load" ||
+                    it.second.name == "reexecute" ||
+                    it.second.name == AskUserContract.TOOL_NAME
+            }
 
             // 先按顺序把 tool_call 占位消息推给 UI（保持展示顺序）
             // 并行可见性 并行批次给同批调用写同一个 parallelGroup，
@@ -674,7 +844,8 @@ object DesktopAgent {
                     val r = runOneTool(
                         acc.name, argsJson, settings, loadedToolNames,
                         toolRepeatStreak, lastToolSig,
-                        toolsEnabled = effectiveMode.toolsEnabled
+                        toolsEnabled = effectiveMode.toolsEnabled,
+                        messages = messages
                     )
                     lastToolSig = try {
                         toolSignature(acc.name, JSONObject(argsJson.ifBlank { "{}" }))
@@ -704,7 +875,8 @@ object DesktopAgent {
                                 runOneTool(
                                     acc.name, acc.arguments.toString(), settings, loadedToolNames,
                                     toolRepeatStreak, lastToolSig,
-                                    toolsEnabled = effectiveMode.toolsEnabled
+                                    toolsEnabled = effectiveMode.toolsEnabled,
+                                    messages = messages
                                 )
                             } catch (ce: CancellationException) {
                                 throw ce
@@ -913,7 +1085,8 @@ object DesktopAgent {
         history: List<DesktopMessage>,
         maxTurns: Int,
         budgetKTokens: Int,
-        settings: DesktopSettings
+        settings: DesktopSettings,
+        compactionTrigger: String = "budget"
     ): List<DesktopMessage> {
         if (history.isEmpty()) return history
         if (maxTurns <= 0) return history
@@ -933,7 +1106,7 @@ object DesktopAgent {
         )
         // token 预算二次裁剪 见 trimByTokenBudget
         val byTurns = if (startIdx <= 0) history else history.subList(startIdx, history.size)
-        return trimByTokenBudget(byTurns, budgetKTokens, settings)
+        return trimByTokenBudget(byTurns, budgetKTokens, settings, compactionTrigger)
     }
 
 
@@ -950,7 +1123,8 @@ object DesktopAgent {
     private suspend fun trimByTokenBudget(
         history: List<DesktopMessage>,
         budgetKTokens: Int,
-        settings: DesktopSettings
+        settings: DesktopSettings,
+        compactionTrigger: String = "budget"
     ): List<DesktopMessage> {
         val budget = budgetKTokens * 1000
         if (budget <= 0) return history
@@ -977,6 +1151,18 @@ object DesktopAgent {
             digestProvider = { texts -> llmCompact(settings, texts) }
         )
         ContextUsageStore.noteCompaction(trimmed.compacted, trimmed.compactedChars)
+        // 完整压缩记录给面板展开用：省了多少、压成了什么、为什么触发。
+        if (trimmed.compacted) {
+            ContextTraceStore.noteCompaction(
+                CompactionRecord(
+                    summary = trimmed.digest,
+                    savedChars = trimmed.compactedChars,
+                    source = "tool_process",
+                    trigger = compactionTrigger,
+                    atMillis = System.currentTimeMillis()
+                )
+            )
+        }
         return trimmed.kept
     }
 
@@ -1022,56 +1208,31 @@ object DesktopAgent {
         }
     }
 
-    private var lastLlmCompactAt = 0L
+    // 压缩模型链路已下沉到 shared CompactAgent.Flow（原本与手机端逐行重复的 ~70 行）。
+    // 这里只保留桌面特有的平台差异：currentProfile / 压缩模型选择 / ApiKeyResolver 解 Key，
+    // 然后把解析好的连接参数交给共享 Flow，日志接本端 DesktopLogger。
+    private val compactFlow = net.xinkong.furagent.shared.util.CompactAgent.Flow()
 
     private suspend fun llmCompact(settings: DesktopSettings, texts: List<String>): String {
-        if (texts.isEmpty()) return ""
-        val totalChars = texts.sumOf { it.length }
-        if (totalChars < 1200) return ContextCompactor.digest(texts)
-
-        val main = settings.currentProfile() ?: return ContextCompactor.digest(texts)
+        val main = settings.currentProfile()
         // 压缩走用户指定的压缩模型（或摘要模型），不抢主对话的贵模型额度
-        val profile = compactProfileFor(settings, main)
-        if (profile.baseUrl.isBlank()) return ContextCompactor.digest(texts)
+        val profile = if (main != null) compactProfileFor(settings, main) else null
+        if (profile == null || profile.baseUrl.isBlank()) {
+            return net.xinkong.furagent.shared.util.ContextCompactor.digest(texts)
+        }
         val keyResult = ApiKeyResolver.resolve(settings, profile)
         if (keyResult !is ApiKeyResolver.Result.Found) {
             DesktopLogger.warn("Agent", "[压缩] 取不到 API Key，本轮用抽取式摘要")
-            return ContextCompactor.digest(texts)
+            return net.xinkong.furagent.shared.util.ContextCompactor.digest(texts)
         }
-
-        val now = System.currentTimeMillis()
-        if (now - lastLlmCompactAt < 60_000L) {
-            DesktopLogger.debug("Agent", "[压缩] 距上次模型压缩不足 60s，本轮用抽取式摘要")
-            return ContextCompactor.digest(texts)
-        }
-        lastLlmCompactAt = now
-
-        val cfg = OneShotConfig(
-            baseUrl = profile.baseUrl,
-            apiKey = keyResult.key,
-            model = profile.model,
-            protocol = profile.protocol,
-            maxTokens = 1600,
-            temperature = 0.2,
-            timeoutSeconds = 60
+        return compactFlow.llmCompact(
+            connection = net.xinkong.furagent.shared.util.CompactAgent.Connection(
+                baseUrl = profile.baseUrl, apiKey = keyResult.key,
+                model = profile.model, protocol = profile.protocol, name = profile.name
+            ),
+            texts = texts,
+            onLog = { msg -> DesktopLogger.info("Agent", msg) }
         )
-        DesktopLogger.info("Agent", "[压缩] 用模型压缩 ${texts.size} 条旧记录（$totalChars 字）…")
-        val out = LlmOneShot.complete(cfg, ContextCompactor.SYSTEM_PROMPT, buildCompactUserPrompt(texts))
-        if (out.isNullOrBlank()) {
-            DesktopLogger.warn("Agent", "[压缩] 模型未返回内容，退回抽取式摘要")
-            return ContextCompactor.digest(texts)
-        }
-        DesktopLogger.info("Agent", "[压缩] 模型摘要 ${out.length} 字")
-        return ContextCompactor.summarize(texts) { _, _ -> out }
-    }
-
-    private fun buildCompactUserPrompt(texts: List<String>): String = buildString {
-        appendLine("下面是需要压缩的旧交互记录，请按要求输出四段式事实摘要。")
-        appendLine()
-        texts.forEachIndexed { i, t ->
-            appendLine("--- 记录 ${i + 1} ---")
-            appendLine(if (t.length > 1500) t.take(1000) + "\n…（略）…\n" + t.takeLast(500) else t)
-        }
     }
 
     private fun buildHistoryMessages(
@@ -1170,8 +1331,7 @@ object DesktopAgent {
                         // 合并进去。OpenAI 协议虽不报错但浪费 token；Anthropic 严格交替会 400。
                         val last = if (messages.length() > 0) messages.optJSONObject(messages.length() - 1) else null
                         if (last != null && last.optString("role") == "user") {
-                            val prev = last.opt("content")
-                            when (prev) {
+                            when (val prev = last.opt("content")) {
                                 is String -> last.put("content", prev + "\n\n" + notice)
                                 is JSONArray -> prev.put(JSONObject().apply {
                                     put("type", "text")
@@ -1231,7 +1391,7 @@ object DesktopAgent {
     // 旧实现用 ConcurrentHashMap + "size > 100 就 clear()"，会在 101 张时全部失效，
     // 导致后续任何请求都要重新读盘 + 压缩 + base64。
     // 用 synchronized 包装访问（LinkedHashMap 非线程安全）。
-    private val dataUrlCache = object : java.util.LinkedHashMap<String, String>(16, 0.75f, true) {
+    private val dataUrlCache = object : LinkedHashMap<String, String>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>): Boolean = size > 100
     }
 
@@ -1445,7 +1605,9 @@ object DesktopAgent {
         repeatStreak: MutableMap<String, Int>? = null,
         lastSig: String? = null,
         /** 本轮工作模式是否允许执行工具，由 runTurn 的自动判定结果下发。 */
-        toolsEnabled: Boolean = true
+        toolsEnabled: Boolean = true,
+        /** 发给模型的 messages（含历史 tool_calls），供 reexecute 取回原始参数。 */
+        messages: JSONArray
     ): ToolResult {
         // 重复调用拦截：同签名连续 N 次直接不执行，返回纠正提示。
         //
@@ -1525,6 +1687,32 @@ object DesktopAgent {
                     }
                 }
             }
+            "reexecute" -> {
+                val args = try { JSONObject(argsJson) } catch (_: Exception) { JSONObject() }
+                val resolved = ToolReplay.resolve(messages, args)
+                if (!resolved.ok) {
+                    ToolResult.fail(resolved.error ?: "无法重放工具调用")
+                } else {
+                    val target = resolved.resolved!!
+                    DesktopLogger.info("Agent", "reexecute 重放 ${target.name}(${target.callId})")
+                    // 递归走正常执行路径；目标不是 reexecute 自身（resolve 已排除），不会成环。
+                    runOneTool(
+                        target.name, target.arguments.toString(), settings, loadedToolNames,
+                        repeatStreak, lastSig, toolsEnabled, messages
+                    )
+                }
+            }
+            AskUserContract.TOOL_NAME -> {
+                val args = try { JSONObject(argsJson) } catch (_: Exception) { JSONObject() }
+                val parsed = AskUserContract.parse(args)
+                val req = parsed.request
+                if (req == null) {
+                    ToolResult.fail(parsed.error ?: "ask_user 参数错误")
+                } else {
+                    val choice = DesktopAskUserBroker.ask(req)
+                    ToolResult.ok(AskUserContract.answerText(req.question, choice))
+                }
+            }
             else -> executeTool(name, argsJson, settings, toolsEnabled)
         }
     }
@@ -1580,28 +1768,76 @@ object DesktopAgent {
         settings: DesktopSettings,
         sessionPrompt: String = "",
         effectiveMode: WorkMode = WorkMode.AGENT,
-        plan: List<PlanTasks.Task> = emptyList()
+        planPrompt: String = "",
+        query: String = "",
+        tasks: List<PlanTasks.Task> = emptyList()
     ): String {
         // 时间戳只到天
         val now = DateFormats.formatDate()
         val os = "${System.getProperty("os.name")} ${System.getProperty("os.version")} (${System.getProperty("os.arch")})"
 
-        val base = if (settings.systemPromptMode == "replace" && settings.systemPromptFull.isNotBlank()) {
-            settings.systemPromptFull
-                .replace("{TIME}", now)
-                .replace("{OS}", os)
-        } else {
-            SYSTEM_PROMPT
-                .replace("{TIME}", now)
-                .replace("{OS}", os)
+        // 变量统一走共享 PromptVariables（与手机端/自定义模板同一套）：
+        // {TIME}/{OS}/{PATHS}/{LANGUAGE}/{LANGUAGE_INSTRUCTION}/{APP_NAME}
+        val pv = net.xinkong.furagent.shared.memory.PromptVariables
+        val fill: net.xinkong.furagent.shared.memory.PromptVariables.Builder.() -> Unit = {
+            time(now); os(os); paths("本机文件"); appName("FurAgent"); language()
         }
-
-        var prompt = base
+        val base = pv.render(
+            if (settings.systemPromptMode == "replace" && settings.systemPromptFull.isNotBlank())
+                settings.systemPromptFull else SYSTEM_PROMPT,
+            fill
+        )
+        // 回答语言指令：按系统语言中文/英文，未匹配回退中文；末尾追加确保生效。
+        var prompt = base + "\n\n" + pv.languageInstruction()
 
         // 记忆留在 system（遵循度敏感）；环境信息已挪到首条 user 消息，
         // 见 chat() 里的 envSection 处理，此处不再拼接。
-        val mem = MemoryStore.toPromptString()
+        // 按本轮问题检索，而不是固定注入最近 20 条记忆。
+        val mem = MemoryStore.toPromptString(query = query)
         if (mem.isNotBlank()) prompt = "$prompt\n\n$mem"
+        val kbPrompt = try {
+            net.xinkong.furagent.shared.knowledge.KnowledgeTools.renderForPrompt(
+                DesktopPaths.dataDir(), query
+            )
+        } catch (_: Exception) {
+            ""
+        }
+        if (kbPrompt.isNotBlank()) prompt = "$prompt\n\n$kbPrompt"
+        // 稳定画像：每轮常驻，优先级高于「检索命中的碎片」。没有画像时为空串。
+        val profilePrompt = try {
+            net.xinkong.furagent.shared.profile.UserProfile.renderForPrompt(DesktopPaths.dataDir())
+        } catch (_: Exception) {
+            ""
+        }
+        if (profilePrompt.isNotBlank()) prompt = "$prompt\n\n$profilePrompt"
+        // 记忆地图：一行一个主题，补上「检索看不到全貌」的盲区。
+        // 桌面端与移动端各自基于本地 memory.json 重建；地图是派生物，不需要跨端同步。
+        // 顺序与移动端一致（清单 order 70 → 80）：先给全貌，再给此刻的项目细节。
+        val digestPrompt = try {
+            net.xinkong.furagent.shared.memory.MemoryDigest.maybeRebuild(DesktopPaths.dataDir())
+            net.xinkong.furagent.shared.memory.MemoryDigest.renderForPrompt(DesktopPaths.dataDir())
+        } catch (_: Exception) {
+            ""
+        }
+        if (digestPrompt.isNotBlank()) prompt = "$prompt\n\n$digestPrompt"
+        // 项目/任务画像（工作记忆层）：只描述此刻，1 小时 TTL 自动过期。
+        val projectPrompt = try {
+            net.xinkong.furagent.shared.profile.ProjectProfile.renderForPrompt(
+                DesktopPaths.dataDir(), tasks
+            )
+        } catch (_: Exception) {
+            ""
+        }
+        if (projectPrompt.isNotBlank()) prompt = "$prompt\n\n$projectPrompt"
+        // 程序性记忆：找一条最接近的已知执行路径作为参考。
+        // 桌面端只消费不采集——采集在移动端完成，经配置包同步过来。
+        val pathPrompt = try {
+            net.xinkong.furagent.shared.playbook.Playbook
+                .renderForPrompt(DesktopPaths.dataDir(), query)
+        } catch (_: Exception) {
+            ""
+        }
+        if (pathPrompt.isNotBlank()) prompt = "$prompt\n\n$pathPrompt"
 
         if (settings.disabledTools.isNotEmpty()) {
             prompt += "\n\n以下工具已被用户禁用，禁止调用：${settings.disabledTools.joinToString(", ")}"
@@ -1624,14 +1860,23 @@ object DesktopAgent {
         // 任务规划交给 AI 自己判断：注入执行规范 + 回注上一轮未完成的清单进度。
         if (effectiveMode.toolsEnabled) {
             prompt += "\n\n" + PlanTasks.PROTOCOL
-            if (plan.isNotEmpty()) prompt += "\n\n" + PlanTasks.toPrompt(plan)
+            prompt += "\n\n【MCP 服务器管理】接入 / 查看 / 更新 / 删除 / 测试 MCP 服务器时，直接调用 mcp_manage（op=${McpManageContract.OPS_TEXT}），不要读取或编辑 mcp.json，也不要让用户去设置页。改已有服务器先 op=get 拿完整配置（敏感值已遮盖），再用 op=update 只传要改的字段；接入后 op=test 验证，用 op=list_tools 看已发现工具；要调用 mcp__ 工具先用 tool_search / tool_load 加载。"
+            if ("config_sync" !in settings.disabledTools) {
+                prompt += "\n\n【双端配置同步】用户要求把记忆 / 日记 / 知识库资料 / 脚本 / MCP 配置在手机与电脑之间同步时，用 config_sync：本端 op=export 生成配置包，通过 pc / phone_send_file 等文件通道发到另一端，另一端先 op=preview 再 op=import(confirm=true)。config_sync 不在常驻工具里，先用 tool_search 加载它的完整定义。"
+            }
+            if (planPrompt.isNotBlank()) prompt += "\n\n" + planPrompt
+            if ("kb_search" !in settings.disabledTools) {
+                prompt += "\n\n【知识库检索】涉及用户过往偏好、项目约定、历史决策、以前做过的事、上次做到哪、或已导入资料里的内容时，先调用 kb_search（传 query）检索再回答，不要凭印象猜，也不要只翻最近几条记忆；回答时说明依据来自哪条记忆/日记/资料。检索结果会标注「词面 / 语义 / 词面+语义」，语义命中说明字面不重合但意思接近，可以采信但要在回答里说明推断依据。需要把外部资料长期沉淀进知识库时，用 kb 工具 op=add / op=add_file（kb 不在常驻工具里，先用 tool_search 加载它的完整定义）。用户说「语义搜不到」「开了向量检索没效果」时，用 kb 的 op=stats 看向量条数、op=test_embedding 测连通、op=configure 改配置。"
+            }
+            // 用户画像：system 里可能有一段「关于用户」，用它调整称呼与沟通方式。
+            prompt += "\n\n【用户画像】如果 system 里带有「【关于用户 · 稳定画像】」，那是从长期记忆与工作日记归纳出的稳定信息（称呼、技术背景、偏好、沟通风格、禁忌）。据此调整称呼与表达方式，不要重复追问画像里已经写明的事；但画像可能滞后，与用户当前说法冲突时一律以用户最新说法为准，并顺手用 memory 工具更新过时条目。"
 
             // 工作日记：写入规范 + 最近两天日记回注，让跨天任务能接上进度。
             // 用户禁用 diary 工具后不再注入，避免要求 AI 调用不存在的工具。
             if ("diary" !in settings.disabledTools) {
                 prompt += "\n\n" + DiaryProtocol.RULES
                 val recentDiary = try {
-                    DiaryStore.recentForPrompt(DesktopPaths.rootDir())
+                    DiaryStore.recentForPrompt(DesktopPaths.dataDir())
                 } catch (_: Exception) {
                     ""
                 }

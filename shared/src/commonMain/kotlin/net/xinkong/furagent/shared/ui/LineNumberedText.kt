@@ -1,13 +1,7 @@
 package net.xinkong.furagent.shared.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -108,7 +102,7 @@ fun LineNumberedTextViewer(
             if (lines.isEmpty()) {
                 item(key = "empty_hint") {
                     Text(
-                        text = "（空文件）",
+                        text = net.xinkong.furagent.shared.i18n.Localization.t("ui.empty_file"),
                         fontSize = 12.sp,
                         color = lineNumberColor,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)

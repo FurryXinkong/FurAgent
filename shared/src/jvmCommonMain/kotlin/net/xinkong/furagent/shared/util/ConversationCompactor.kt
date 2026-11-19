@@ -131,7 +131,9 @@ object ConversationCompactor {
         }
         val first = s.lineSequence().firstOrNull()?.trim().orEmpty()
         if (first.length < 24 &&
-            (first.startsWith("好的") || first.startsWith("以下") || first.endsWith("："))
+            (first.startsWith("好的") || first.startsWith("以下") || first.endsWith("：") ||
+                first.startsWith("Sure", ignoreCase = true) || first.startsWith("Here is", ignoreCase = true) ||
+                first.startsWith("Okay", ignoreCase = true) || first.endsWith(":"))
         ) {
             s = s.lineSequence().drop(1).joinToString("\n").trim()
         }

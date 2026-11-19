@@ -1,14 +1,19 @@
 package net.xinkong.furagent.shared.util
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * 一次性（非流式）模型调用。
@@ -61,15 +66,15 @@ object LlmOneShot {
     ): String? {
         if (!cfg.usable) return null
         return try {
-            withContext(Dispatchers.IO) { runBlockingCall(cfg, system, user) }
-        } catch (e: kotlinx.coroutines.CancellationException) {
+            runBlockingCall(cfg, system, user)
+        } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             null
         }
     }
 
-    private fun runBlockingCall(cfg: OneShotConfig, system: String, user: String): String? {
+    private suspend fun runBlockingCall(cfg: OneShotConfig, system: String, user: String): String? {
         val isAnthropic = ApiProtocol.normalize(cfg.protocol) == ApiProtocol.ANTHROPIC
         val messages = JSONArray().apply {
             if (system.isNotBlank()) put(JSONObject().apply {
@@ -116,9 +121,25 @@ object LlmOneShot {
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        client.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val text = resp.body.string()
+        // 关键：OkHttp execute() 是阻塞调用，协程取消不会中断它。
+        // 用 suspendCancellableCoroutine 包装，取消时主动 call.cancel()——
+        // 否则画像刷新/会话压缩的同步补全会卡到超时（60s），期间用户点停止完全无响应，
+        // 且这些前置阶段在 repeat 循环之前、没有任何 onThinking，表现为"AI 死了/变瞎子"。
+        val call = client.newCall(request)
+        val resp = withContext(Dispatchers.IO) {
+            suspendCancellableCoroutine<Response> { cont ->
+                cont.invokeOnCancellation { call.cancel() }
+                try {
+                    val r = call.execute()
+                    if (cont.isActive) cont.resume(r) else r.close()
+                } catch (e: Throwable) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+            }
+        }
+        return resp.use { r ->
+            if (!r.isSuccessful) return null
+            val text = withContext(Dispatchers.IO) { r.body.string() }
             val content = if (isAnthropic) {
                 AnthropicCompat.parseNonStreamResponse(text).first
             } else {
@@ -127,7 +148,7 @@ object LlmOneShot {
                 val c = msg?.optString("content", "").orEmpty()
                 if (c.isBlank()) msg?.optString("reasoning_content", "").orEmpty() else c
             }
-            return content.trim().ifBlank { null }
+            content.trim().ifBlank { null }
         }
     }
 }

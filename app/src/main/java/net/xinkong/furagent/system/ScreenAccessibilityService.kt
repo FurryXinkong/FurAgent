@@ -506,6 +506,9 @@ class ScreenAccessibilityService : AccessibilityService() {
         if (query.resourceId.isNotBlank()) {
             if (!node.resourceId.contains(query.resourceId, ignoreCase = true)) return false
         }
+        if (query.packageName.isNotBlank()) {
+            if (!node.packageName.equals(query.packageName, ignoreCase = true)) return false
+        }
         query.clickable?.let { if (node.clickable != it) return false }
         query.editable?.let { if (node.editable != it) return false }
         query.scrollable?.let { if (node.scrollable != it) return false }

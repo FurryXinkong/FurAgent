@@ -6,7 +6,9 @@ import android.os.Looper
 import androidx.core.content.edit
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.shared.SecretCodec
+import net.xinkong.furagent.shared.backup.FullBackup
 import net.xinkong.furagent.shared.util.DateFormats
+import net.xinkong.furagent.tools.AndroidPaths
 import net.xinkong.furagent.tools.SDCARD_PATH
 import org.json.JSONArray
 import org.json.JSONObject
@@ -250,7 +252,7 @@ object SessionStore {
                     out.add(
                         SessionMeta(
                             id = o.optString("id", ""),
-                            title = o.optString("title", "新会话"),
+                            title = o.optString("title", net.xinkong.furagent.shared.i18n.Localization.t("session.new_chat")),
                             createdAt = o.optLong("createdAt"),
                             updatedAt = o.optLong("updatedAt"),
                             messageCount = o.optInt("messageCount", 0),
@@ -303,7 +305,7 @@ object SessionStore {
             }
             Session(
                 id = o.optString("id", id),
-                title = o.optString("title", "新会话"),
+                title = o.optString("title", net.xinkong.furagent.shared.i18n.Localization.t("session.new_chat")),
                 createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                 updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
                 parentId = o.optString("parentId", "").takeIf { it.isNotBlank() },
@@ -509,6 +511,10 @@ object SessionStore {
             pendingSessionSaves.remove(id)
             sessionFile(context, id).delete()
             removeIndexEntry(context, id)
+            // 会话删了，它的摘要记忆也必须一起删，否则 memory.json 里
+            // 会永久留着一段已经没有来源会话的「用户偏好/结论」。
+            // 桌面端一直有这一步，移动端漏了——这是两端行为不一致的真实 bug。
+            MemoryStore.removeBySessionId(context, id)
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
@@ -738,7 +744,7 @@ object SessionStore {
                         if (id.isBlank()) continue
                         map[id] = JSONObject().apply {
                             put("id", id)
-                            put("title", o.optString("title", "新会话"))
+                            put("title", o.optString("title", net.xinkong.furagent.shared.i18n.Localization.t("session.new_chat")))
                             put("createdAt", o.optLong("createdAt"))
                             put("updatedAt", o.optLong("updatedAt"))
                             put("messageCount", o.optJSONArray("messages")?.length() ?: 0)
@@ -790,6 +796,317 @@ object SessionStore {
         }
     }
 
+
+    /** 需要纳入全量备份的所有 SharedPreferences 名字。新增 SP 时在这里加一行即可。 */
+    private val BACKUP_PREFS = listOf("FurAgentPrefs", "FurAgentEnv", "session_drafts", "notification_sync")
+
+    /**
+     * 手机端全量备份 v3：包含任何数据。
+     * - settings：用 prefs.all 通用遍历每个 SP 的全部键值 —— 新增设置项自动进包，不再手抄字段；
+     * - files：递归收集 filesDir 下所有文本文件（配置/日记/知识库/脚本/MCP/定时任务/…）；
+     * - sessions / memory：沿用结构化序列化。
+     */
+    fun exportFull(context: Context): File? {
+        return try {
+            val exportDir = File(SDCARD_PATH, "FurAgent/backup")
+            if (!exportDir.exists()) exportDir.mkdirs()
+            val ts = DateFormats.formatFileTsNoMs()
+            val file = File(exportDir, "full_backup_$ts.json")
+
+            // 1) 全部 SP 键值对（值类型原样保留：String/Boolean/Int/Long/Float/Set）
+            val settingsObj = JSONObject()
+            BACKUP_PREFS.forEach { name ->
+                val p = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+                val obj = JSONObject()
+                p.all.forEach { (k, v) ->
+                    when (v) {
+                        is Set<*> -> obj.put(k, JSONArray().apply { v.forEach { put(it.toString()) } })
+                        is String, is Boolean, is Int, is Long, is Float, is Double -> obj.put(k, v)
+                        else -> obj.put(k, v.toString())
+                    }
+                }
+                settingsObj.put(name, obj)
+            }
+
+            // 2) 递归收集 filesDir 下文本文件
+            val files = mutableMapOf<String, String>()
+            val excludeTopDirs = setOf("sessions", "imported_images", "full_backup", "cache")
+            val textExt = setOf("json", "md", "txt", "py", "yaml", "yml", "config")
+            fun walk(dir: File, relPrefix: String) {
+                val children = dir.listFiles() ?: return
+                for (f in children) {
+                    if (f.isDirectory) {
+                        if (relPrefix.isEmpty() && f.name in excludeTopDirs) continue
+                        walk(f, if (relPrefix.isEmpty()) f.name else "$relPrefix/${f.name}")
+                    } else {
+                        val ext = f.name.substringAfterLast('.', "").lowercase()
+                        if (ext !in textExt) continue
+                        val rel = if (relPrefix.isEmpty()) f.name else "$relPrefix/${f.name}"
+                        if (rel == "memory.json") continue
+                        try {
+                            files[rel] = f.readText(Charsets.UTF_8)
+                        } catch (e: Exception) {
+                            AgentLogger.log("Backup", "跳过不可读文件 $rel：${e.message}")
+                        }
+                    }
+                }
+            }
+            walk(context.filesDir, "")
+
+            // 2b) 自定义脚本在外部存储 /sdcard/FurAgent/scripts（AndroidPaths），
+            //     不在 filesDir——必须单独收集，否则全量备份永远丢脚本。
+            val scriptsDir = AndroidPaths.scriptsDir(context)
+            if (scriptsDir.isDirectory) {
+                (scriptsDir.listFiles() ?: emptyArray())
+                    .filter { it.isFile && (it.name.endsWith(".py") || it.name.endsWith(".config.json")) }
+                    .sortedBy { it.name }
+                    .forEach { f ->
+                        try {
+                            val text = f.readText(Charsets.UTF_8)
+                            if (text.isNotBlank()) files["scripts/${f.name}"] = text
+                        } catch (e: Exception) {
+                            AgentLogger.log("Backup", "跳过不可读脚本 ${f.name}：${e.message}")
+                        }
+                    }
+            }
+
+            // 3) sessions 结构化（含图片 base64）
+            val sessionsArr = JSONArray()
+            list(context).forEach { meta ->
+                val s = load(context, meta.id) ?: return@forEach
+                sessionsArr.put(JSONObject().apply {
+                    put("id", s.id)
+                    put("title", s.title)
+                    put("createdAt", s.createdAt)
+                    put("updatedAt", s.updatedAt)
+                    put("parentId", s.parentId ?: "")
+                    put("systemPrompt", s.systemPrompt ?: "")
+                    put("titleLocked", s.titleLocked ?: false)
+                    put("messages", JSONArray().apply {
+                        s.messages.forEach { m ->
+                            put(net.xinkong.furagent.shared.data.SessionCodec.messageToJsonWithImages(
+                                m = m,
+                                maxImageBytes = MAX_EXPORT_IMAGE_BYTES,
+                                encodeBase64 = { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) }
+                            ))
+                        }
+                    })
+                })
+            }
+
+            // 4) memory 全字段
+            val memoryArr = net.xinkong.furagent.shared.memory.MemoryBackup
+                .toJsonArray(MemoryStore.backupEntries(context))
+
+            val text = FullBackup.serialize(
+                device = "android",
+                settings = settingsObj,
+                files = files,
+                sessions = sessionsArr,
+                memory = memoryArr
+            )
+            file.writeText(text, Charsets.UTF_8)
+            AgentLogger.log("Backup", "全量备份导出：${file.absolutePath}（${files.size} 个配置文件）")
+            file
+        } catch (e: Exception) {
+            AgentLogger.log("ERR", "全量导出失败：${e.javaClass.simpleName}: ${e.message}")
+            null
+        }
+    }
+
+    data class FullImportResult(
+        val ok: Boolean,
+        val sessions: Int = 0,
+        val memory: Int = 0,
+        val files: Int = 0,
+        val settingsRestored: Boolean = false,
+        val backupDir: String = "",
+        val error: String? = null
+    )
+
+    /** 全量备份 v3 导入。导入前把将被改写的 SP/文件快照到 full_backup/<ts>/，失败回滚。 */
+    fun importFull(context: Context, file: File, strategy: FullBackup.Strategy): FullImportResult {
+        val root = context.filesDir
+        val ts = DateFormats.formatFileTsNoMs()
+        val backupDir = File(root, "full_backup/$ts")
+        val backedUpFiles = mutableListOf<Pair<File, File>>()
+        // SP 快照：name -> 全部键值（用普通 Map 保存原始类型）
+        val spSnapshot = mutableMapOf<String, Map<String, Any?>>()
+
+        fun backupFile(target: File) {
+            if (!target.exists()) return
+            val copy = File(backupDir, target.relativeTo(root).toString())
+            try {
+                copy.parentFile?.mkdirs()
+                target.copyTo(copy, overwrite = true)
+                backedUpFiles += copy to target
+            } catch (e: Exception) {
+                AgentLogger.log("Backup", "备份失败 ${target.name}：${e.message}")
+            }
+        }
+        fun rollback() {
+            backedUpFiles.forEach { (copy, target) ->
+                try { copy.copyTo(target, overwrite = true) } catch (e: Exception) {
+                    AgentLogger.log("ERR", "回滚失败 ${target.name}：${e.message}")
+                }
+            }
+            spSnapshot.forEach { (name, kv) ->
+                try {
+                    val p = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+                    p.edit().clear().apply()
+                    kv.forEach { (k, v) ->
+                        when (v) {
+                            is String -> p.edit().putString(k, v).apply()
+                            is Boolean -> p.edit().putBoolean(k, v).apply()
+                            is Int -> p.edit().putInt(k, v).apply()
+                            is Long -> p.edit().putLong(k, v).apply()
+                            is Float -> p.edit().putFloat(k, v).apply()
+                            is Set<*> -> p.edit().putStringSet(k, v.map { it.toString() }.toSet()).apply()
+                        }
+                    }
+                } catch (e: Exception) {
+                    AgentLogger.log("ERR", "回滚 SP $name 失败：${e.message}")
+                }
+            }
+        }
+
+        return try {
+            val parsed = FullBackup.parse(file.readText(Charsets.UTF_8))
+            val overwrite = strategy == FullBackup.Strategy.OVERWRITE
+
+            // 1) 预备份将被改写的 SP 和文件
+            BACKUP_PREFS.forEach { name ->
+                val p = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+                spSnapshot[name] = HashMap(p.all)
+            }
+            parsed.files.keys.forEach { rel ->
+                if (!FullBackup.isSafeLogicalName(rel)) return@forEach
+                val target = if (rel.startsWith("scripts/"))
+                    File(AndroidPaths.scriptsDir(context), rel.removePrefix("scripts/"))
+                else File(root, rel)
+                // 外部脚本不能用 relativeTo(root)（会生成 ..），单独备份到 backupDir/scripts/。
+                if (rel.startsWith("scripts/") && target.exists()) {
+                    val copy = File(backupDir, rel)
+                    try {
+                        copy.parentFile?.mkdirs()
+                        target.copyTo(copy, overwrite = true)
+                        backedUpFiles += copy to target
+                    } catch (e: Exception) {
+                        AgentLogger.log("ERR", "备份脚本失败 $rel：${e.message}")
+                    }
+                } else backupFile(target)
+            }
+
+            // 2) 写回 SP（覆盖=清空后全写；合并=只补缺失键）
+            var settingsRestored = false
+            parsed.settings?.let { settingsObj ->
+                settingsObj.keys().forEach { spName ->
+                    val node = settingsObj.optJSONObject(spName) ?: return@forEach
+                    val p = context.getSharedPreferences(spName, Context.MODE_PRIVATE)
+                    val editor = p.edit()
+                    if (overwrite) editor.clear()
+                    node.keys().forEach { k ->
+                        if (!overwrite && p.contains(k)) return@forEach // MERGE：保留本地已有键
+                        when (val v = node.opt(k)) {
+                            is String -> editor.putString(k, v)
+                            is Boolean -> editor.putBoolean(k, v)
+                            is Int -> editor.putInt(k, v)
+                            is Long -> editor.putLong(k, v)
+                            is Double -> editor.putFloat(k, v.toFloat())
+                            is org.json.JSONArray -> {
+                                val set = (0 until v.length()).map { v.optString(it) }.toSet()
+                                editor.putStringSet(k, set)
+                            }
+                        }
+                    }
+                    editor.apply()
+                    settingsRestored = true
+                }
+            }
+
+            // 3) 写回 files
+            var filesWritten = 0
+            parsed.files.forEach { (rel, content) ->
+                if (!FullBackup.isSafeLogicalName(rel)) return@forEach
+                val target = if (rel.startsWith("scripts/"))
+                    File(AndroidPaths.scriptsDir(context), rel.removePrefix("scripts/"))
+                else File(root, rel)
+                if (!overwrite && target.exists()) return@forEach
+                target.parentFile?.mkdirs()
+                target.writeText(content, Charsets.UTF_8)
+                filesWritten++
+            }
+
+            // 4) 会话：覆盖先清空；用 idMap 保留 parentId 引用
+            if (overwrite) {
+                sessionsDir(context).listFiles()?.forEach { it.delete() }
+                pendingSessionSaves.clear()
+                synchronized(indexLock) { cachedIndex = null; cachedIndexMtime = -1L }
+            }
+            val importedImagesDir = File(root, "imported_images")
+            val sessionCount = parseV3Sessions(context, parsed.sessions, importedImagesDir, overwrite)
+            flushPending(context)
+            rebuildIndex(context)
+
+            // 5) 记忆
+            val memoryCount = parsed.memory?.let { arr ->
+                val entries = net.xinkong.furagent.shared.memory.MemoryBackup.parseArray(arr)
+                MemoryStore.restoreAll(context, entries, replaceExisting = overwrite)
+            } ?: 0
+
+            FullImportResult(
+                ok = true, sessions = sessionCount, memory = memoryCount,
+                files = filesWritten, settingsRestored = settingsRestored, backupDir = backupDir.absolutePath
+            )
+        } catch (e: Exception) {
+            rollback()
+            AgentLogger.log("ERR", "全量导入失败：${e.javaClass.simpleName}: ${e.message}")
+            FullImportResult(ok = false, backupDir = backupDir.absolutePath, error = "导入失败：${e.message}")
+        }
+    }
+
+    /** 从 v3 sessions 重建会话；新 id + parentId 映射，避免子会话隐藏。 */
+    private fun parseV3Sessions(
+        context: Context,
+        arr: JSONArray?,
+        importedImagesDir: File,
+        overwrite: Boolean
+    ): Int {
+        if (arr == null) return 0
+        if (!importedImagesDir.exists()) importedImagesDir.mkdirs()
+        val idMap = HashMap<String, String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val oldId = o.optString("id", "")
+            if (oldId.isNotBlank()) idMap[oldId] = UUID.randomUUID().toString()
+        }
+        var count = 0
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val newId = idMap[o.optString("id", "")] ?: UUID.randomUUID().toString()
+            if (!overwrite && File(sessionsDir(context), "$newId.json").exists()) continue
+            val msgs = mutableListOf<ChatMessage>()
+            o.optJSONArray("messages")?.let { mArr ->
+                for (j in 0 until mArr.length()) {
+                    val m = mArr.optJSONObject(j) ?: continue
+                    parseChatMessageFromJson(m, importedImagesDir)?.let { msgs.add(it) }
+                }
+            }
+            val oldParent = o.optString("parentId", "").takeIf { it.isNotBlank() }
+            save(context, Session(
+                id = newId,
+                title = o.optString("title", "导入会话"),
+                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                messages = msgs,
+                parentId = oldParent?.let { idMap[it] },
+                systemPrompt = o.optString("systemPrompt", "").takeIf { it.isNotEmpty() },
+                titleLocked = if (o.has("titleLocked")) o.optBoolean("titleLocked", false) else null
+            ))
+            count++
+        }
+        return count
+    }
 
     fun exportAll(context: Context, prefs: android.content.SharedPreferences): File? {
         return try {
@@ -866,15 +1183,11 @@ object SessionStore {
                 put("enableThinking", prefs.getBoolean("enable_thinking", false))
             })
 
-            val memArr = JSONArray()
-            MemoryStore.list(context).forEach {
-                memArr.put(JSONObject().apply {
-                    put("id", it.id)
-                    put("content", it.content)
-                    put("createdAt", it.createdAt)
-                })
-            }
-            root.put("memory", memArr)
+            // 阶段 0（BUG-1）：备份必须保留记忆的全部字段，否则恢复会改变用户意图。
+            // 用共享字段契约序列化，与 Desktop 端保持同一套字段。
+            val backup = net.xinkong.furagent.shared.memory.MemoryBackup
+            root.put("memory", backup.toJsonArray(MemoryStore.backupEntries(context)))
+            root.put(net.xinkong.furagent.shared.memory.MemoryFormat.VERSION_KEY, backup.FORMAT_VERSION)
 
             file.writeText(root.toString(2), Charsets.UTF_8)
             file
@@ -930,6 +1243,14 @@ object SessionStore {
         file: File,
         replaceExisting: Boolean = false
     ): ImportAllResult {
+        // 阶段 0（BUG-1）：导入前快照。任何一步失败都回滚记忆，
+        // 满足「导入失败不会破坏原有记忆」——不能因为修数据契约反而丢数据。
+        // null 表示快照读取失败——此时绝不能回滚写空，否则反而破坏原数据。
+        val memoryBefore: List<net.xinkong.furagent.shared.memory.MemoryBackup.Entry>? = try {
+            MemoryStore.backupEntries(context)
+        } catch (_: Exception) {
+            null
+        }
         return try {
             val root = JSONObject(file.readText(Charsets.UTF_8))
             if (!root.has("sessions") && !root.has("memory") && !root.has("settings")) {
@@ -995,14 +1316,12 @@ object SessionStore {
                 }
             }
 
+            // 阶段 0（BUG-1）：用共享字段契约解析并恢复，保留
+            // id / enabled / injectMode / sessionId / createdAt 全部字段。
+            // 旧版备份只含 content/createdAt，parse 会按兼容规则补默认值。
             root.optJSONArray("memory")?.let { arr ->
-                val contents = mutableListOf<String>()
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    contents.add(o.optString("content", ""))
-                }
-                MemoryStore.addAll(context, contents)
-                memoryCount = arr.length()
+                val entries = net.xinkong.furagent.shared.memory.MemoryBackup.parseArray(arr)
+                memoryCount = MemoryStore.restoreAll(context, entries, replaceExisting)
             }
 
             root.optJSONObject("settings")?.let { s ->
@@ -1084,6 +1403,18 @@ object SessionStore {
                 "ERR",
                 "导入备份失败（${file.name}）：${e.javaClass.simpleName}: ${e.message}"
             )
+            // 失败回滚：把记忆恢复到导入前快照，避免「导入失败但记忆已被改坏」。
+            // 快照读取失败（null）时不回滚，以免写空反而破坏原数据。
+            if (memoryBefore != null) {
+                try {
+                    MemoryStore.restoreAll(context, memoryBefore, replaceExisting = true)
+                } catch (rb: Exception) {
+                    AgentLogger.log(
+                        "ERR",
+                        "导入失败后回滚记忆也失败：${rb.javaClass.simpleName}: ${rb.message}"
+                    )
+                }
+            }
             ImportAllResult(-1, -1, null)
         }
     }

@@ -1,10 +1,6 @@
 package net.xinkong.furagent.shared.util
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -138,6 +134,9 @@ object DownloadEngine {
 
             Result(true, bytes = target.length(), threadsUsed = effectiveThreads)
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                ensureActive()
+            }
             Result(false, "下载失败：${e.javaClass.simpleName}: ${e.message}")
         }
     }
@@ -169,6 +168,30 @@ object DownloadEngine {
             }
         }
         return builder.build()
+    }
+
+    /**
+     * 代理 URL 脱敏：把 http://user:pass@host:port 里的 user:pass 换成 **:**，
+     * 避免带凭据的代理串被写进 tool_result 后进入对话历史。
+     */
+    fun redactProxy(proxy: String): String = try {
+        val uri = URI(proxy)
+        if (uri.userInfo == null) proxy else {
+            val scheme = uri.scheme?.let { "$it://" } ?: ""
+            val hostPart = buildString {
+                append("**:**@")
+                append(uri.host ?: "")
+                if (uri.port > 0) append(':').append(uri.port)
+            }
+            val pathPart = uri.rawPath.orEmpty()
+            scheme + hostPart + pathPart
+        }
+    } catch (_: Exception) {
+        // 解析不了就按最保守处理：只保留 scheme://host，丢掉可能的凭据部分
+        val at = proxy.indexOf('@')
+        val schemeEnd = proxy.indexOf("://")
+        if (at > 0 && schemeEnd >= 0) proxy.take(schemeEnd + 3) + "**::**@" + proxy.substring(at + 1)
+        else proxy
     }
 
     // 探测

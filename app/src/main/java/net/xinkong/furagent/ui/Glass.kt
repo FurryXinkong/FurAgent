@@ -251,6 +251,10 @@ fun PocoPageTopBar(
     subtitleContent: (@Composable () -> Unit)? = null
 ) {
     TopAppBar(
+        // 全局 edge-to-edge 开启后，Material3 TopAppBar 不会自动给状态栏留白。
+        // 各功能页 Scaffold 又统一设了 contentWindowInsets=0，导致顶栏标题钻到
+        // 状态栏下面被遮挡。在这里统一补 padding，一处覆盖所有功能页。
+        modifier = Modifier.statusBarsPadding(),
         title = {
             Column {
                 Text(
@@ -278,7 +282,7 @@ fun PocoPageTopBar(
             IconButton(onClick = onBack) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "返回",
+                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.back"),
                     tint = MaterialTheme.colorScheme.onBackground
                 )
             }
@@ -350,10 +354,10 @@ fun PocoAlertDialog(
     onDismiss: () -> Unit,
     title: String,
     text: @Composable (() -> Unit)? = null,
-    confirmText: String = "确定",
+    confirmText: String = net.xinkong.furagent.shared.i18n.Localization.t("ui.ok"),
     confirmColor: Color = MaterialTheme.colorScheme.primary,
     onConfirm: () -> Unit,
-    dismissText: String? = "取消",
+    dismissText: String? = net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"),
     dismissColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onDismissClick: (() -> Unit)? = null,
     /** 可选的第三个按钮（放在 dismiss 左侧），用于「追加/覆盖」这类三选一场景。 */

@@ -8,7 +8,6 @@ import net.xinkong.furagent.desktop.data.DesktopPaths
 import net.xinkong.furagent.shared.util.DateFormats
 import java.io.File
 import java.io.FileOutputStream
-import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue

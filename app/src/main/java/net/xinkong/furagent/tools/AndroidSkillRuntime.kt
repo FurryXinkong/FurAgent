@@ -1,7 +1,6 @@
 package net.xinkong.furagent.tools
 
 import android.content.Context
-import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import kotlinx.coroutines.Dispatchers
@@ -82,7 +81,7 @@ class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
                 "FurAgent/scripts"
             )
             val target =
-                if (canUseExternal(external)) external else File(appContext.filesDir, "scripts")
+                if (canUseExternal(external)) external else outputDir(appContext, "scripts")
             if (!target.exists()) target.mkdirs()
             cachedScriptsDir = target
             return target

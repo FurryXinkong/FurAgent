@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package net.xinkong.furagent.ui.pages
 
 import android.content.ClipData
@@ -26,9 +24,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.data.CrashStore
 import net.xinkong.furagent.data.LogEntry
@@ -80,10 +76,10 @@ fun LogConsolePage(
 
     val allLevels = remember {
         listOf(
-            "DEBUG" to "调试",
-            "INFO" to "信息",
-            "WARN" to "警告",
-            "ERROR" to "错误"
+            "DEBUG" to net.xinkong.furagent.shared.i18n.Localization.t("ui.debug"),
+            "INFO" to net.xinkong.furagent.shared.i18n.Localization.t("ui.info"),
+            "WARN" to net.xinkong.furagent.shared.i18n.Localization.t("ui.warning"),
+            "ERROR" to net.xinkong.furagent.shared.i18n.Localization.t("ui.error")
         )
     }
     var enabledLevels by remember { mutableStateOf(allLevels.map { it.first }.toSet()) }
@@ -107,7 +103,7 @@ fun LogConsolePage(
     fun copyVisibleLogs() {
         try {
             if (displayLogs.isEmpty()) {
-                notifyToast(context, "当前没有可见日志")
+                notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.no_visible_logs"))
                 return
             }
             val fmt = DateFormats.fullMsFormatter()
@@ -133,16 +129,16 @@ fun LogConsolePage(
             containerColor = MaterialTheme.colorScheme.surface,
             title = {
                 Text(
-                    if (selectedDate == null) "清空实时日志"
-                    else "清空 $selectedDate 的日志文件"
+                    if (selectedDate == null) net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_live_logs")
+                    else net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_log_file", selectedDate)
                 )
             },
             text = {
                 Text(
                     if (selectedDate == null) {
-                        "只清空内存里显示的实时日志（不影响已落盘的文件）。"
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.only_clears_live_logs_held_in_memory_does_not_affect_saved_f")
                     } else {
-                        "会删除 $selectedDate 的日志文件，其他日期不受影响。"
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_log_file_warning", selectedDate)
                     }
                 )
             },
@@ -153,41 +149,13 @@ fun LogConsolePage(
                     } else {
                         AgentLogger.clearFiles()
                         refreshKey++
-                        notifyToast(context, "已清空日志文件")
+                        notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.log_file_cleared"))
                     }
                     showClearConfirm = false
-                }) { Text("确认清空", color = MaterialTheme.colorScheme.error) }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_clear"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
-            }
-        )
-    }
-
-    if (showTokenDetail) {
-        AlertDialog(
-            onDismissRequest = { showTokenDetail = false },
-            shape = RoundedCornerShape(AppRadius.DIALOG),
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Token 明细") },
-            text = {
-                Column {
-                    Text("Prompt：${TokenStats.prompt}", fontFamily = FontFamily.Monospace)
-                    Spacer(Modifier.height(6.dp))
-                    Text("Completion：${TokenStats.completion}", fontFamily = FontFamily.Monospace)
-                    Spacer(Modifier.height(6.dp))
-                    Text("Total ≈ ${TokenStats.total}", fontFamily = FontFamily.Monospace)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showTokenDetail = false }) { Text("关闭") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    TokenStats.reset()
-                    notifyToast(context, "Token 已重置")
-                    showTokenDetail = false
-                }) { Text("重置", color = MaterialTheme.colorScheme.error) }
+                TextButton(onClick = { showClearConfirm = false }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         )
     }
@@ -195,15 +163,33 @@ fun LogConsolePage(
     Scaffold(
         topBar = {
             PocoPageTopBar(
-                title = "日志",
-                subtitle = "${sourceLogs.size} 条 · 显示 ${displayLogs.size} 条 · Token ≈ ${TokenStats.total}",
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.logs"),
+                subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.p_entries_showing_p_tokens_p_p3", sourceLogs.size, displayLogs.size, TokenStats.total),
                 onBack = onBack,
                 subtitleColor = MaterialTheme.colorScheme.primary,
                 onSubtitleClick = { showTokenDetail = true },
                 actions = {
+                    DropdownMenu(
+                        expanded = showTokenDetail,
+                        onDismissRequest = { showTokenDetail = false }
+                    ) {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            Text("Prompt：${TokenStats.prompt}", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            Spacer(Modifier.height(6.dp))
+                            Text("Completion：${TokenStats.completion}", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            Spacer(Modifier.height(6.dp))
+                            Text("Total ≈ ${TokenStats.total}", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(onClick = {
+                                TokenStats.reset()
+                                notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.token_reset"))
+                                showTokenDetail = false
+                            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.reset"), color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
                     TextButton(onClick = { showClearConfirm = true }) {
                         Text(
-                            if (selectedDate == null) "清空" else "清空文件",
+                            if (selectedDate == null) net.xinkong.furagent.shared.i18n.Localization.t("ui.clear") else net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_files"),
                             color = MaterialTheme.colorScheme.error
                         )
                     }
@@ -233,7 +219,7 @@ fun LogConsolePage(
                         .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ChipSurface("实时", selectedDate == null) { selectedDate = null }
+                    ChipSurface(net.xinkong.furagent.shared.i18n.Localization.t("ui.live"), selectedDate == null) { selectedDate = null }
                     availableDates.forEach { date ->
                         Spacer(Modifier.width(6.dp))
                         ChipSurface(date, selectedDate == date) { selectedDate = date }
@@ -241,7 +227,7 @@ fun LogConsolePage(
                     if (availableDates.isEmpty()) {
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "暂无历史日志",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.no_history_logs"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -273,13 +259,13 @@ fun LogConsolePage(
                     Spacer(Modifier.width(4.dp))
 
                     InlineTextButton(
-                        text = "全选",
+                        text = net.xinkong.furagent.shared.i18n.Localization.t("ui.select_all"),
                         enabled = enabledLevels.size < allLevels.size
                     ) {
                         enabledLevels = allLevels.map { it.first }.toSet()
                     }
                     InlineTextButton(
-                        text = "清空选择",
+                        text = net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_selection"),
                         enabled = enabledLevels.isNotEmpty()
                     ) {
                         enabledLevels = emptySet()
@@ -304,7 +290,7 @@ fun LogConsolePage(
                     ) {
                         Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("复制可见", maxLines = 1)
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_visible"), maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = { scope.launch { exportLogs(context, selectedDate, displayLogs) } },
@@ -314,7 +300,7 @@ fun LogConsolePage(
                     ) {
                         Icon(Icons.Default.Share, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("导出", maxLines = 1)
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.export"), maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = { refreshKey++ },
@@ -324,7 +310,7 @@ fun LogConsolePage(
                     ) {
                         Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("刷新", maxLines = 1)
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.refresh"), maxLines = 1)
                     }
                 }
 
@@ -336,7 +322,7 @@ fun LogConsolePage(
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        "上次崩溃",
+                                        net.xinkong.furagent.shared.i18n.Localization.t("ui.last_crash"),
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.error,
                                         modifier = Modifier.weight(1f)
@@ -366,10 +352,10 @@ fun LogConsolePage(
                                         cm.setPrimaryClip(
                                             ClipData.newPlainText("crash", crashSnapshot)
                                         )
-                                        notifyToast(context, "已复制")
-                                    }) { Text("复制") }
+                                        notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.copied"))
+                                    }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.copy")) }
                                     TextButton(onClick = { onClearCrash() }) {
-                                        Text("清除", color = MaterialTheme.colorScheme.error)
+                                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_2"), color = MaterialTheme.colorScheme.error)
                                     }
                                 }
                             }
@@ -425,9 +411,9 @@ private fun EmptyLogsState(
             Spacer(Modifier.height(16.dp))
             Text(
                 when {
-                    allHidden -> "已隐藏全部级别"
-                    isEmpty -> "暂无日志"
-                    else -> "该日期暂无日志"
+                    allHidden -> net.xinkong.furagent.shared.i18n.Localization.t("ui.all_levels_hidden")
+                    isEmpty -> net.xinkong.furagent.shared.i18n.Localization.t("ui.no_logs")
+                    else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.no_logs_for_this_date")
                 },
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -435,9 +421,9 @@ private fun EmptyLogsState(
             Spacer(Modifier.height(8.dp))
             Text(
                 when {
-                    allHidden -> "点上方任意级别按钮可重新显示"
-                    isEmpty -> "AI 运行时产生的日志会实时显示在这里"
-                    else -> "换个日期看看"
+                    allHidden -> net.xinkong.furagent.shared.i18n.Localization.t("ui.tap_any_level_button_above_to_show_again")
+                    isEmpty -> net.xinkong.furagent.shared.i18n.Localization.t("ui.logs_generated_at_ai_runtime_appear_here_in_real_time")
+                    else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.try_another_date")
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -484,7 +470,7 @@ private suspend fun exportLogs(context: Context, date: String?, logs: List<LogEn
             }
         }
         if (text.isBlank()) {
-            notifyToast(context, "没有可导出的日志")
+            notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.no_logs_to_export"))
             return
         }
         val name = if (date != null) "furagent_$date.log"
@@ -497,11 +483,14 @@ private suspend fun exportLogs(context: Context, date: String?, logs: List<LogEn
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "FurAgent 日志")
+            putExtra(Intent.EXTRA_SUBJECT, net.xinkong.furagent.shared.i18n.Localization.t("ui.furagent_logs"))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, "导出日志"))
+        context.startActivity(Intent.createChooser(intent, net.xinkong.furagent.shared.i18n.Localization.t("ui.export_logs")))
     } catch (e: Exception) {
+        if (e is CancellationException) {
+            currentCoroutineContext().ensureActive()
+        }
         notifyToast(context, "导出失败：${e.message}")
     }
 }
@@ -537,20 +526,20 @@ private fun levelOf(type: String): String = when (type) {
 @Composable
 private fun LogEntryCard(entry: LogEntry) {
     val (badgeColor, badgeText) = when (entry.type) {
-        "CRASH" -> MaterialTheme.colorScheme.error to "崩溃"
-        "ERR" -> MaterialTheme.colorScheme.error to "错误"
-        "WARN" -> WarningColor() to "警告"
-        "DEBUG" -> MaterialTheme.colorScheme.onSurfaceVariant to "调试"
-        "INFO" -> SuccessColor() to "信息"
-        "USER" -> MaterialTheme.colorScheme.primary to "用户"
-        "REQUEST" -> MaterialTheme.colorScheme.tertiary to "请求"
-        "RESPONSE" -> MaterialTheme.colorScheme.secondary to "响应"
-        "TOOL" -> MaterialTheme.colorScheme.secondary to "工具"
-        "RESULT" -> MaterialTheme.colorScheme.primary to "结果"
-        "SEARCH" -> MaterialTheme.colorScheme.tertiary to "搜索"
-        "SHELL" -> MaterialTheme.colorScheme.tertiary to "命令"
-        "BRIDGE" -> MaterialTheme.colorScheme.secondary to "桥接"
-        else -> MaterialTheme.colorScheme.outline to "系统"
+        "CRASH" -> MaterialTheme.colorScheme.error to net.xinkong.furagent.shared.i18n.Localization.t("ui.crash")
+        "ERR" -> MaterialTheme.colorScheme.error to net.xinkong.furagent.shared.i18n.Localization.t("ui.error")
+        "WARN" -> WarningColor() to net.xinkong.furagent.shared.i18n.Localization.t("ui.warning")
+        "DEBUG" -> MaterialTheme.colorScheme.onSurfaceVariant to net.xinkong.furagent.shared.i18n.Localization.t("ui.debug")
+        "INFO" -> SuccessColor() to net.xinkong.furagent.shared.i18n.Localization.t("ui.info")
+        "USER" -> MaterialTheme.colorScheme.primary to net.xinkong.furagent.shared.i18n.Localization.t("ui.user")
+        "REQUEST" -> MaterialTheme.colorScheme.tertiary to net.xinkong.furagent.shared.i18n.Localization.t("ui.request")
+        "RESPONSE" -> MaterialTheme.colorScheme.secondary to net.xinkong.furagent.shared.i18n.Localization.t("ui.response")
+        "TOOL" -> MaterialTheme.colorScheme.secondary to net.xinkong.furagent.shared.i18n.Localization.t("ui.tools")
+        "RESULT" -> MaterialTheme.colorScheme.primary to net.xinkong.furagent.shared.i18n.Localization.t("ui.result_2")
+        "SEARCH" -> MaterialTheme.colorScheme.tertiary to net.xinkong.furagent.shared.i18n.Localization.t("ui.search")
+        "SHELL" -> MaterialTheme.colorScheme.tertiary to net.xinkong.furagent.shared.i18n.Localization.t("ui.command")
+        "BRIDGE" -> MaterialTheme.colorScheme.secondary to net.xinkong.furagent.shared.i18n.Localization.t("ui.bridge")
+        else -> MaterialTheme.colorScheme.outline to net.xinkong.furagent.shared.i18n.Localization.t("drawer.system")
     }
     val time = DateFormats.formatTime(entry.timestamp)
 
@@ -595,7 +584,7 @@ private fun LogEntryCard(entry: LogEntry) {
                     contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
                 ) {
                     Text(
-                        if (expanded) "收起" else "展开全部（共 ${entry.content.length} 字符）",
+                        if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else "展开全部（共 ${entry.content.length} 字符）",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary
                     )

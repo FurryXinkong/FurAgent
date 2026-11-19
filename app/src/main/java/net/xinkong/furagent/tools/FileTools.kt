@@ -1,15 +1,18 @@
 package net.xinkong.furagent.tools
 
 import android.content.Context
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.core.AgentSession
 import net.xinkong.furagent.core.ConfirmationBroker
 import net.xinkong.furagent.data.AppSettings
+import net.xinkong.furagent.shared.tools.BatchTargets
 import net.xinkong.furagent.shared.tools.TrashHelper
 import net.xinkong.furagent.shared.util.DownloadEngine
+import net.xinkong.furagent.shared.util.DownloadSnapshot
+import net.xinkong.furagent.shared.util.DownloadSpeedTracker
 import net.xinkong.furagent.shared.util.formatFileSize
+import net.xinkong.furagent.system.DownloadProgressBus
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -96,31 +99,54 @@ object FileTools {
     // file_op 实现
 
     private suspend fun doDelete(args: JSONObject, context: Context, settings: AppSettings): String {
-        val path = normalizeAlias(args.optString("path", ""))
-        PathGuard.check(path, settings)?.let { return it }
-        val file = File(path)
-        if (!file.exists()) return "文件不存在：$path"
+        val resolved = BatchTargets.resolve(args) { raw ->
+            val p = normalizeAlias(raw)
+            if (PathGuard.check(p, settings) != null) null else p
+        }
+        if (!resolved.ok) return "删除失败：${resolved.error}"
+        val targets = resolved.targets
 
+        val preview = if (targets.size <= 12) targets.joinToString("\n") else
+            targets.take(12).joinToString("\n") + "\n… 等共 ${targets.size} 项"
         confirmOrReject(
             enabled = settings.requireConfirmDelete,
-            title = "删除文件确认",
-            message = "AI 请求删除：\n$path\n\n文件会移入回收站（可恢复），是否允许？",
-            rejectMessage = "用户已拒绝删除操作，文件未删除"
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_confirm_bulk_delete"),
+            message = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_msg_ai_p_n_p_n_n", targets.size, preview),
+            rejectMessage = "User rejected the deletion; file unchanged"
         )?.let { return it }
 
-        // 不真删，移入回收站，由用户决定何时清空。
-        return try {
-            val trashDir = File(context.filesDir, "temp/trash")
-            val r = TrashHelper.moveToTrash(file, trashDir)
-            if (r.ok) "已移入回收站：$path\n回收站位置：${r.trashPath}"
-            else "删除失败：${r.message}"
-        } catch (e: Exception) {
-            AgentLogger.log(
-                "ERR",
-                "删除文件失败（$path）：${e.javaClass.simpleName}: ${e.message}"
-            )
-            "删除失败：${e.message}"
+        val trashDir = File(context.filesDir, "temp/trash")
+        var okCount = 0
+        var failCount = 0
+        val details = StringBuilder()
+        for (path in targets) {
+            val file = File(path)
+            if (!file.exists()) {
+                failCount++
+                details.append("✗ $path（不存在）\n")
+                continue
+            }
+            try {
+                val r = TrashHelper.moveToTrash(file, trashDir)
+                if (r.ok) {
+                    okCount++
+                    details.append("✓ $path\n")
+                } else {
+                    failCount++
+                    details.append("✗ $path（${r.message}）\n")
+                }
+            } catch (e: Exception) {
+                failCount++
+                details.append("✗ $path（${e.message}）\n")
+                AgentLogger.log(
+                    "ERR",
+                    "批量删除失败（$path）：${e.javaClass.simpleName}: ${e.message}"
+                )
+            }
         }
+        val header = "批量删除完成：成功 $okCount，失败 $failCount\n" +
+            "回收站位置：${trashDir.absolutePath}\n\n"
+        return header + details.toString().trim()
     }
 
     private suspend fun doCreate(args: JSONObject, settings: AppSettings): String {
@@ -132,9 +158,9 @@ object FileTools {
 
         confirmOrReject(
             enabled = settings.requireConfirmWrite,
-            title = "创建文件确认",
-            message = "AI 请求创建文件：\n$path\n\n内容预览：\n${previewText(content)}\n\n是否允许？",
-            rejectMessage = "用户已拒绝创建操作，文件未创建"
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_confirm_file_creation"),
+            message = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_msg_ai_n_p_n_n_n_p_n_n", path, previewText(content)),
+            rejectMessage = "User rejected the creation; file not created"
         )?.let { return it }
 
         return try {
@@ -162,15 +188,27 @@ object FileTools {
 
         confirmOrReject(
             enabled = settings.requireConfirmWrite,
-            title = "重命名确认",
-            message = "AI 请求重命名：\n从：$oldPath\n到：$newPath\n\n是否允许？",
-            rejectMessage = "用户已拒绝重命名操作，文件未改动"
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_confirm_rename"),
+            message = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_msg_ai_n_p_n_p_n_n", oldPath, newPath),
+            rejectMessage = "User rejected the rename; file unchanged"
         )?.let { return it }
 
         return try {
             newFile.parentFile?.mkdirs()
-            if (oldFile.renameTo(newFile)) "已重命名：$oldPath -> $newPath"
-            else "失败：权限不足"
+            if (oldFile.renameTo(newFile)) {
+                "已重命名：$oldPath -> $newPath"
+            } else {
+                // renameTo 跨文件系统必然失败，并不一定是权限问题。降级为复制+校验，保留源。
+                val copied = try {
+                    if (oldFile.isDirectory) oldFile.copyRecursively(newFile, overwrite = false)
+                    else { oldFile.copyTo(newFile, overwrite = false); newFile.exists() && newFile.length() == oldFile.length() }
+                } catch (_: Exception) { false }
+                if (copied) {
+                    "已复制重命名（跨存储或 rename 受限，源文件保留）：$oldPath -> $newPath。如确认无需源文件，可再用 delete 删除。"
+                } else {
+                    "失败：重命名未成功（可能是跨存储卷或目标不可写，并非仅权限问题），源文件未动"
+                }
+            }
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
@@ -186,28 +224,40 @@ object FileTools {
         PathGuard.check(src, settings)?.let { return it }
         PathGuard.check(dst, settings)?.let { return it }
         val srcFile = File(src)
-        if (!srcFile.exists()) return "失败：源文件不存在 $src"
-        if (srcFile.isDirectory) return "失败：暂不支持复制目录 $src"
+        if (!srcFile.exists()) return "失败：源不存在 $src"
         val dstFile = File(dst)
-        if (dstFile.exists()) return "失败：目标已存在 $dst"
+        val overwrite = args.optBoolean("overwrite", false)
+        if (dstFile.exists() && !overwrite) return "失败：目标已存在 $dst（如要覆盖请传 overwrite=true）"
+        val isDir = srcFile.isDirectory
 
         confirmOrReject(
             enabled = settings.requireConfirmWrite,
-            title = "复制文件确认",
-            message = "AI 请求复制：\n从：$src\n到：$dst\n\n是否允许？",
-            rejectMessage = "用户已拒绝复制操作"
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_copy"),
+            message = net.xinkong.furagent.shared.i18n.Localization.t(
+                "ui.confirm_copy_msg",
+                if (isDir) net.xinkong.furagent.shared.i18n.Localization.t("ui.directory")
+                else net.xinkong.furagent.shared.i18n.Localization.t("ui.file"),
+                src, dst,
+                if (overwrite) net.xinkong.furagent.shared.i18n.Localization.t("ui.overwrite_hint") else ""
+            ),
+            rejectMessage = "User rejected the copy"
         )?.let { return it }
 
         return try {
             dstFile.parentFile?.mkdirs()
-            srcFile.copyTo(dstFile, overwrite = false)
-            "已复制：$src -> $dst（${formatFileSize(dstFile.length())}）"
+            if (isDir) {
+                srcFile.copyRecursively(dstFile, overwrite = overwrite)
+                "已复制目录：$src -> $dst"
+            } else {
+                srcFile.copyTo(dstFile, overwrite = overwrite)
+                "已复制：$src -> $dst（${formatFileSize(dstFile.length())}）"
+            }
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
                 "复制文件失败（$src -> $dst）：${e.javaClass.simpleName}: ${e.message}"
             )
-            "复制失败：${e.message}"
+            "复制失败：${e.message}（跨存储/权限问题可改用 rename 的跨盘降级）"
         }
     }
 
@@ -221,9 +271,9 @@ object FileTools {
 
         confirmOrReject(
             enabled = settings.requireConfirmWrite,
-            title = "编辑文件确认",
-            message = "AI 请求覆盖写入：\n$path\n\n新内容预览：\n${previewText(content)}\n\n是否允许？",
-            rejectMessage = "用户已拒绝编辑操作，文件未改动"
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_confirm_file_edit"),
+            message = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_msg_ai_n_p_n_n_n_p_n_n_2", path, previewText(content)),
+            rejectMessage = "User rejected the edit; file unchanged"
         )?.let { return it }
 
         return try {
@@ -262,9 +312,9 @@ object FileTools {
 
         confirmOrReject(
             enabled = settings.requireConfirmWrite,
-            title = "压缩确认",
-            message = "AI 请求压缩：\n$sourceDir\n到 $outputZip\n总大小：${formatFileSize(totalBytes)}\n\n是否允许？",
-            rejectMessage = "用户已拒绝压缩操作"
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_confirm_compression"),
+            message = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_msg_ai_n_p_n_p_n_p_n_n", sourceDir, outputZip, formatFileSize(totalBytes)),
+            rejectMessage = "User rejected the compression"
         )?.let { return it }
 
         return try {
@@ -288,6 +338,9 @@ object FileTools {
             }
             "已压缩 $count 个文件到：$outputZip（${formatFileSize(outFile.length())}）"
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             AgentLogger.log(
                 "ERR",
                 "压缩失败（$sourceDir -> $outputZip）：${e.javaClass.simpleName}: ${e.message}"
@@ -307,9 +360,9 @@ object FileTools {
 
         confirmOrReject(
             enabled = settings.requireConfirmWrite,
-            title = "解压确认",
-            message = "AI 请求解压：\n$zipPath\n到 $targetDir\n\n是否允许？",
-            rejectMessage = "用户已拒绝解压操作"
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_confirm_extraction"),
+            message = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_msg_ai_n_p_n_p_n_n_2", zipPath, targetDir),
+            rejectMessage = "User rejected the extraction"
         )?.let { return it }
 
         return try {
@@ -352,6 +405,9 @@ object FileTools {
             }
             "已解压 $count 个文件到：$targetDir"
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             AgentLogger.log(
                 "ERR",
                 "解压失败（$zipPath -> $targetDir）：${e.javaClass.simpleName}: ${e.message}"
@@ -412,17 +468,18 @@ object FileTools {
                 bytes[0] == 0x52.toByte() && bytes[8] == 0x57.toByte()
         val looksLikeImage = isPng || isJpeg || isGif || isWebp
 
-        if (looksLikeImage && bytes.size < 512) {
-            return "失败：解码成功但数据只有 ${bytes.size} 字节，太小了，不可能是一张完整图片。\n" +
-                    "这通常意味着 AI 编造了 base64 内容，只生成了魔术字节开头。" +
-                    "FurAgent 没有图像生成能力，请直接告知用户你无法生成图片。"
+        // 32 字节阈值：真正的最小合法图片（如 1x1 PNG/GIF）常在 32~100 字节，
+        // 旧阈值 512 会误拒合法图片。只拦截只有魔术头、明显是编造的极小数据。
+        if (looksLikeImage && bytes.size < 32) {
+            return "失败：数据只有 ${bytes.size} 字节，仅有图片魔术头而不像完整图片。" +
+                    "请检查 base64 内容是否完整、是否被截断；不要只凭魔术字节编造图片数据。"
         }
 
         confirmOrReject(
             enabled = settings.requireConfirmWrite,
-            title = "保存解码文件确认",
-            message = "AI 请求保存 base64 解码结果：\n$savePath\n\n大小：${bytes.size} 字节\n\n是否允许？",
-            rejectMessage = "用户已拒绝保存"
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_confirm_decoded_file_save"),
+            message = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_msg_ai_base64_n_p_n_n_p_n_n", savePath, bytes.size),
+            rejectMessage = "User rejected the save"
         )?.let { return it }
 
         return withContext(Dispatchers.IO) {
@@ -501,12 +558,12 @@ object FileTools {
 
         confirmOrReject(
             enabled = settings.requireConfirmWrite,
-            title = "下载文件确认",
-            message = "AI 请求下载：\nURL：$url\n保存到：$savePath\n" +
-                    (if (threads > 1) "线程数：$threads\n" else "") +
-                    (if (proxy != null) "代理：$proxy\n" else "") +
-                    "\n是否允许？",
-            rejectMessage = "用户已拒绝下载操作"
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_confirm_download"),
+            message = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_download_header", url, savePath) +
+                    (if (threads > 1) net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_download_threads", threads) else "") +
+                    (if (proxy != null) net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_download_proxy", net.xinkong.furagent.shared.util.DownloadEngine.redactProxy(proxy)) else "") +
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_allow_suffix"),
+            rejectMessage = "User rejected the download"
         )?.let { return it }
 
         val fileName = target.name
@@ -514,6 +571,8 @@ object FileTools {
         val slotKey = target.absolutePath
         val slot = net.xinkong.furagent.system.NotificationHelper
             .acquireDownloadSlot(slotKey)
+        val busId = "$slotKey@${System.currentTimeMillis()}"
+        DownloadProgressBus.begin(busId, fileName)
 
         return withContext(Dispatchers.IO) {
             try {
@@ -526,6 +585,12 @@ object FileTools {
                 // 每次都 notify() 是跨进程 IPC，会拖慢下载并卡 UI。
                 var lastNotifyAt = 0L
                 var lastLoggedPct = -1
+                // 通知 300ms 节流，速度采样也用 300ms，避免通知里显示上一拍的旧速度
+                val speedTracker = DownloadSpeedTracker(intervalMs = 300L) { done, total, bps ->
+                    DownloadProgressBus.update(
+                        DownloadSnapshot(busId, fileName, done, total, bps)
+                    )
+                }
 
                 val result = DownloadEngine.download(
                     url = url,
@@ -534,6 +599,9 @@ object FileTools {
                     proxy = proxy,
                     resume = resume,
                     onProgress = { done, total ->
+                        speedTracker.onProgress(done, total)
+                        val bps = DownloadProgressBus.current()
+                            .firstOrNull { it.id == busId }?.speedBps ?: 0L
                         // 日志按 10% 一档打，避免刷屏
                         if (total > 0) {
                             val pct = ((done * 100) / total).toInt()
@@ -550,13 +618,14 @@ object FileTools {
                         if (now - lastNotifyAt >= 300L || (total > 0 && done >= total)) {
                             lastNotifyAt = now
                             net.xinkong.furagent.system.NotificationHelper
-                                .showDownloadProgress(context, fileName, done, total, slot)
+                                .showDownloadProgress(context, fileName, done, total, bps, slot)
                         }
                     },
                     isCancelled = { AgentSession.isCancelled(gen) },
                     onCallCreated = { call -> AgentSession.setCall(call) }
                 )
 
+                DownloadProgressBus.finish(busId)
                 // 无论成败都撤掉进度通知，避免残留一条卡住的进度条
                 net.xinkong.furagent.system.NotificationHelper
                     .cancelDownloadProgress(context, slot)
@@ -568,14 +637,25 @@ object FileTools {
                         append("已下载：$savePath（${formatFileSize(result.bytes)}）")
                         if (result.threadsUsed > 1) append("，${result.threadsUsed} 线程")
                         else if (threads > 1) append("，单线程（服务器不支持 Range 或文件过小）")
-                        if (proxy != null) append("，经代理 $proxy")
+                        if (proxy != null) append("，经代理 ${net.xinkong.furagent.shared.util.DownloadEngine.redactProxy(proxy)}")
                     }
-                    // 完成通知：点击打开文件
+                    // 完成通知：持久留在通知栏，点击跳到下载目录，另有「打开文件」动作。
+                    // 用路径 hash 作独立 ID，不复用 slot —— slot 会被后续下载拿走，
+                    // 复用会让"下载完成"通知被下一次下载的进度覆盖，留不到用户清理。
                     net.xinkong.furagent.system.NotificationHelper
-                        .showFileReceivedNotification(context, target)
+                        .showCompletionNotification(
+                            context = context,
+                            notificationId = net.xinkong.furagent.system.NotificationHelper
+                                .fileNotificationId(target.absolutePath),
+                            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_download_complete"),
+                            message = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_msg_p_p", target.name, formatFileSize(result.bytes)),
+                            folder = target.parentFile,
+                            file = target
+                        )
                     note
                 }
             } catch (e: Exception) {
+                DownloadProgressBus.finish(busId)
                 net.xinkong.furagent.system.NotificationHelper
                     .cancelDownloadProgress(context, slot)
                 AgentLogger.log(

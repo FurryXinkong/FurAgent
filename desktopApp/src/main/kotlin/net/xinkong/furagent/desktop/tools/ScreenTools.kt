@@ -84,7 +84,7 @@ object ScreenTools {
 
     private suspend fun doDump(
         args: JSONObject,
-        controller: net.xinkong.furagent.shared.util.ScreenController,
+        controller: ScreenController,
     ): ToolResult {
         val maxDepth = args.optInt("max_depth", 30)
         val maxNodes = args.optInt("max_nodes", 2000)
@@ -94,7 +94,7 @@ object ScreenTools {
 
     private suspend fun doFind(
         args: JSONObject,
-        controller: net.xinkong.furagent.shared.util.ScreenController,
+        controller: ScreenController,
     ): ToolResult {
         val query = UiQuery(
             text = args.optString("text", "").trim(),
@@ -133,7 +133,7 @@ object ScreenTools {
 
     private suspend fun doAction(
         args: JSONObject,
-        controller: net.xinkong.furagent.shared.util.ScreenController,
+        controller: ScreenController,
     ): ToolResult {
         val nodeId = args.optString("node_id", "").trim()
         if (nodeId.isBlank()) return ToolResult.fail("未提供 node_id")
@@ -163,7 +163,7 @@ object ScreenTools {
 
     private suspend fun doGesture(
         args: JSONObject,
-        controller: net.xinkong.furagent.shared.util.ScreenController,
+        controller: ScreenController,
     ): ToolResult {
         val type = args.optString("type", "").trim().lowercase()
         if (type !in listOf("tap", "long_press", "swipe")) {
@@ -216,7 +216,7 @@ object ScreenTools {
 
     private suspend fun doGlobal(
         args: JSONObject,
-        controller: net.xinkong.furagent.shared.util.ScreenController,
+        controller: ScreenController,
     ): ToolResult {
         val actionStr = args.optString("action", "").trim()
         if (actionStr.isBlank()) return ToolResult.fail("未提供 action")

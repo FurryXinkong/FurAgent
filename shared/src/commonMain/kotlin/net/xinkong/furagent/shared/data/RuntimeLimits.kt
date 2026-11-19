@@ -12,14 +12,12 @@ package net.xinkong.furagent.shared.data
  * 子会话（子代理）限制。
  *
  * 双端共享语义：子代理不继承用户的 maxToolCallLoops，
- * 否则并行派 4 个子代理 × 100 轮 = 一次就烧掉整月额度。
+ * 否则并行派多个子代理 × 100 轮 = 一次就烧掉整月额度。
+ * 并发数量不设上限，成本由用户自行控制。
  */
 object SubSessionLimits {
     /** 子代理最多跑多少轮。 */
     const val SUB_MAX_LOOPS = 20
-
-    /** 同时最多几个子代理并行。 */
-    const val MAX_PARALLEL_SUB = 4
 }
 
 /**

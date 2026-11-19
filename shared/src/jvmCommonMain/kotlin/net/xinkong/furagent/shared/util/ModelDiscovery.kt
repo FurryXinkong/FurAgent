@@ -1,5 +1,9 @@
 package net.xinkong.furagent.shared.util
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
 /**
  * 模型列表自动发现。
  *
@@ -73,6 +77,9 @@ object ModelDiscovery {
                 Result(ok = true, modelIds = ids, probeUrl = modelsUrl)
             }
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             Result(
                 ok = false,
                 probeUrl = modelsUrl,

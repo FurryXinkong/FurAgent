@@ -47,63 +47,63 @@ object ApiErrorInfo {
     fun explain(code: Int, rawBody: String = ""): Info = when (code) {
         400 -> Info(
             code = 400,
-            title = "请求格式错误",
-            reason = "请求体格式错误，服务端无法解析。",
-            solution = "通常是模型名写错、参数类型不对，或该模型不支持某个参数。" +
-                    "请检查「设置 → 模型」里的模型名和接口地址。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_malformed_request"),
+            reason = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_the_request_body_is_malformed_and_cannot_be_parsed"),
+            solution = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_usually_the_model_name_is_wrong_a_parameter_type_i") +
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.api_check_the_model_name_and_endpoint_in_settings_mode"),
             retryable = false
         )
         401 -> Info(
             code = 401,
-            title = "认证失败",
-            reason = "API Key 错误或已失效。",
-            solution = "请到「设置 → 模型」检查 API Key 是否填写正确、是否已过期。" +
-                    "如果 Key 是从别处复制的，注意不要带多余空格。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_authentication_failed"),
+            reason = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_the_api_key_is_wrong_or_has_expired"),
+            solution = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_check_in_settings_models_that_the_api_key_is_corre") +
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.api_if_copied_from_elsewhere_make_sure_there_are_no_ex"),
             retryable = false
         )
         402 -> Info(
             code = 402,
-            title = "余额不足",
-            reason = "账号余额不足，无法继续调用。",
-            solution = "请到服务商控制台确认账户余额并充值。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_insufficient_balance"),
+            reason = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_account_balance_is_too_low_to_continue"),
+            solution = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_check_your_balance_and_top_up_in_the_provider_cons"),
             retryable = false
         )
         403 -> Info(
             code = 403,
-            title = "无访问权限",
-            reason = "API Key 有效，但没有访问该模型/接口的权限。",
-            solution = "请确认该 Key 是否开通了对应模型，或联系服务商开通权限。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_access_denied"),
+            reason = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_the_api_key_is_valid_but_lacks_access_to_this_mode"),
+            solution = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_confirm_the_key_has_access_to_the_model_or_contact"),
             retryable = false
         )
         404 -> Info(
             code = 404,
-            title = "接口不存在",
-            reason = "请求的地址或模型不存在。",
-            solution = "请检查「设置 → 模型」里的 Base URL 是否完整" +
-                    "（通常应以 /v1/chat/completions 结尾），以及模型名是否正确。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_endpoint_not_found"),
+            reason = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_the_requested_endpoint_or_model_does_not_exist"),
+            solution = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_check_that_the_base_url_in_settings_models_is_comp") +
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.api_usually_ending_in_v1_chat_completions_and_that_the"),
             retryable = false
         )
         408 -> Info(
             code = 408,
-            title = "请求超时",
-            reason = "服务端等待请求超时。",
-            solution = "网络可能不稳定，稍后重试。若持续出现，检查网络或代理设置。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_request_timeout"),
+            reason = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_the_server_timed_out_waiting_for_the_request"),
+            solution = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_the_network_may_be_unstable_retry_later_if_it_pers"),
             retryable = true,
             retryAfterMs = 2000L
         )
         413 -> Info(
             code = 413,
-            title = "请求体过大",
-            reason = "发送的内容超过了服务端限制。",
-            solution = "上下文太长或图片太大。可以新建会话、减少历史消息，或压缩图片后重试。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_request_too_large"),
+            reason = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_the_content_exceeds_the_server_limit"),
+            solution = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_context_is_too_long_or_images_too_large_start_a_ne"),
             retryable = false
         )
         422 -> Info(
             code = 422,
-            title = "参数错误",
-            reason = "请求体参数不合法。",
-            solution = "通常是某个参数取值超出范围（如 temperature 过大）。" +
-                    "请检查「设置 → 模型」里的采样参数。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_invalid_parameters"),
+            reason = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_the_request_parameters_are_invalid"),
+            solution = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_usually_a_parameter_is_out_of_range_e_g_temperatur") +
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.api_check_the_sampling_parameters_in_settings_models"),
             retryable = false
         )
         429 -> {
@@ -117,10 +117,10 @@ object ApiErrorInfo {
             } else {
                 Info(
                     code = 429,
-                    title = "请求速率达到上限",
-                    reason = "请求速率或并发数超过服务商限制（限速，不是配额用尽）。",
-                    solution = "稍等片刻再试。如果经常遇到，可以降低调用频率，" +
-                            "或到服务商控制台查看限速规则并升级套餐。",
+                    title = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_rate_limit_reached"),
+                    reason = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_request_rate_or_concurrency_exceeded_provider_limi"),
+                    solution = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_wait_a_moment_and_retry_if_frequent_lower_the_call") +
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.api_or_check_rate_limit_rules_and_upgrade_your_plan_in"),
                     retryable = true,
                     retryAfterMs = 5000L
                 )
@@ -128,42 +128,42 @@ object ApiErrorInfo {
         }
         500 -> Info(
             code = 500,
-            title = "服务器内部故障",
-            reason = "服务商服务器内部出错。",
-            solution = "这不是你的问题，等待后重试即可。若长时间持续，请联系服务商。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_internal_server_error"),
+            reason = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_the_provider_server_had_an_internal_error"),
+            solution = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_not_your_fault_wait_and_retry_if_it_persists_conta"),
             retryable = true,
             retryAfterMs = 3000L
         )
         502 -> Info(
             code = 502,
-            title = "网关错误",
-            reason = "服务商网关无法正常转发请求。",
-            solution = "通常是服务端瞬时故障，稍后重试。若用中转站，也可能是中转站本身的问题。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_gateway_error"),
+            reason = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_the_provider_gateway_could_not_forward_the_request"),
+            solution = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_usually_a_transient_server_issue_retry_later_if_us"),
             retryable = true,
             retryAfterMs = 3000L
         )
         503 -> Info(
             code = 503,
-            title = "服务器繁忙",
-            reason = "服务端负载过高，暂时无法处理请求。",
-            solution = "稍后重试即可。高峰期（如工作日白天）更容易遇到。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_server_busy"),
+            reason = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_the_server_is_overloaded_and_cannot_handle_the_req"),
+            solution = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_retry_later_more_common_during_peak_hours_e_g_week"),
             retryable = true,
             retryAfterMs = 5000L
         )
         504 -> Info(
             code = 504,
-            title = "网关超时",
-            reason = "服务端处理超时。",
-            solution = "可能是请求太复杂或服务端繁忙，稍后重试。",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_gateway_timeout"),
+            reason = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_the_server_timed_out_processing_the_request"),
+            solution = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_the_request_may_be_too_complex_or_the_server_busy"),
             retryable = true,
             retryAfterMs = 3000L
         )
         else -> Info(
             code = code,
-            title = if (code in 500..599) "服务端错误" else "请求失败",
-            reason = "服务端返回了未预期的状态码。",
-            solution = if (code in 500..599) "稍后重试。若持续出现，请联系服务商。"
-            else "请检查模型配置，或把下面的原始错误信息发给服务商。",
+            title = if (code in 500..599) net.xinkong.furagent.shared.i18n.Localization.t("ui.api_server_error") else net.xinkong.furagent.shared.i18n.Localization.t("ui.api_request_failed"),
+            reason = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_the_server_returned_an_unexpected_status_code"),
+            solution = if (code in 500..599) net.xinkong.furagent.shared.i18n.Localization.t("ui.api_retry_later_if_it_persists_contact_the_provider")
+            else net.xinkong.furagent.shared.i18n.Localization.t("ui.api_check_model_config_or_send_the_raw_error_below_to"),
             retryable = code in 500..599
         )
     }
@@ -243,11 +243,11 @@ object ApiErrorInfo {
         val reason = if (codeHit) {
             "账号的用量配额已用尽（不是限速，重试无用）。"
         } else {
-            "账号的用量配额或余额不足（不是限速，重试无用）。"
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.api_account_quota_or_balance_exhausted_not_rate_limiti")
         }
 
         val solution = buildString {
-            append("需要等配额重置，或充值/升级套餐后才能继续。")
+            append(net.xinkong.furagent.shared.i18n.Localization.t("ui.api_wait_for_quota_reset_or_top_up_upgrade_your_plan_t"))
             if (resetHint != null) {
                 append("\n\n服务端提示重置时间：")
                 append(resetHint)
@@ -256,7 +256,7 @@ object ApiErrorInfo {
 
         return Info(
             code = 429,
-            title = "用量配额已用尽",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_quota_exhausted"),
             reason = reason,
             solution = solution,
             retryable = false

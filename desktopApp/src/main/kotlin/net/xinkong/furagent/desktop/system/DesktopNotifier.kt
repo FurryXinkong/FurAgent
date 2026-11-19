@@ -22,17 +22,32 @@ object DesktopNotifier {
         val onShowWindow: () -> Unit = {},
         val onHideWindow: () -> Unit = {},
         val onOpenSettings: () -> Unit = {},
-        val onQuitApp: () -> Unit = {}
+        val onQuitApp: () -> Unit = {},
+        /**
+         * 复用 Compose Tray 发通知：返回 true 表示已成功投递。
+         * 常驻托盘由 Compose 的 Tray 创建时，本模块不再自建第二个图标，
+         * 而是走这条通道真正弹通知——绝不退化成"只打日志"。
+         */
+        val onNotify: (title: String, content: String, type: NotificationType) -> Boolean = DEFAULT_NOTIFY
     )
 
-    /** 保留兼容，空实现。 */
+    /** 通知类型：映射到 Compose Notification.Type / AWT TrayIcon.MessageType。 */
+    enum class NotificationType { NONE, INFO, WARNING, ERROR }
+
+    private val DEFAULT_NOTIFY: (String, String, NotificationType) -> Boolean = { _, _, _ -> false }
+
+    @Volatile private var actions: TrayActions = TrayActions()
+
     fun setActions(a: TrayActions) {
-        // 无操作
+        actions = a
+        // 注册了 Compose Tray 通道：允许启用，不必自建第二个图标
+        if (a.onNotify !== DEFAULT_NOTIFY) composeTrayAvailable = true
     }
 
     @Volatile private var trayIcon: TrayIcon? = null
     @Volatile private var initialized = false
     @Volatile private var available = false
+    @Volatile private var composeTrayAvailable = false
     private val initLock = Any()
 
     private fun ensureInit() {
@@ -47,17 +62,15 @@ object DesktopNotifier {
                     return
                 }
                 val tray = SystemTray.getSystemTray()
-                // 检测 Compose 的 Tray 是否已经创建了图标。
-                // 两者都创建会导致 Windows 托盘区出现两个 FurAgent 图标。
-                // 若已有，本模块降级为只打日志（用户可通过托盘交互，本模块只发通知调用场景
-                // 会比较少见，日志足以排查；通知仍可通过其他 UI 途径到达用户）。
+                // 已有托盘图标（通常是 Compose 的 Tray）：不再自建第二个图标，
+                // 也不再"降级为只打日志"——通知改走 Compose Tray 通道真正弹出。
                 val existing = tray.trayIcons
-                if (existing.isNotEmpty()) {
+                if (existing.isNotEmpty() || composeTrayAvailable) {
                     DesktopLogger.info(
                         "Notify",
-                        "检测到 ${existing.size} 个已有托盘图标（Compose Tray），DesktopNotifier 降级为只打日志"
+                        "复用已有托盘图标（${existing.size} 个），通知走 Compose Tray 通道"
                     )
-                    available = false
+                    available = true
                     return
                 }
                 val image = net.xinkong.furagent.desktop.ui.AppIcon.awtImage()
@@ -91,15 +104,29 @@ object DesktopNotifier {
             // 日志本身失败也不能影响后续
         }
 
+        // 优先走 Compose Tray 通道（常驻托盘由 Compose 创建时）
+        val nt = NotificationType.INFO
+        try {
+            if (actions.onNotify(title, content, nt)) return
+        } catch (e: Exception) {
+            DesktopLogger.warn("Notify", "Compose Tray 通知失败：${e.message}")
+        }
+
         ensureInit()
         if (!available) return
 
         try {
             val icon = trayIcon ?: return
+            val msgType = when (nt) {
+                NotificationType.NONE -> TrayIcon.MessageType.NONE
+                NotificationType.INFO -> TrayIcon.MessageType.INFO
+                NotificationType.WARNING -> TrayIcon.MessageType.WARNING
+                NotificationType.ERROR -> TrayIcon.MessageType.ERROR
+            }
             icon.displayMessage(
                 title.ifBlank { "FurAgent" },
                 content.take(500),
-                TrayIcon.MessageType.NONE
+                msgType
             )
         } catch (e: Exception) {
             DesktopLogger.warn(

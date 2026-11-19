@@ -1,10 +1,8 @@
 package net.xinkong.furagent.shared.util
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import net.xinkong.furagent.shared.tools.ToolLogger
 import okhttp3.*
 import org.jsoup.Jsoup
@@ -233,6 +231,9 @@ object WebSearchEngine {
             }
             results
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             ToolLogger.log("ERR", "360 搜索异常：${e.message}")
             null
         }
@@ -345,6 +346,9 @@ object WebSearchEngine {
             }
             results
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             ToolLogger.log("ERR", "百度搜索异常：${e.message}")
             null
         }
@@ -427,6 +431,9 @@ object WebSearchEngine {
             }
             results
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             ToolLogger.log("ERR", "必应搜索异常：${e.message}")
             null
         }
@@ -462,6 +469,9 @@ object WebSearchEngine {
         val renderedHtml: String? = try {
             renderPageHtml(validUrl, RENDER_TIMEOUT_MS)
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                ensureActive()
+            }
             ToolLogger.log("FETCH", "渲染失败，回退静态抓取：${e.message}")
             null
         }
@@ -482,6 +492,9 @@ object WebSearchEngine {
                 }
                 response.use { it.body.string() }
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 return@withContext "失败：${e.message ?: "网络错误"}"
             }
         }

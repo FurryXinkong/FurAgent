@@ -3,15 +3,17 @@ package net.xinkong.furagent.desktop.ui
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,8 +28,8 @@ import kotlinx.coroutines.delay
 import net.xinkong.furagent.desktop.data.DesktopSettings
 import net.xinkong.furagent.desktop.system.EnvDetector
 import net.xinkong.furagent.desktop.system.NativeFilePicker
-import java.io.File
 import net.xinkong.furagent.desktop.ui.theme.Radius
+import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -69,7 +71,7 @@ fun EnvDetectSection(
 
     val detectedCount = statuses.count { it.detected }
 
-    HintText("检测本机已安装的常用开发工具。已安装的工具会告知 AI，可直接在命令中使用。")
+    HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.detects_common_dev_tools_installed_locally_ai_is_told_about"))
     HintText("点\"选择路径\"可手动指定可执行文件位置；手动路径优先于自动探测。")
 
     if (loading) {
@@ -81,7 +83,7 @@ fun EnvDetectSection(
                 Modifier.size(14.dp), strokeWidth = 2.dp, color = AccentColor()
             )
             Spacer(Modifier.width(10.dp))
-            Text("正在检测…", fontSize = 12.sp, color = TextSecondary())
+            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.detecting"), fontSize = 12.sp, color = TextSecondary())
         }
     } else {
         Row(
@@ -89,7 +91,7 @@ fun EnvDetectSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "已检测到 $detectedCount / ${statuses.size} 个工具",
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.detected_n_tools", detectedCount, statuses.size),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = TextSecondary(),
@@ -102,7 +104,7 @@ fun EnvDetectSection(
                 },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
             ) {
-                Text("重新检测", fontSize = 11.sp, color = AccentColor())
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.re_check"), fontSize = 11.sp, color = AccentColor())
             }
         }
         GlassDivider(color = BorderSubtle())
@@ -129,7 +131,7 @@ fun EnvDetectSection(
                         onPickPath = {
                             // 改用原生文件对话框
                             val f = NativeFilePicker.pickFile(
-                                title = "选择 ${s.displayName} 可执行文件"
+                                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.choose_p_executable_p1", s.displayName)
                             ) ?: return@EnvToolRow
                             if (!f.exists() || !f.isFile) {
                                 onInfo("所选文件不存在或不是文件：${f.absolutePath}")
@@ -207,7 +209,7 @@ fun EnvDetectSection(
                                 vScroll.animateScrollTo(vScroll.maxValue)
                             }
                             Text(
-                                installOutput.ifBlank { "等待输出…" },
+                                installOutput.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.waiting_for_output") },
                                 fontSize = 11.sp, fontFamily = FontFamily.Monospace,
                                 color = TextPrimary(), lineHeight = 15.sp,
                                 modifier = Modifier.verticalScroll(vScroll)
@@ -217,7 +219,7 @@ fun EnvDetectSection(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (installingKey != null) {
                                 Text(
-                                    "安装中，请不要关闭窗口…",
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.installing_please_do_not_close_the_window"),
                                     fontSize = 11.sp, color = WarningColor(),
                                     modifier = Modifier.weight(1f)
                                 )
@@ -225,7 +227,7 @@ fun EnvDetectSection(
                                 Spacer(Modifier.weight(1f))
                             }
                             SecondaryButton(
-                                text = "关闭",
+                                text = net.xinkong.furagent.shared.i18n.Localization.t("ui.close"),
                                 enabled = installingKey == null
                             ) {
                                 installingDialog = null
@@ -252,9 +254,9 @@ fun EnvDetectSection(
     pendingClearToolKey?.let { key ->
         val def = EnvDetector.TOOLS.firstOrNull { it.key == key }
         ConfirmDialog(
-            title = "清除手动路径",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_manual_path"),
             message = "确定清除 ${def?.displayName ?: key} 的手动路径？清除后将回退到自动探测。",
-            confirmText = "清除",
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_2"),
             onConfirm = {
                 val newMap = settings.customToolPaths.toMutableMap()
                 newMap.remove(key)
@@ -314,7 +316,7 @@ fun EnvToolRow(
                                 .padding(horizontal = 6.dp, vertical = 1.dp)
                         ) {
                             Text(
-                                if (customValid) "已自定义" else "自定义路径无效",
+                                if (customValid) net.xinkong.furagent.shared.i18n.Localization.t("ui.customized") else net.xinkong.furagent.shared.i18n.Localization.t("ui.invalid_custom_path"),
                                 fontSize = 9.sp,
                                 color = if (customValid) AccentColor() else ErrorColor(),
                                 fontWeight = FontWeight.Medium
@@ -327,7 +329,7 @@ fun EnvToolRow(
                     buildString {
                         if (hasCustom) {
                             append(customPath)
-                            if (!customValid) append("  （无效）")
+                            if (!customValid) append(net.xinkong.furagent.shared.i18n.Localization.t("ui.invalid"))
                         } else if (status.detected) {
                             append(status.version.ifBlank { status.path })
                         } else {
@@ -347,14 +349,14 @@ fun EnvToolRow(
 
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SecondaryButton(text = "选择路径", onClick = onPickPath)
+            SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.choose_path"), onClick = onPickPath)
             if (hasCustom) {
-                DangerButton(text = "清除", onClick = onClearPath)
+                DangerButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_2"), onClick = onClearPath)
             } else if (status.detected && status.path.isNotBlank()) {
-                SecondaryButton(text = "使用检测到的路径", onClick = onUseDetected)
+                SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.use_detected_path"), onClick = onUseDetected)
             }
             if (!status.detected) {
-                SecondaryButton(text = "一键安装", onClick = onInstall)
+                SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.one_click_install"), onClick = onInstall)
             }
         }
     }

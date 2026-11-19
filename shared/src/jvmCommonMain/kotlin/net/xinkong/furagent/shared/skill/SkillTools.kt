@@ -52,15 +52,19 @@ object SkillTools {
                     "\nparams 格式：{\"参数名\":{\"type\":\"string\",\"description\":\"说明\",\"required\":true}}，" +
                     "type 只能是 string/integer/number/boolean。" +
                     "\n\n【脚本配置】脚本需要 API Key / 默认值这类长期参数时，用 CONFIG 声明配置项" +
-                    "（格式同 params，额外支持 secret:true 打码、default 默认值），" +
-                    "再用 op=config 写入实际值。运行时配置会以 args[\"_config\"] 和环境变量 " +
-                    "FURAGENT_SKILL_CONFIG 注入脚本，脚本里读 args.get(\"_config\", {}) 即可。" +
+                    "（格式同 params，额外支持 secret:true 打码、default 默认值）。" +
+                    "普通配置（默认值、开关、URL 等）可以用 op=config 写入实际值；" +
+                    "运行时配置会以 args[\"_config\"] 和环境变量 FURAGENT_SKILL_CONFIG 注入脚本，" +
+                    "脚本里读 args.get(\"_config\", {}) 即可，FurAgent 注入前已解密，脚本拿到的是明文。" +
                     "\n【配置结构】values 和 config.values 都是「键到值」对象；不要把键直接放在外层 args 上，" +
                     "例如写 values={\"signature\":\"xxx\"}，不要写 args.signature。写入后会回读校验并回报实际写入的键。" +
-                    "\n【密钥安全】声明 secret:true 的配置项必须写清楚 description（如「GitHub Personal Access Token」），" +
-                    "否则 create 会被拒绝。密钥值由用户在自定义脚本页手动填写，" +
-                    "**你不要也不要尝试用 op=config 写入密钥值**，更不要用 read_file 去读 scripts/ 下的配置文件。" +
-                    "敏感值落盘时已加密，你读到也只会是混淆串。" +
+                    "\n【密钥安全 · 必读】secret:true 的项是用户专属密钥，只允许用户在「自定义脚本 → 配置」里手动填写：" +
+                    "① 不得用 op=config、write_file、file_op、execute_command 写入或改写密钥值；" +
+                    "② 不得用 read_file 读 scripts/ 下的 .config.json（里面是 sk- 开头的混淆串，不是明文，读到了也没用）；" +
+                    "③ 不要让用户把密钥贴进对话，也不要把密钥写进脚本代码、PARAMS 或 default；" +
+                    "④ 脚本报 invalid_api_key / 鉴权失败时，不要反复重写配置、重建脚本或清空重填，" +
+                    "直接告诉用户去「自定义脚本 → 配置」重新填一次密钥即可；" +
+                    "⑤ create 时 secret 项必须写清楚 description，否则会被拒绝。" +
                     "\n创建后建议用 pytool(op=run) 实测一次，再告知用户用法。",
             paramsSchema = """{"type":"object","properties":{"op":{"type":"string","enum":["list","info","run","create","delete","config"]},"name":{"type":"string"},"args":{"type":"object"},"description":{"type":"string"},"params":{"type":"object"},"config":{"type":"object"},"values":{"type":"object"},"enabled":{"type":"boolean"},"code":{"type":"string"},"timeout":{"type":"integer"}},"required":["op"]}"""
         )
@@ -210,7 +214,8 @@ object SkillTools {
             return ToolResult.fail(
                 "拒绝写入敏感配置项：${rejected.joinToString(", ")}\n\n" +
                         "这些项声明了 secret=true，只能由用户在「自定义脚本 → 配置」里手动填写。" +
-                        "AI 不得读写密钥。"
+                        "不要重试写入、不要用 write_file/file_op 改配置文件、不要让用户把密钥贴进对话；" +
+                        "如果脚本报鉴权失败，直接告诉用户去配置页重填一次即可。"
             )
         }
 
@@ -359,7 +364,7 @@ object SkillTools {
             }
         }
         if (meta.configSpec.isNotEmpty()) {
-            sb.append("配置项（用 op=config 读写）：\n")
+            sb.append("配置项（secret 项仅用户可填，AI 不可写入）：\n")
             meta.configSpec.forEach { (k, c) ->
                 sb.append("  - ").append(k).append("（").append(c.type)
                 if (c.secret) sb.append("，敏感")
@@ -414,13 +419,19 @@ object SkillTools {
         val meta = SkillStore.find(name)
             ?: return ToolResult.fail("脚本不存在：$name（可用 pytool(op=list) 查看）")
 
-        // 必填参数校验
-        val missing = meta.params.filter { it.value.required && !scriptArgs.has(it.key) }.keys
+        val cfg = SkillStore.loadConfig(name)
+        // 禁用必须是执行闸门，而不只影响工具列表可见性——否则 AI 记得工具名仍能跑禁用脚本。
+        if (!cfg.enabled) return ToolResult.fail("脚本已禁用：$name（请到设置里启用后再运行）")
+
+        // 必填参数校验：不仅要看 key 存在，还要看值非空。
+        // 传 "" 或 JSONObject.NULL 时 has() 为 true，此前会放过，脚本收到空值。
+        val missing = meta.params.filter { (k, p) ->
+            p.required && scriptArgs.opt(k).let { v -> v == null || v == JSONObject.NULL || v.toString().isBlank() }
+        }.keys
         if (missing.isNotEmpty()) {
             return ToolResult.fail("缺少必填参数：${missing.joinToString(", ")}")
         }
 
-        val cfg = SkillStore.loadConfig(name)
         val timeout = SkillStore.effectiveTimeout(meta, cfg)
 
         return SkillStore.rt().runScript(meta, scriptArgs, cfg, timeout)

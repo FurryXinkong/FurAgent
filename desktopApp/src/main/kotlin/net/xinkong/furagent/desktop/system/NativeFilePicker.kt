@@ -55,24 +55,24 @@ object NativeFilePicker {
         val filter = buildFilter(extensions)
         val script = buildString {
             append("Add-Type -AssemblyName System.Windows.Forms\n")
-            append("\$d = New-Object System.Windows.Forms.OpenFileDialog\n")
-            append("\$d.Title = ").append(psQuote(title)).append('\n')
-            append("\$d.Multiselect = \$").append(if (multiple) "true" else "false").append('\n')
+            append($$"$d = New-Object System.Windows.Forms.OpenFileDialog\n")
+            append($$"$d.Title = ").append(psQuote(title)).append('\n')
+            append($$"$d.Multiselect = $").append(if (multiple) "true" else "false").append('\n')
             if (filter.isNotBlank()) {
-                append("\$d.Filter = ").append(psQuote(filter)).append('\n')
+                append($$"$d.Filter = ").append(psQuote(filter)).append('\n')
             }
             initialDir?.let { dir ->
                 if (dir.isDirectory) {
-                    append("\$d.InitialDirectory = ").append(psQuote(dir.absolutePath)).append('\n')
+                    append($$"$d.InitialDirectory = ").append(psQuote(dir.absolutePath)).append('\n')
                 }
             }
             // 用 TopMost 的临时窗体做 owner，确保对话框弹在最前面
-            append("\$f = New-Object System.Windows.Forms.Form\n")
-            append("\$f.TopMost = \$true\n")
-            append("if (\$d.ShowDialog(\$f) -eq 'OK') {\n")
-            append("  \$d.FileNames | ForEach-Object { Write-Output \$_ }\n")
+            append($$"$f = New-Object System.Windows.Forms.Form\n")
+            append($$"$f.TopMost = $true\n")
+            append($$"if ($d.ShowDialog($f) -eq 'OK') {\n")
+            append($$"  $d.FileNames | ForEach-Object { Write-Output $_ }\n")
             append("}\n")
-            append("\$f.Dispose()\n")
+            append($$"$f.Dispose()\n")
         }
         val out = runPowerShell(script) ?: return emptyList()
         return out.lineSequence()
@@ -91,17 +91,17 @@ object NativeFilePicker {
     fun pickDirectory(title: String = "选择文件夹", initialDir: File? = null): File? {
         val script = buildString {
             append("Add-Type -AssemblyName System.Windows.Forms\n")
-            append("\$d = New-Object System.Windows.Forms.FolderBrowserDialog\n")
-            append("\$d.Description = ").append(psQuote(title)).append('\n')
+            append($$"$d = New-Object System.Windows.Forms.FolderBrowserDialog\n")
+            append($$"$d.Description = ").append(psQuote(title)).append('\n')
             initialDir?.let { dir ->
                 if (dir.isDirectory) {
-                    append("\$d.SelectedPath = ").append(psQuote(dir.absolutePath)).append('\n')
+                    append($$"$d.SelectedPath = ").append(psQuote(dir.absolutePath)).append('\n')
                 }
             }
-            append("\$f = New-Object System.Windows.Forms.Form\n")
-            append("\$f.TopMost = \$true\n")
-            append("if (\$d.ShowDialog(\$f) -eq 'OK') { Write-Output \$d.SelectedPath }\n")
-            append("\$f.Dispose()\n")
+            append($$"$f = New-Object System.Windows.Forms.Form\n")
+            append($$"$f.TopMost = $true\n")
+            append($$"if ($d.ShowDialog($f) -eq 'OK') { Write-Output $d.SelectedPath }\n")
+            append($$"$f.Dispose()\n")
         }
         val out = runPowerShell(script)?.trim().orEmpty()
         if (out.isBlank()) return null
@@ -124,23 +124,23 @@ object NativeFilePicker {
         val filter = buildFilter(extensions)
         val script = buildString {
             append("Add-Type -AssemblyName System.Windows.Forms\n")
-            append("\$d = New-Object System.Windows.Forms.SaveFileDialog\n")
-            append("\$d.Title = ").append(psQuote(title)).append('\n')
+            append($$"$d = New-Object System.Windows.Forms.SaveFileDialog\n")
+            append($$"$d.Title = ").append(psQuote(title)).append('\n')
             if (defaultName.isNotBlank()) {
-                append("\$d.FileName = ").append(psQuote(defaultName)).append('\n')
+                append($$"$d.FileName = ").append(psQuote(defaultName)).append('\n')
             }
             if (filter.isNotBlank()) {
-                append("\$d.Filter = ").append(psQuote(filter)).append('\n')
+                append($$"$d.Filter = ").append(psQuote(filter)).append('\n')
             }
             initialDir?.let { dir ->
                 if (dir.isDirectory) {
-                    append("\$d.InitialDirectory = ").append(psQuote(dir.absolutePath)).append('\n')
+                    append($$"$d.InitialDirectory = ").append(psQuote(dir.absolutePath)).append('\n')
                 }
             }
-            append("\$f = New-Object System.Windows.Forms.Form\n")
-            append("\$f.TopMost = \$true\n")
-            append("if (\$d.ShowDialog(\$f) -eq 'OK') { Write-Output \$d.FileName }\n")
-            append("\$f.Dispose()\n")
+            append($$"$f = New-Object System.Windows.Forms.Form\n")
+            append($$"$f.TopMost = $true\n")
+            append($$"if ($d.ShowDialog($f) -eq 'OK') { Write-Output $d.FileName }\n")
+            append($$"$f.Dispose()\n")
         }
         val out = runPowerShell(script)?.trim().orEmpty()
         if (out.isBlank()) return null
@@ -173,7 +173,7 @@ object NativeFilePicker {
             // 旧实现先 readText() 再 waitFor(10 分钟)：
             // 用户走开不点对话框时，PowerShell 进程会占着 10 分钟。
             // 改成后台线程读输出 + 主线程等待，超时 5 分钟强制终止。
-            val outRef = java.util.concurrent.atomic.AtomicReference<String>("")
+            val outRef = java.util.concurrent.atomic.AtomicReference("")
             val reader = Thread {
                 try {
                     outRef.set(proc.inputStream.bufferedReader(Charsets.UTF_8).readText())
@@ -218,7 +218,7 @@ object NativeFilePicker {
     private object DesktopLoggerHolder {
         fun log(msg: String) {
             try {
-                net.xinkong.furagent.desktop.system.DesktopLogger.warn("FilePicker", msg)
+                DesktopLogger.warn("FilePicker", msg)
             } catch (_: Throwable) { }
         }
     }

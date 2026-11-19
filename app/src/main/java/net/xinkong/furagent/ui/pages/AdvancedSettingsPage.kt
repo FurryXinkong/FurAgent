@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package net.xinkong.furagent.ui.pages
 
 import android.content.Context
@@ -20,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import net.xinkong.furagent.data.*
+import net.xinkong.furagent.system.NotificationHelper
 import net.xinkong.furagent.system.notifyToast
 import net.xinkong.furagent.tools.ToolRegistry
 import net.xinkong.furagent.ui.*
@@ -38,6 +37,7 @@ fun AdvancedSettingsPage(
     onSettingsChanged: (AppSettings) -> Unit,
     onImportRequested: (String) -> Unit,
     onOpenPermissions: () -> Unit,
+    onOpenEnhancements: () -> Unit,
     onOpenEnvStore: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -84,7 +84,7 @@ fun AdvancedSettingsPage(
                     val inputStream = context.contentResolver.openInputStream(it)
                     val text = inputStream?.bufferedReader()?.use { reader -> reader.readText() }
                     if (text.isNullOrBlank()) {
-                        notifyToast(context, "读取文件失败")
+                        notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.failed_to_read_file"))
                         return@launch
                     }
                     onImportRequested(text)
@@ -117,29 +117,29 @@ fun AdvancedSettingsPage(
                 wfRefreshKey++
                 showWorkflowEditor = false
                 editingWorkflow = null
-                notifyToast(context, "已保存")
+                notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.saved"))
             }
         )
     }
 
     pendingDeleteWorkflow?.let { w ->
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { pendingDeleteWorkflow = null },
             properties = androidx.compose.ui.window.DialogProperties(
                 dismissOnClickOutside = false, dismissOnBackPress = false
             ),
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("删除工作流") },
-            text = { Text("确定删除「${w.name}」？不可恢复。") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_workflow")) },
+            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_p_cannot_be_undone_p1", w.name)) },
             confirmButton = {
                 TextButton(onClick = {
                     WorkflowStore.delete(context, w.id)
                     wfRefreshKey++
                     pendingDeleteWorkflow = null
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteWorkflow = null }) { Text("取消") }
+                TextButton(onClick = { pendingDeleteWorkflow = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             }
         )
     }
@@ -147,13 +147,13 @@ fun AdvancedSettingsPage(
     Scaffold(
         topBar = {
             PocoPageTopBar(
-                title = "高级设置",
-                subtitle = "安全、权限、提示词、工具与工作流",
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.advanced_settings"),
+                subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.security_permissions_prompts_tools_workflows"),
                 onBack = { flushAndBack() },
                 actions = {
                     TextButton(onClick = { flushAndBack() }) {
                         Text(
-                            "完成",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.done"),
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -184,11 +184,11 @@ fun AdvancedSettingsPage(
                 // 去重 安全确认开关已统一到「设置 → 安全确认」，
                 // 这里不再重复一份（之前两处都有，用户看到两个“安全确认”很困惑，
                 // 且这里缺 requireConfirmPython，两边不一致）。
-                item { PocoGroupTitle("记忆") }
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("nav.memory")) }
                 item {
                     PocoCard {
                         PocoSwitchRow(
-                            "启用长期记忆", "AI 自动读取已保存的记忆",
+                            "启用长期记忆", net.xinkong.furagent.shared.i18n.Localization.t("ui.ai_automatically_reads_saved_memories"),
                             local.enableMemory
                         ) { quickSave(local.copy(enableMemory = it)) }
                     }
@@ -196,12 +196,12 @@ fun AdvancedSettingsPage(
                 item { Spacer(Modifier.height(8.dp)) }
 
                 // ============ 权限 ============
-                item { PocoGroupTitle("权限") }
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.permissions")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                "查看并管理通知、悬浮窗、定位、Shizuku 等系统权限。",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.view_and_manage_system_permissions_such_as_notifications_ove"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -211,29 +211,55 @@ fun AdvancedSettingsPage(
                                 shape = RoundedCornerShape(AppRadius.SM),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("打开权限管理")
+                                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.open_permission_settings"))
                             }
                         }
                     }
                 }
                 item { Spacer(Modifier.height(8.dp)) }
 
-                // ============ 用户附加指令 ============
-                item { PocoGroupTitle("用户附加指令") }
+                // ============ 增强组件 ============
+                // Shizuku / Termux 属于「可选但决定上限」的依赖：没有它们 FurAgent
+                // 也能跑，但拿不到 shell 与完整 Linux 环境。这里只做入口，
+                // 具体渠道与合规声明放独立页面，避免高级设置越堆越长。
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.enhancements")) }
+                item {
+                    PocoCard {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.shizuku_provides_shell_access_termux_provides_a_full_linux_e") +
+                                        net.xinkong.furagent.shared.i18n.Localization.t("ui.both_are_optional_this_app_does_not_bundle_or_redistribute_t"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Button(
+                                onClick = onOpenEnhancements,
+                                shape = RoundedCornerShape(AppRadius.SM),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.manage_enhancements"))
+                            }
+                        }
+                    }
+                }
+                item { Spacer(Modifier.height(8.dp)) }
+
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.additional_user_instructions")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp).animateContentSize()) {
                             Text(
-                                "默认系统提示词始终生效，这里填写的内容会追加在后面，" +
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.the_default_system_prompt_always_applies_text_entered_here_i") +
                                         "用于额外指令（例如\"回答尽量简短\"），而不是覆盖默认规则。" +
-                                        "支持 {TIME} 和 {PATHS} 占位符。",
+                                        net.xinkong.furagent.shared.i18n.Localization.t("ui.supports_time_and_paths_placeholders"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(Modifier.height(8.dp))
                             TextButton(onClick = { showPromptAdvanced = !showPromptAdvanced }) {
                                 Text(
-                                    if (showPromptAdvanced) "收起" else "展开编辑",
+                                    if (showPromptAdvanced) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand_editor"),
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
@@ -254,19 +280,19 @@ fun AdvancedSettingsPage(
                 item { Spacer(Modifier.height(8.dp)) }
 
                 // ============ 工具 ============
-                item { PocoGroupTitle("工具") }
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.tools")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                "关闭不需要的工具可以减少模型误调用，并节省 token 消耗。",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.disabling_unused_tools_reduces_mis_invocations_and_saves_tok"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(Modifier.height(8.dp))
                             TextButton(onClick = { showToolsAdvanced = !showToolsAdvanced }) {
                                 Text(
-                                    if (showToolsAdvanced) "收起工具列表" else "展开工具列表",
+                                    if (showToolsAdvanced) net.xinkong.furagent.shared.i18n.Localization.t("ui.collapse_tool_list") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand_tool_list"),
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
@@ -304,12 +330,12 @@ fun AdvancedSettingsPage(
                 item { Spacer(Modifier.height(8.dp)) }
 
                 // ============ 环境变量 ============
-                item { PocoGroupTitle("环境变量") }
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.environment_variables")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                "AI 通过 env_store 工具读写的键值对，跨轮次保存数据。",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.key_value_pairs_read_and_written_by_ai_via_the_env_store_too"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -319,7 +345,7 @@ fun AdvancedSettingsPage(
                                 shape = RoundedCornerShape(AppRadius.SM),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("打开环境变量管理")
+                                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.open_environment_variable_manager"))
                             }
                         }
                     }
@@ -327,19 +353,19 @@ fun AdvancedSettingsPage(
                 item { Spacer(Modifier.height(8.dp)) }
 
                 // ============ 工具通知白名单 ============
-                item { PocoGroupTitle("工具通知白名单") }
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_notification_whitelist")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp).animateContentSize()) {
                             Text(
-                                "为空表示所有工具都通知；非空时只通知勾选的工具。",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.empty_means_notify_for_all_tools_otherwise_only_notify_for_c"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(Modifier.height(8.dp))
                             TextButton(onClick = { showNotifyToolsAdvanced = !showNotifyToolsAdvanced }) {
                                 Text(
-                                    if (showNotifyToolsAdvanced) "收起" else "展开白名单",
+                                    if (showNotifyToolsAdvanced) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand_whitelist"),
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
@@ -373,7 +399,7 @@ fun AdvancedSettingsPage(
                 item { Spacer(Modifier.height(8.dp)) }
 
                 // ============ 工作流 ============
-                item { PocoGroupTitle("工作流") }
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.workflow")) }
                 item {
                     PocoCard {
                         Column(
@@ -381,14 +407,14 @@ fun AdvancedSettingsPage(
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Text(
-                                "工作流把多个工具调用串成命名流程，AI 可以通过 workflow 工具直接执行。",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.workflows_chain_multiple_tool_calls_into_named_flows_that_ai"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             val workflows = remember(wfRefreshKey) { WorkflowStore.list(context) }
                             if (workflows.isEmpty()) {
                                 Text(
-                                    "暂无工作流。可点下方按钮添加。",
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.no_workflows_yet_tap_the_button_below_to_add_one"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -422,11 +448,11 @@ fun AdvancedSettingsPage(
                                         TextButton(onClick = {
                                             editingWorkflow = w
                                             showWorkflowEditor = true
-                                        }) { Text("编辑") }
+                                        }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.edit")) }
                                         TextButton(onClick = {
                                             pendingDeleteWorkflow = w
                                         }) {
-                                            Text("删除", color = MaterialTheme.colorScheme.error)
+                                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error)
                                         }
                                     }
                                 }
@@ -438,14 +464,14 @@ fun AdvancedSettingsPage(
                                 },
                                 shape = RoundedCornerShape(AppRadius.SM),
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("添加工作流") }
+                            ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_workflow")) }
                         }
                     }
                 }
                 item { Spacer(Modifier.height(8.dp)) }
 
                 // ============ 备份与恢复 ============
-                item { PocoGroupTitle("备份与恢复") }
+                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.backup_restore")) }
                 item {
                     PocoCard {
                         Column(
@@ -454,16 +480,18 @@ fun AdvancedSettingsPage(
                         ) {
                             Button(
                                 onClick = {
-                                    val f = SessionStore.exportAll(context, prefs)
+                                    val f = SessionStore.exportFull(context)
                                     if (f != null) {
-                                        notifyToast(context, "已导出：${f.absolutePath}")
+                                        NotificationHelper.showFileReadyNotification(
+                                            context, net.xinkong.furagent.shared.i18n.Localization.t("ui.configuration_and_conversations_exported"), f, "点击打开：${f.name}"
+                                        )
                                     } else {
-                                        notifyToast(context, "导出失败（无存储权限或路径不可写）")
+                                        notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.export_failed_no_storage_permission_or_path_not_writable"))
                                     }
                                 },
                                 shape = RoundedCornerShape(AppRadius.SM),
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("导出全部配置与会话") }
+                            ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.export_all_config_conversations")) }
 
                             OutlinedButton(
                                 // 用 */* 而非 application/json：SAF 对下载目录里的 .json
@@ -472,11 +500,11 @@ fun AdvancedSettingsPage(
                                 onClick = { importLauncher.launch("*/*") },
                                 shape = RoundedCornerShape(AppRadius.SM),
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("导入配置 (JSON)") }
+                            ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.import_config_json")) }
 
                             Text(
-                                "导出时 API Key 会被内置密钥混淆；导入时自动还原。" +
-                                        "导入时会弹出选项：追加导入保留现有数据，覆盖导入会先清空现有会话与记忆（覆盖前会二次确认）。",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.api_keys_are_obfuscated_on_export_and_restored_automatically") +
+                                        net.xinkong.furagent.shared.i18n.Localization.t("ui.full_backup_includes_everything_all_settings_conversations_m"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

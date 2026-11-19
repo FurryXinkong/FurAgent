@@ -14,16 +14,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
 import net.xinkong.furagent.bridge.PcBridgeClient
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.util.formatFileSize
@@ -84,7 +81,7 @@ fun PcFileTransferTab(
         val uri = sendUri ?: return
         if (sending || !httpReady) return
         sending = true
-        sendStatus = "正在上传…"
+        sendStatus = net.xinkong.furagent.shared.i18n.Localization.t("ui.uploading")
         sendOk = true
         sendProgress = 0f
 
@@ -139,9 +136,12 @@ fun PcFileTransferTab(
                 relayTargets = peers.filter { it.deviceName != localName }
                 relayTargetLoading = false
                 if (relayTargets.isNullOrEmpty()) {
-                    relayTargetError = "当前没有其他在线设备（只有本机和电脑）"
+                    relayTargetError = net.xinkong.furagent.shared.i18n.Localization.t("ui.no_other_online_devices_only_this_phone_and_the_pc")
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 relayTargetLoading = false
                 relayTargetError = "拉取设备列表失败：${e.message}"
                 onInfo("读取失败：${e.message}")
@@ -166,11 +166,14 @@ fun PcFileTransferTab(
                 }
                 relaySending = false
                 lastRelayId = relayId
-                lastRelayStatus = "已发起中转（等待对方回执…）"
+                lastRelayStatus = net.xinkong.furagent.shared.i18n.Localization.t("ui.relay_started_waiting_for_the_other_side_s_receipt")
                 onInfo("已发起中转，relayId=$relayId")
                 showRelayDialog = false
                 relayUri = null
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 relaySending = false
                 onInfo("发起中转失败：${e.message}")
             }
@@ -197,7 +200,7 @@ fun PcFileTransferTab(
                             modifier = Modifier.size(56.dp)
                         )
                         Text(
-                            "还没连接电脑",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.not_connected_to_a_pc_yet"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -205,7 +208,7 @@ fun PcFileTransferTab(
                         Text(
                             "1. 在电脑上打开 FurAgent Desktop\n" +
                                     "2. 查看电脑端显示的 IP 和端口\n" +
-                                    "3. 点下方按钮填到手机里",
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.3_tap_the_button_below_to_fill_it_into_your_phone"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -219,7 +222,7 @@ fun PcFileTransferTab(
                         ) {
                             Icon(Icons.Default.Settings, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("配置电脑连接")
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.configure_pc_connection"))
                         }
                     }
                 }
@@ -234,13 +237,13 @@ fun PcFileTransferTab(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        "发送到电脑",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.send_to_pc"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        if (httpReady) "HTTP 通道已就绪" else "HTTP 通道未就绪（请先连接）",
+                        if (httpReady) net.xinkong.furagent.shared.i18n.Localization.t("ui.http_channel_ready") else net.xinkong.furagent.shared.i18n.Localization.t("ui.http_channel_not_ready_connect_first"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -252,7 +255,7 @@ fun PcFileTransferTab(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            if (sendLocalName.isBlank()) "选择文件"
+                            if (sendLocalName.isBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.choose_file")
                             else "已选：$sendLocalName",
                             maxLines = 1
                         )
@@ -275,7 +278,7 @@ fun PcFileTransferTab(
                         )
                         Text(
                             if (sendProgress > 0f) "${(sendProgress * 100).toInt()}%"
-                            else "正在建立连接…",
+                            else net.xinkong.furagent.shared.i18n.Localization.t("ui.establishing_connection"),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -295,7 +298,7 @@ fun PcFileTransferTab(
                             )
                             Spacer(Modifier.width(8.dp))
                         }
-                        Text(if (sending) "上传中…" else "发送")
+                        Text(if (sending) net.xinkong.furagent.shared.i18n.Localization.t("ui.uploading_2") else net.xinkong.furagent.shared.i18n.Localization.t("ui.send"))
                     }
 
                     if (sendStatus.isNotBlank()) {
@@ -318,15 +321,15 @@ fun PcFileTransferTab(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        "转发给另一台设备",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.forward_to_another_device"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        "选一个本地文件，通过电脑中转给另一台手机 / 电脑。" +
-                                "适用于两台设备互相不在线、但都能连到同一台电脑的场景。" +
-                                "文件走 HTTP 通道，大文件也支持。",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.pick_a_local_file_and_relay_it_through_the_pc_to_another_pho") +
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.for_when_two_devices_are_offline_from_each_other_but_both_ca") +
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.files_go_through_the_http_channel_large_files_are_supported"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 17.sp
@@ -335,7 +338,7 @@ fun PcFileTransferTab(
                     Button(
                         onClick = {
                             if (!connected) {
-                                onInfo("请先连接电脑")
+                                onInfo(net.xinkong.furagent.shared.i18n.Localization.t("ui.please_connect_to_a_pc_first"))
                                 return@Button
                             }
                             relayPicker.launch("*/*")
@@ -346,7 +349,7 @@ fun PcFileTransferTab(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Send, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("选择文件并转发")
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.choose_file_and_forward"))
                     }
 
                     // 上一次 relay 的结果
@@ -382,12 +385,12 @@ fun PcFileTransferTab(
                             TextButton(onClick = {
                                 val status = PcBridgeClient.getRelayStatus(id)
                                 lastRelayStatus = if (status == null) {
-                                    "尚未收到回执（对方可能还在接收）"
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.no_receipt_yet_the_other_side_may_still_be_receiving")
                                 } else {
                                     if (status.first) "已完成：${status.second}"
                                     else "失败：${status.second}"
                                 }
-                            }) { Text("查询状态", fontSize = 12.sp) }
+                            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.check_status"), fontSize = 12.sp) }
                         }
                     }
                 }
@@ -401,18 +404,18 @@ fun PcFileTransferTab(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        "提示",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.tip"),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        "· 从电脑下载文件：到「浏览文件」标签页，单击文件名即可下载。",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.download_from_pc_go_to_the_browse_files_tab_and_click_a_file"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "· 与另一台手机 / 电脑直传文件（不经电脑中转）：到「直连传输」标签页。",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.direct_transfer_with_another_phone_pc_no_pc_relay_go_to_the"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -429,7 +432,7 @@ fun PcFileTransferTab(
         AlertDialog(
             onDismissRequest = { if (!relaySending) showRelayDialog = false },
             shape = RoundedCornerShape(AppRadius.DIALOG),
-            title = { Text("转发给另一台设备") },
+            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.forward_to_another_device")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (fileUri != null) {
@@ -467,7 +470,7 @@ fun PcFileTransferTab(
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    "正在拉取设备列表…",
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.fetching_device_list"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -484,7 +487,7 @@ fun PcFileTransferTab(
 
                         relayTargets.isNullOrEmpty() -> {
                             Text(
-                                "没有其他在线设备",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.no_other_online_devices"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -499,7 +502,7 @@ fun PcFileTransferTab(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    "选择目标设备：",
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.select_target_device"),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -507,12 +510,7 @@ fun PcFileTransferTab(
                                 relayTargets!!.forEach { peer ->
                                     val selected = relaySelectedTarget?.id == peer.id
                                     val bg by animateColorAsState(
-                                        targetValue = if (selected) {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
-                                        } else if (false) {
-                                            // hover 未做
-                                            Color.Transparent
-                                        } else Color.Transparent,
+                                        targetValue = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
                                         animationSpec = tween(140),
                                         label = "relayTargetBg"
                                     )
@@ -549,7 +547,7 @@ fun PcFileTransferTab(
                                             Spacer(Modifier.width(10.dp))
                                             Column(Modifier.weight(1f)) {
                                                 Text(
-                                                    peer.deviceName.ifBlank { "未知设备" },
+                                                    peer.deviceName.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.unknown_device") },
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                                     color = MaterialTheme.colorScheme.onSurface,
@@ -558,7 +556,7 @@ fun PcFileTransferTab(
                                                 Text(
                                                     buildString {
                                                         if (peer.endpoint.isNotBlank()) {
-                                                            append(if (peer.endpoint == "phone") "手机" else "电脑")
+                                                            append(if (peer.endpoint == "phone") net.xinkong.furagent.shared.i18n.Localization.t("ui.phone") else net.xinkong.furagent.shared.i18n.Localization.t("ui.pc"))
                                                         }
                                                         if (peer.mac.isNotBlank()) {
                                                             append(" · ")
@@ -601,7 +599,7 @@ fun PcFileTransferTab(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "正在上传到电脑…",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.uploading_to_pc"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -615,7 +613,7 @@ fun PcFileTransferTab(
                     onClick = { doRelay() }
                 ) {
                     Text(
-                        if (relaySending) "转发中…" else "转发",
+                        if (relaySending) net.xinkong.furagent.shared.i18n.Localization.t("ui.forwarding") else net.xinkong.furagent.shared.i18n.Localization.t("ui.forward"),
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -629,7 +627,7 @@ fun PcFileTransferTab(
                             relayUri = null
                             showRelayDialog = false
                         }
-                    ) { Text("取消") }
+                    ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
                     if (relayTargets != null) {
                         TextButton(
                             enabled = !relayTargetLoading && !relaySending,
@@ -644,15 +642,18 @@ fun PcFileTransferTab(
                                         }
                                         relayTargets = peers.filter { it.deviceName != localName }
                                         if (relayTargets.isNullOrEmpty()) {
-                                            relayTargetError = "当前没有其他在线设备"
+                                            relayTargetError = net.xinkong.furagent.shared.i18n.Localization.t("ui.no_other_online_devices_2")
                                         }
                                     } catch (e: Exception) {
+                                        if (e is CancellationException) {
+                                            ensureActive()
+                                        }
                                         relayTargetError = "刷新失败：${e.message}"
                                     }
                                     relayTargetLoading = false
                                 }
                             }
-                        ) { Text("刷新") }
+                        ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.refresh")) }
                     }
                 }
             }

@@ -216,9 +216,37 @@ class ToolCallAccumulator {
  * 之前只返回 toolCalls，调用方无从得知是否被截断，
  * 半截 JSON 解析失败后静默降级成空参数，表现为「工具只执行了一部分」。
  */
+/**
+ * 服务端在 SSE 流里返回的真实 token 用量。
+ *
+ * OpenAI 兼容协议：最后一个 chunk 的顶层 usage（需要 stream_options.include_usage，
+ * 部分中转/本地模型不支持，见 Agent 的 400 自动降级）。
+ * Anthropic：message_start.message.usage.input_tokens + message_delta.usage.output_tokens。
+ */
+data class ApiUsage(
+    val promptTokens: Int,
+    val completionTokens: Int,
+    val totalTokens: Int,
+    val protocol: String
+)
+
+/** 从 OpenAI 兼容的 usage 对象里取真实用量；字段全缺返回 null。 */
+fun parseOpenAiUsage(o: JSONObject?): ApiUsage? {
+    if (o == null) return null
+    val p = o.optInt("prompt_tokens", -1)
+    val c = o.optInt("completion_tokens", -1)
+    val t = o.optInt("total_tokens", -1)
+    if (p < 0 && c < 0 && t < 0) return null
+    val pp = p.coerceAtLeast(0)
+    val cc = c.coerceAtLeast(0)
+    return ApiUsage(pp, cc, if (t > 0) t else pp + cc, "openai")
+}
+
 data class SseParseResult(
     val toolCalls: MutableMap<Int, ToolCallAccumulator>,
-    val finishReason: String = ""
+    val finishReason: String = "",
+    /** 服务端返回的真实用量；未返回时为 null，调用方回退本地估算。 */
+    val apiUsage: ApiUsage? = null
 )
 
 // SSE 解析
@@ -246,6 +274,7 @@ suspend fun parseSseStream(
 ): SseParseResult {
     val toolCalls = mutableMapOf<Int, ToolCallAccumulator>()
     var finishReason = ""
+    var apiUsage: ApiUsage? = null
     while (true) {
         currentCoroutineContext().ensureActive()
         val line = readLine() ?: break
@@ -258,6 +287,10 @@ suspend fun parseSseStream(
             onParseError(e.javaClass.simpleName, data)
             continue
         }
+        // usage 通常在最后一个 choices=[] 的 chunk 里，必须在 continue 之前读，
+        // 否则精确用量会被整段跳过。
+        parseOpenAiUsage(chunk.optJSONObject("usage"))?.let { apiUsage = it }
+
         val choices = chunk.optJSONArray("choices") ?: continue
         if (choices.length() == 0) continue
         val choice0 = choices.optJSONObject(0) ?: continue
@@ -324,7 +357,7 @@ suspend fun parseSseStream(
             }
         }
     }
-    return SseParseResult(toolCalls, finishReason)
+    return SseParseResult(toolCalls, finishReason, apiUsage)
 }
 
 /**
@@ -442,7 +475,14 @@ data class ToolBudgetResult<T>(
     /** 被裁掉的内容是否已压缩成结构化摘要（false = 退回「省略 N 条」） */
     val compacted: Boolean = false,
     /** 压缩节省的字符数（原文长度 - 摘要长度） */
-    val compactedChars: Int = 0
+    val compactedChars: Int = 0,
+    /**
+     * 本轮生成的压缩摘要正文（多段用空行连接）。
+     *
+     * 之前只上报「省了多少字符」，用户看到「已压缩」却看不到压成了什么，
+     * 也就无法判断有没有把关键事实压丢。这里把正文带出来，用量面板可展开查看。
+     */
+    val digest: String = ""
 ) {
     val trimmed: Boolean get() = droppedToolEntries > 0
 }
@@ -540,6 +580,8 @@ suspend fun <T> trimToolProcessByBudget(
     val kept = mutableListOf<T>()
     var compacted = false
     var compactedChars = 0
+    // 每一段被丢的连续区间各生成一份摘要，最后拼起来给面板展示
+    val digests = mutableListOf<String>()
     i = 0
     while (i < history.size) {
         if (!dropped[i]) {
@@ -569,6 +611,7 @@ suspend fun <T> trimToolProcessByBudget(
                     kept.add(it)
                     replaced = true
                     compacted = true
+                    digests.add(digest)
                     val rawLen = texts.sumOf { t -> t.length }
                     compactedChars += (rawLen - digest.length).coerceAtLeast(0)
                 }
@@ -584,6 +627,7 @@ suspend fun <T> trimToolProcessByBudget(
         tokensBefore = tokensBefore,
         tokensAfter = total,
         compacted = compacted,
-        compactedChars = compactedChars
+        compactedChars = compactedChars,
+        digest = digests.joinToString("\n\n")
     )
 }

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import net.xinkong.furagent.shared.icons.Icons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,6 +26,7 @@ import kotlinx.coroutines.delay
 import net.xinkong.furagent.desktop.core.TaskRuntime
 import net.xinkong.furagent.desktop.ui.theme.Radius
 import net.xinkong.furagent.desktop.ui.theme.Shadow
+import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.util.formatDuration
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -272,7 +272,7 @@ private fun TaskFloatItem(task: TaskRuntime.RunningTask) {
                 Column {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "等待输出…",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.waiting_for_output"),
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         color = TextMuted(),
@@ -417,8 +417,8 @@ private fun TaskFullDialog(
                         }
                         val displayText = when {
                             task.output.isNotBlank() -> task.output
-                            task.running -> "(等待输出…)"
-                            else -> "(无输出)"
+                            task.running -> net.xinkong.furagent.shared.i18n.Localization.t("ui.waiting_for_output_2")
+                            else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.no_output_2")
                         }
                         Text(
                             displayText,

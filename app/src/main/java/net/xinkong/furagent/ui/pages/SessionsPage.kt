@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package net.xinkong.furagent.ui.pages
 
 import androidx.compose.animation.AnimatedVisibility
@@ -77,8 +75,8 @@ fun SessionsPage(
     Scaffold(
         topBar = {
             PocoPageTopBar(
-                title = if (selectMode) "已选 ${selectedIds.size} 项" else "会话",
-                subtitle = if (selectMode) "长按勾选会话" else "${sessions.size} 个会话",
+                title = if (selectMode) "已选 ${selectedIds.size} 项" else net.xinkong.furagent.shared.i18n.Localization.t("nav.sessions"),
+                subtitle = if (selectMode) net.xinkong.furagent.shared.i18n.Localization.t("ui.long_press_to_select_sessions") else "${sessions.size} 个会话",
                 onBack = {
                     if (selectMode) { selectMode = false; selectedIds = emptySet() }
                     else onBack()
@@ -103,7 +101,7 @@ fun SessionsPage(
                             },
                             enabled = selectedIds.isNotEmpty()
                         ) {
-                            Icon(Icons.Default.Delete, "批量删除",
+                            Icon(Icons.Default.Delete, net.xinkong.furagent.shared.i18n.Localization.t("ui.bulk_delete"),
                                 tint = if (selectedIds.isNotEmpty()) MaterialTheme.colorScheme.error
                                 else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -112,12 +110,12 @@ fun SessionsPage(
                             if (selectedIds.size == filtered.size) selectedIds = emptySet()
                             else selectedIds = filtered.map { it.id }.toSet()
                         }) {
-                            Icon(Icons.Default.SelectAll, "全选")
+                            Icon(Icons.Default.SelectAll, net.xinkong.furagent.shared.i18n.Localization.t("ui.select_all"))
                         }
                     } else {
                         Box {
                             IconButton(onClick = { headerMenuOpen = true }) {
-                                Icon(Icons.Default.MoreVert, "更多操作",
+                                Icon(Icons.Default.MoreVert, net.xinkong.furagent.shared.i18n.Localization.t("ui.more_actions"),
                                     tint = MaterialTheme.colorScheme.primary)
                             }
                             DropdownMenu(
@@ -126,21 +124,21 @@ fun SessionsPage(
                                 containerColor = MaterialTheme.colorScheme.surface
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("新建会话") },
+                                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.new_conversation")) },
                                     leadingIcon = { Icon(Icons.Default.AddComment, null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                     onClick = { headerMenuOpen = false; onCreate() }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("导入会话…") },
+                                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.import_conversation")) },
                                     leadingIcon = { Icon(Icons.Default.FileOpen, null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                     onClick = { headerMenuOpen = false; onImport() }
                                 )
                                 // 排序子菜单
-                                val sortLabels = listOf("最新更新", "最旧优先", "名称 A-Z", "消息最多")
+                                val sortLabels = listOf(net.xinkong.furagent.shared.i18n.Localization.t("ui.sort_recent"), net.xinkong.furagent.shared.i18n.Localization.t("ui.sort_oldest"), net.xinkong.furagent.shared.i18n.Localization.t("ui.sort_name_az"), net.xinkong.furagent.shared.i18n.Localization.t("ui.sort_most_messages"))
                                 DropdownMenuItem(
-                                    text = { Text("排序：${sortLabels[sortMode]}") },
+                                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.sort_p_p1", sortLabels[sortMode])) },
                                     leadingIcon = { Icon(Icons.Default.Sort, null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                     onClick = {
@@ -150,7 +148,7 @@ fun SessionsPage(
                                 )
                                 // 批量管理
                                 DropdownMenuItem(
-                                    text = { Text("批量管理") },
+                                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.batch_manage")) },
                                     leadingIcon = { Icon(Icons.Default.Checklist, null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                     onClick = { headerMenuOpen = false; selectMode = true }
@@ -178,7 +176,7 @@ fun SessionsPage(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("搜索会话…") },
+                    placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.search_conversations")) },
                     leadingIcon = {
                         Icon(
                             Icons.Default.Search,
@@ -208,8 +206,8 @@ fun SessionsPage(
                     val empty = searchQuery.isBlank()
                     PocoEmptyState(
                         icon = Icons.AutoMirrored.Filled.List,
-                        title = if (empty) "暂无会话" else "无匹配结果",
-                        subtitle = if (empty) "点击右上角 + 新建一个会话" else null,
+                        title = if (empty) net.xinkong.furagent.shared.i18n.Localization.t("ui.no_conversations_yet_2") else net.xinkong.furagent.shared.i18n.Localization.t("ui.no_matches"),
+                        subtitle = if (empty) net.xinkong.furagent.shared.i18n.Localization.t("ui.tap_at_top_right_to_create_a_conversation") else null,
                         modifier = Modifier.fillMaxWidth().weight(1f)
                     )
                 } else {
@@ -320,7 +318,7 @@ private fun SessionRow(
                 ) {
                     Icon(
                         Icons.Default.MoreVert,
-                        contentDescription = "更多",
+                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.more"),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
@@ -331,7 +329,7 @@ private fun SessionRow(
                     containerColor = MaterialTheme.colorScheme.surface
                 ) {
                     DropdownMenuItem(
-                        text = { Text("复制会话") },
+                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.duplicate_conversation")) },
                         leadingIcon = {
                             Icon(
                                 Icons.Default.ContentCopy,
@@ -342,7 +340,7 @@ private fun SessionRow(
                         onClick = { showMenu = false; onDuplicate() }
                     )
                     DropdownMenuItem(
-                        text = { Text("导出 Markdown") },
+                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.export_markdown")) },
                         leadingIcon = {
                             Icon(
                                 Icons.Default.Share,
@@ -353,7 +351,7 @@ private fun SessionRow(
                         onClick = { showMenu = false; onExport() }
                     )
                     DropdownMenuItem(
-                        text = { Text("重命名") },
+                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.rename")) },
                         leadingIcon = {
                             Icon(
                                 Icons.Default.Edit,
@@ -365,7 +363,7 @@ private fun SessionRow(
                     )
                     DropdownMenuItem(
                         text = {
-                            Text("删除", color = MaterialTheme.colorScheme.error)
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error)
                         },
                         leadingIcon = {
                             Icon(

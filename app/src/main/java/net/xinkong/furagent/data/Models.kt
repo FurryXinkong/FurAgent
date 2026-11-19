@@ -39,7 +39,12 @@ data class AgentEvent(
     val parallelGroup: String = ""
 )
 
-data class PendingConfirm(val title: String, val message: String)
+data class PendingConfirm(
+    val title: String,
+    val message: String,
+    /** 非空时 UI 显示「本次会话不再提醒」复选框。 */
+    val rememberKey: String = ""
+)
 
 data class ModelProfile(
     val id: String,
@@ -123,8 +128,6 @@ data class AppSettings(
      * “权限确认”很困惑，且与桌面端不一致。现在统一由本字段控制。
      */
     val requireConfirmPython: Boolean = true,
-    /* FFmpeg 输出文件已存在时是否弹覆盖确认 */
-    val requireConfirmFfmpegOverwrite: Boolean = true,
     /**
      * 屏幕控制（ui 工具的 action/gesture/global）是否每次弹人工确认。
      * 默认关闭：Agent 自动化依赖连续点击/输入，逐次确认会让无人值守失效；
@@ -137,6 +140,12 @@ data class AppSettings(
      * 桥接本身已有 token 认证，本开关是额外的显式授权层。
      */
     val requireConfirmRemoteCall: Boolean = false,
+    /**
+     * 导出会话时默认是否包含工具调用与工具返回。
+     * 旧版每次弹「包含/不包含」二选一，零风险操作不该打断用户；
+     * 改为在设置里记住偏好，导出时直接用它，不再弹窗。
+     */
+    val exportIncludeToolCalls: Boolean = true,
     val enableMemory: Boolean = true,
     val profiles: List<ModelProfile> = DEFAULT_PROFILES,
     val currentProfileId: String = DEFAULT_PROFILES.first().id,
@@ -211,6 +220,8 @@ data class AppSettings(
      */
     val subAgentProfileId: String = "",
 
+    /** 界面语言：system=跟随系统 / zh=中文 / en=English */
+    val languageMode: String = "system",
     /** 页面底部 token 消耗状态栏（轮次 / 工具步数 / 估算 token / 上下文占用） */
     val showTokenBar: Boolean = false,
     /** 输入区上方「本次修改的文件」折叠卡片 */

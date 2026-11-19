@@ -63,7 +63,9 @@ internal data class RemoteEntry(
     val isDirectory: Boolean, val sizeText: String
 )
 
-const val INTERNAL_STORAGE_LABEL = "内部存储"
+/** Resolve at call time; a top-level val would freeze the startup language. */
+private fun internalStorageLabel(): String =
+    net.xinkong.furagent.shared.i18n.Localization.t("ui.internal_storage")
 
 private val INTERNAL_STORAGE_PREFIXES = listOf(
     "/storage/emulated/0",
@@ -75,21 +77,21 @@ fun displayRemotePath(raw: String, isPhone: Boolean = true): String {
     var p = raw.replace(RE_MULTI_SLASH, "/")
     if (p.length > 1 && p.endsWith("/")) p = p.dropLast(1)
 
-    if (isPhone && p == "/") return INTERNAL_STORAGE_LABEL
+    if (isPhone && p == "/") return internalStorageLabel()
 
     for (prefix in INTERNAL_STORAGE_PREFIXES) {
-        if (p == prefix) return INTERNAL_STORAGE_LABEL
+        if (p == prefix) return internalStorageLabel()
         if (p.startsWith("$prefix/")) {
-            return INTERNAL_STORAGE_LABEL + p.substring(prefix.length)
+            return internalStorageLabel() + p.substring(prefix.length)
         }
     }
 
-    val m = Regex("""^/storage/emulated/\d+""").find(p)
+    val m = Regex("""/storage/emulated/\d+""").find(p)
     if (m != null) {
         val head = m.value
-        if (p == head) return INTERNAL_STORAGE_LABEL
+        if (p == head) return internalStorageLabel()
         if (p.startsWith("$head/")) {
-            return INTERNAL_STORAGE_LABEL + p.substring(head.length)
+            return internalStorageLabel() + p.substring(head.length)
         }
     }
 
@@ -99,14 +101,11 @@ fun displayRemotePath(raw: String, isPhone: Boolean = true): String {
 fun toRealRemotePath(displayed: String): String {
     val t = displayed.trim()
     if (t.isEmpty()) return t
-    if (t == INTERNAL_STORAGE_LABEL) return "/sdcard"
-    if (t.startsWith("$INTERNAL_STORAGE_LABEL/")) {
-        val rest = t.substring(INTERNAL_STORAGE_LABEL.length)
-        return "/sdcard$rest"
-    }
+    val label = internalStorageLabel()
+    if (t == label) return "/sdcard"
+    if (t.startsWith("$label/")) return "/sdcard" + t.substring(label.length)
     return t
 }
-
 fun isInternalStorageRoot(p: String): Boolean {
     val n = p.replace(RE_MULTI_SLASH, "/").trimEnd('/').ifEmpty { "/" }
     if (n == "/") return true
@@ -138,25 +137,25 @@ fun StatusPage() {
     val restartCountdown by BridgeServer.restartCountdown.collectAsState()
 
     val (statusText, statusColor, statusSubtitle) = when (bridgeStatus) {
-        BridgeServer.Status.RUNNING -> Triple("服务运行中", ResultColor(), null)
-        BridgeServer.Status.STARTING -> Triple("正在启动…", WarningColor(), null)
+        BridgeServer.Status.RUNNING -> Triple(net.xinkong.furagent.shared.i18n.Localization.t("ui.service_running"), ResultColor(), null)
+        BridgeServer.Status.STARTING -> Triple(net.xinkong.furagent.shared.i18n.Localization.t("ui.starting"), WarningColor(), null)
         BridgeServer.Status.ERROR -> {
             val msg = when (errorType) {
-                BridgeServer.ErrorType.PORT_IN_USE -> "启动失败：端口被占用"
-                BridgeServer.ErrorType.PERMISSION_DENIED -> "启动失败：权限不足"
-                BridgeServer.ErrorType.ADDRESS_UNAVAILABLE -> "启动失败：地址不可用"
+                BridgeServer.ErrorType.PORT_IN_USE -> net.xinkong.furagent.shared.i18n.Localization.t("ui.start_failed_port_in_use")
+                BridgeServer.ErrorType.PERMISSION_DENIED -> net.xinkong.furagent.shared.i18n.Localization.t("ui.start_failed_insufficient_permission")
+                BridgeServer.ErrorType.ADDRESS_UNAVAILABLE -> net.xinkong.furagent.shared.i18n.Localization.t("ui.start_failed_address_unavailable")
                 BridgeServer.ErrorType.UNKNOWN -> {
                     val detail = lastError.take(40)
-                    detail.ifBlank { "启动失败" }
+                    detail.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.start_failed") }
                 }
-                else -> "启动失败"
+                else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.start_failed")
             }
             val sub = if (restartCountdown > 0)
                 "距离自动重启：$restartCountdown 秒"
-            else "已停止自动重启"
+            else net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_restart_stopped")
             Triple(msg, ErrorColor(), sub)
         }
-        BridgeServer.Status.STOPPED -> Triple("已停止", TextMuted(), null)
+        BridgeServer.Status.STOPPED -> Triple(net.xinkong.furagent.shared.i18n.Localization.t("ui.stopped"), TextMuted(), null)
     }
 
     var localFilesExpanded by rememberSaveable { mutableStateOf(false) }
@@ -180,11 +179,11 @@ fun StatusPage() {
     val roots = remember { File.listRoots().map { it.absolutePath } }
     val quickPaths = remember(knownFolders) {
         listOfNotNull(
-            knownFolders["home"]?.let { "主目录" to it },
-            knownFolders["desktop"]?.let { "桌面" to it },
-            knownFolders["downloads"]?.let { "下载" to it },
-            knownFolders["documents"]?.let { "文档" to it },
-            knownFolders["pictures"]?.let { "图片" to it }
+            knownFolders["home"]?.let { net.xinkong.furagent.shared.i18n.Localization.t("ui.home") to it },
+            knownFolders["desktop"]?.let { net.xinkong.furagent.shared.i18n.Localization.t("ui.desktop") to it },
+            knownFolders["downloads"]?.let { net.xinkong.furagent.shared.i18n.Localization.t("ui.download") to it },
+            knownFolders["documents"]?.let { net.xinkong.furagent.shared.i18n.Localization.t("ui.documents_2") to it },
+            knownFolders["pictures"]?.let { net.xinkong.furagent.shared.i18n.Localization.t("ui.image") to it }
         ).filter { File(it.second).exists() }
     }
 
@@ -195,8 +194,8 @@ fun StatusPage() {
         val result = withContext(Dispatchers.IO) {
             try {
                 val dir = File(currentPath)
-                if (!dir.exists()) return@withContext Result.failure<List<LocalFileEntry>>(Exception("路径不存在"))
-                if (!dir.isDirectory) return@withContext Result.failure<List<LocalFileEntry>>(Exception("不是目录"))
+                if (!dir.exists()) return@withContext Result.failure(Exception(net.xinkong.furagent.shared.i18n.Localization.t("ui.path_does_not_exist")))
+                if (!dir.isDirectory) return@withContext Result.failure(Exception(net.xinkong.furagent.shared.i18n.Localization.t("ui.not_a_directory")))
                 val files = dir.listFiles() ?: return@withContext Result.success(emptyList())
                 Result.success(files.map { f ->
                     LocalFileEntry(
@@ -208,7 +207,7 @@ fun StatusPage() {
                 })
             } catch (e: Exception) { Result.failure(e) }
         }
-        result.onSuccess { rawEntries = it }.onFailure { error = it.message ?: "读取失败" }
+        result.onSuccess { rawEntries = it }.onFailure { error = it.message ?: net.xinkong.furagent.shared.i18n.Localization.t("ui.read_failed") }
         loading = false
     }
 
@@ -249,7 +248,7 @@ fun StatusPage() {
     fun sendToDevice(clientId: String, path: String) {
         val file = File(path)
         if (!file.exists() || !file.isFile) {
-            ToastBus.warn("只支持发送文件（不支持目录）")
+            ToastBus.warn(net.xinkong.furagent.shared.i18n.Localization.t("ui.only_files_can_be_sent_directories_not_supported"))
             return
         }
         scope.launch {
@@ -262,8 +261,8 @@ fun StatusPage() {
 
     Column(Modifier.fillMaxSize()) {
         PageTitleBar(
-            title = "状态面板",
-            subtitle = "本机文件 · 已连接设备 · 直连设备"
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.status_panel"),
+            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("status.subtitle")
         )
 
         Box(Modifier.fillMaxSize()) {
@@ -278,17 +277,17 @@ fun StatusPage() {
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.CARD_GAP)) {
                         StatCard(
-                            label = "服务状态",
+                            label = net.xinkong.furagent.shared.i18n.Localization.t("ui.service_status"),
                             value = statusText,
                             valueColor = statusColor,
                             subtitle = statusSubtitle,
                             modifier = Modifier.weight(1f)
                         )
-                        StatCard("本地工具", DesktopTools.TOOLS.size.toString(), AccentColor(),
+                        StatCard(net.xinkong.furagent.shared.i18n.Localization.t("ui.local_tools"), DesktopTools.TOOLS.size.toString(), AccentColor(),
                             modifier = Modifier.weight(1f))
-                        StatCard("已连接设备", clients.size.toString(), AccentColor(),
+                        StatCard(net.xinkong.furagent.shared.i18n.Localization.t("status.connected_devices"), clients.size.toString(), AccentColor(),
                             modifier = Modifier.weight(1f))
-                        StatCard("工具调用", toolCallCount.toString(), AccentColor(),
+                        StatCard(net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_call"), toolCallCount.toString(), AccentColor(),
                             modifier = Modifier.weight(1f))
                     }
                 }
@@ -297,7 +296,7 @@ fun StatusPage() {
                     item {
                         GlassCard(padding = PaddingValues(Spacing.CARD_PADDING)) {
                             Text(
-                                "错误",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.error"),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = ErrorColor()
@@ -312,14 +311,14 @@ fun StatusPage() {
                     item {
                         GlassCard(padding = PaddingValues(Spacing.CARD_PADDING)) {
                             Text(
-                                "连接提示",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.connection_tip"),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = TextPrimary()
                             )
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                "确保手机和电脑在同一局域网下",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.make_sure_the_phone_and_pc_are_on_the_same_lan"),
                                 fontSize = 12.sp,
                                 color = TextSecondary()
                             )
@@ -328,7 +327,7 @@ fun StatusPage() {
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
                                 Column {
-                                    Text("IP 地址", fontSize = 11.sp, color = TextMuted())
+                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.ip_address"), fontSize = 11.sp, color = TextMuted())
                                     Spacer(Modifier.height(4.dp))
                                     Text(
                                         localIp,
@@ -339,7 +338,7 @@ fun StatusPage() {
                                     )
                                 }
                                 Column {
-                                    Text("端口", fontSize = 11.sp, color = TextMuted())
+                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.port"), fontSize = 11.sp, color = TextMuted())
                                     Spacer(Modifier.height(4.dp))
                                     Text(
                                         port.toString(),
@@ -354,14 +353,12 @@ fun StatusPage() {
                     }
                 }
 
-                // ============ 直连设备 ============
-                item {
-                    DirectDevicesSection(onInfo = { ToastBus.info(it) })
-                }
+                // 直连设备区已移除：手机端有独立的「直连传输」Tab，
+                // 状态页再放一份「已知设备」与「已连接设备」重复且空占地方。
 
                 item {
                     Text(
-                        "已连接设备（${clients.size}）",
+                        "${net.xinkong.furagent.shared.i18n.Localization.t("status.connected_devices")}（${clients.size}）",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = TextSecondary()
@@ -382,10 +379,10 @@ fun StatusPage() {
                                     modifier = Modifier.size(40.dp)
                                 )
                                 Spacer(Modifier.height(12.dp))
-                                Text("暂无设备连接", fontSize = 13.sp, color = TextSecondary())
+                                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.no_connected_devices"), fontSize = 13.sp, color = TextSecondary())
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    "在手机端配置电脑 IP 并连接",
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.configure_the_pc_ip_on_the_phone_and_connect"),
                                     fontSize = 11.sp,
                                     color = TextMuted()
                                 )
@@ -470,21 +467,21 @@ fun StatusPage() {
                                     Box(Modifier.width(200.dp)) {
                                         GlassTextField(
                                             searchText, { searchText = it },
-                                            singleLine = true, placeholder = "搜索文件名",
+                                            singleLine = true, placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.search_filenames"),
                                             leadingIcon = Icons.Default.Search
                                         )
                                     }
                                     Box {
                                         var sortOpen by remember { mutableStateOf(false) }
                                         SecondaryButton(text = when (sortMode) {
-                                            "size" -> "按大小"; "time" -> "按时间"; else -> "按名称"
+                                            "size" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.by_size"); "time" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.by_time"); else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.by_name")
                                         } + if (sortAsc) " ↑" else " ↓") { sortOpen = true }
                                         DropdownMenu(
                                             expanded = sortOpen,
                                             onDismissRequest = { sortOpen = false },
                                             containerColor = CardColor()
                                         ) {
-                                            listOf("name" to "按名称", "size" to "按大小", "time" to "按时间").forEach { (k, l) ->
+                                            listOf("name" to net.xinkong.furagent.shared.i18n.Localization.t("ui.by_name"), "size" to net.xinkong.furagent.shared.i18n.Localization.t("ui.by_size"), "time" to net.xinkong.furagent.shared.i18n.Localization.t("ui.by_time")).forEach { (k, l) ->
                                                 DropdownMenuItem(
                                                     text = { Text(l, fontSize = 13.sp, color = TextPrimary()) },
                                                     onClick = {
@@ -508,11 +505,11 @@ fun StatusPage() {
                                             color = AccentColor(),
                                             modifier = Modifier.weight(1f)
                                         )
-                                        SecondaryButton(text = "复制路径") {
+                                        SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_path")) {
                                             SafeClipboard.setText(selectedPaths.joinToString("\n"))
                                             ToastBus.info("已复制 ${selectedPaths.size} 条路径")
                                         }
-                                        DangerButton(text = "删除") {
+                                        DangerButton(text = net.xinkong.furagent.shared.i18n.Localization.t("common.delete")) {
                                             val paths = selectedPaths.toList()
                                             if (paths.isNotEmpty()) {
                                                 deletingEntry = LocalFileEntry(
@@ -522,7 +519,7 @@ fun StatusPage() {
                                                 )
                                             }
                                         }
-                                        SecondaryButton(text = "取消选择") { selectedPaths = emptySet() }
+                                        SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.deselect")) { selectedPaths = emptySet() }
                                     }
                                 }
                                 Box(
@@ -536,7 +533,7 @@ fun StatusPage() {
                                             Modifier.fillMaxSize(),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            LoadingBox(text = "读取中…")
+                                            LoadingBox(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.loading"))
                                         }
                                         error != null -> Column(
                                             Modifier.fillMaxSize().padding(40.dp),
@@ -565,7 +562,7 @@ fun StatusPage() {
                                             )
                                             Spacer(Modifier.height(12.dp))
                                             Text(
-                                                if (searchText.isBlank()) "空目录" else "无匹配项",
+                                                if (searchText.isBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.empty_directory") else net.xinkong.furagent.shared.i18n.Localization.t("ui.no_matches_2"),
                                                 fontSize = 13.sp,
                                                 color = TextSecondary()
                                             )
@@ -606,7 +603,7 @@ fun StatusPage() {
                                                         containerColor = CardColor()
                                                     ) {
                                                         DropdownMenuItem(
-                                                            text = { Text("打开", fontSize = 13.sp) },
+                                                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.open"), fontSize = 13.sp) },
                                                             onClick = {
                                                                 menuOpen = false; contextMenuFor = null
                                                                 if (entry.isDirectory) currentPath = entry.path else openFile(entry)
@@ -614,7 +611,7 @@ fun StatusPage() {
                                                         )
                                                         if (!entry.isDirectory) {
                                                             DropdownMenuItem(
-                                                                text = { Text("发送给设备…", fontSize = 13.sp, color = AccentColor()) },
+                                                                text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.send_to_device"), fontSize = 13.sp, color = AccentColor()) },
                                                                 onClick = {
                                                                     menuOpen = false; contextMenuFor = null
                                                                     pendingSendPath = entry.path
@@ -622,7 +619,7 @@ fun StatusPage() {
                                                             )
                                                         }
                                                         DropdownMenuItem(
-                                                            text = { Text("复制路径", fontSize = 13.sp) },
+                                                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_path"), fontSize = 13.sp) },
                                                             onClick = {
                                                                 menuOpen = false; contextMenuFor = null
                                                                 SafeClipboard.setText(entry.path)
@@ -631,7 +628,7 @@ fun StatusPage() {
                                                         )
                                                         if (entry.isDirectory) {
                                                             DropdownMenuItem(
-                                                                text = { Text("在此打开终端", fontSize = 13.sp) },
+                                                                text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.open_terminal_here"), fontSize = 13.sp) },
                                                                 onClick = {
                                                                     menuOpen = false; contextMenuFor = null
                                                                     try {
@@ -649,11 +646,11 @@ fun StatusPage() {
                                                             )
                                                         }
                                                         DropdownMenuItem(
-                                                            text = { Text("重命名", fontSize = 13.sp) },
+                                                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.rename"), fontSize = 13.sp) },
                                                             onClick = { menuOpen = false; contextMenuFor = null; renamingEntry = entry }
                                                         )
                                                         DropdownMenuItem(
-                                                            text = { Text("删除", fontSize = 13.sp, color = ErrorColor()) },
+                                                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), fontSize = 13.sp, color = ErrorColor()) },
                                                             onClick = { menuOpen = false; contextMenuFor = null; deletingEntry = entry }
                                                         )
                                                     }
@@ -674,7 +671,7 @@ fun StatusPage() {
 
     renamingEntry?.let { entry ->
         InputDialog(
-            title = "重命名", initial = entry.name,
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.rename"), initial = entry.name,
             onDismiss = { renamingEntry = null },
             onConfirm = { newName ->
                 try {
@@ -685,7 +682,7 @@ fun StatusPage() {
                     } else {
                         val ok = oldFile.renameTo(newFile)
                         if (ok) ToastBus.info("已重命名为 $newName")
-                        else ToastBus.error("重命名失败")
+                        else ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.rename_failed"))
                     }
                 } catch (e: Exception) {
                     ToastBus.error("重命名失败：${e.message}")
@@ -697,11 +694,11 @@ fun StatusPage() {
 
     deletingEntry?.let { entry ->
         ConfirmDialog(
-            title = "删除",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
             message = if (entry.path.contains("\n"))
                 "确定删除选中的 ${entry.path.split("\n").size} 个文件/文件夹？此操作不可恢复。"
             else "确定删除「${entry.name}」？此操作不可恢复。",
-            confirmText = "删除", danger = true,
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"), danger = true,
             onConfirm = {
                 try {
                     entry.path.split("\n").forEach { p ->
@@ -716,71 +713,51 @@ fun StatusPage() {
         )
     }
 
+    // 选设备是轻量单选，用锚定下拉而非全屏弹窗。
     pendingSendPath?.let { path ->
         val file = File(path)
-        AlertDialog(
-            onDismissRequest = { pendingSendPath = null },
-            containerColor = CardColor(),
-            titleContentColor = TextPrimary(),
-            textContentColor = TextSecondary(),
-            shape = RoundedCornerShape(Radius.MD),
-            title = { Text("发送到哪台设备", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column(Modifier.width(400.dp)) {
-                    Text(
-                        "文件：${file.name}",
-                        fontSize = 12.sp,
-                        color = TextMuted(),
-                        fontFamily = FontFamily.Monospace
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    if (clients.isEmpty()) {
-                        Text("暂无已连接设备", fontSize = 13.sp, color = TextSecondary())
-                    } else {
-                        clients.forEach { c ->
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(Radius.SM))
-                                    .clickable {
-                                        sendToDevice(c.id, path)
-                                        pendingSendPath = null
+        Box {
+            DropdownMenu(
+                expanded = true,
+                onDismissRequest = { pendingSendPath = null }
+            ) {
+                Text(
+                    "发送到：${file.name}",
+                    fontSize = 11.sp, color = TextMuted(),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+                if (clients.isEmpty()) {
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("status.no_connected"), fontSize = 13.sp, color = TextSecondary(),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
+                } else {
+                    clients.forEach { c ->
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        if (c.endpoint == EndpointId.PHONE) Icons.Default.Smartphone
+                                        else Icons.Default.Computer,
+                                        contentDescription = null,
+                                        tint = AccentColor(),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(c.deviceName.ifBlank { c.remote }, fontSize = 13.sp, color = TextPrimary())
+                                        Text(c.remote.trimStart('/'), fontSize = 11.sp, color = TextMuted(),
+                                            fontFamily = FontFamily.Monospace)
                                     }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    if (c.endpoint == EndpointId.PHONE) Icons.Default.Smartphone
-                                    else Icons.Default.Computer,
-                                    contentDescription = null,
-                                    tint = AccentColor(),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        c.deviceName.ifBlank { c.remote },
-                                        fontSize = 13.sp,
-                                        color = TextPrimary(),
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Text(
-                                        c.remote.trimStart('/'),
-                                        fontSize = 11.sp,
-                                        color = TextMuted(),
-                                        fontFamily = FontFamily.Monospace
-                                    )
                                 }
+                            },
+                            onClick = {
+                                sendToDevice(c.id, path)
+                                pendingSendPath = null
                             }
-                        }
+                        )
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { pendingSendPath = null }) {
-                    Text("取消", color = TextSecondary())
-                }
             }
-        )
+        }
     }
 
     textViewerPath?.let { p ->
@@ -823,10 +800,10 @@ fun InputDialog(
         },
         confirmButton = {
             TextButton(onClick = { if (text.isNotBlank()) onConfirm(text.trim()) }) {
-                Text("确定")
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.ok"))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        dismissButton = { TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) } }
     )
 }
 
@@ -849,14 +826,14 @@ private fun NotificationSyncCard() {
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "接收手机通知",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.receive_phone_notifications"),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = TextPrimary()
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "手机收到消息时，在电脑上弹出通知",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.pop_up_a_notification_on_the_pc_when_the_phone_receives_a_me"),
                     fontSize = 11.sp,
                     color = TextSecondary()
                 )
@@ -926,7 +903,7 @@ private fun LocalFilesHeader(expanded: Boolean, fileCount: Int?, onToggle: () ->
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    "本机文件",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.local_files"),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = TextPrimary()
@@ -934,7 +911,7 @@ private fun LocalFilesHeader(expanded: Boolean, fileCount: Int?, onToggle: () ->
                 Spacer(Modifier.height(2.dp))
                 Text(
                     if (expanded && fileCount != null) "共 $fileCount 项 · 点击折叠"
-                    else "点击展开浏览电脑上的文件",
+                    else net.xinkong.furagent.shared.i18n.Localization.t("ui.click_to_expand_and_browse_files_on_the_pc"),
                     fontSize = 11.sp,
                     color = TextMuted()
                 )

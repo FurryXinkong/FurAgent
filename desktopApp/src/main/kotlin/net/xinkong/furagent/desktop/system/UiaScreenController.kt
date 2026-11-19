@@ -345,6 +345,9 @@ object UiaScreenController : ScreenController {
                     }
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 lastAvailabilityError = "${e.javaClass.simpleName}: ${e.message}"
                 false
             }

@@ -18,7 +18,7 @@ package net.xinkong.furagent.desktop.system
  *
  * 不裁的
  *   - read_file / code_edit 的返回值（已经是精简的）
- *   - ffmpeg / python 的输出（用户需要看完整过程）
+ *   - python / 构建命令的输出（用户需要看完整过程）
  */
 object OutputCompressor {
 

@@ -1,6 +1,8 @@
 package net.xinkong.furagent.desktop.tools
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import net.xinkong.furagent.desktop.core.DownloadManager
 import net.xinkong.furagent.desktop.core.TaskRuntime
@@ -8,6 +10,7 @@ import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.shared.tools.ToolHost
 import net.xinkong.furagent.shared.tools.ToolResult
 import net.xinkong.furagent.shared.util.DownloadEngine
+import net.xinkong.furagent.shared.util.DownloadSpeedTracker
 import net.xinkong.furagent.shared.util.formatFileSize
 import org.json.JSONObject
 import java.io.File
@@ -79,11 +82,25 @@ object DownloadTools {
             if (taskId != null) {
                 TaskRuntime.registerCancel(taskId) { cancelled.set(true) }
             }
-            // 与 phone_receive_file / 状态面板对齐 把下载进度旁路登记到 DownloadManager，
-            // 让右下角 DownloadToastBar 也能看到进度（旧实现只有 TaskFloatingBar 可见）。
+            // 下载进度统一登记到 DownloadManager：侧边小窗从这里读进度与速度。
             val displayId = try {
                 DownloadManager.beginExternal(url, savePath)
             } catch (_: Exception) { null }
+            // 速度由共享 tracker 计算；过去 download_file 走旁路没传 bps，小窗里速度恒为 0。
+            val speedTracker = DownloadSpeedTracker { done, total, bps ->
+                if (taskId != null) {
+                    val p = if (total > 0) done.toFloat() / total else null
+                    val detail = buildString {
+                        append(formatFileSize(done))
+                        if (total > 0) append(" / ${formatFileSize(total)}")
+                        append(" · ${DownloadSpeedTracker.formatSpeed(bps)}")
+                    }
+                    TaskRuntime.updateProgress(taskId, p, detail)
+                }
+                if (displayId != null) {
+                    try { DownloadManager.updateExternal(displayId, done, total, bps) } catch (_: Exception) { }
+                }
+            }
 
             try {
                 val result = DownloadEngine.download(
@@ -92,17 +109,7 @@ object DownloadTools {
                     threads = threads,
                     proxy = proxy,
                     resume = resume,
-                    onProgress = { done, total ->
-                        if (taskId != null) {
-                            val p = if (total > 0) done.toFloat() / total else null
-                            val detail = formatFileSize(done) +
-                                    if (total > 0) " / ${formatFileSize(total)}" else ""
-                            TaskRuntime.updateProgress(taskId, p, detail)
-                        }
-                        if (displayId != null) {
-                            try { DownloadManager.updateExternal(displayId, done, total) } catch (_: Exception) { }
-                        }
-                    },
+                    onProgress = { done, total -> speedTracker.onProgress(done, total) },
                     isCancelled = { cancelled.get() }
                 )
                 // 无论成功失败都标记，让 Toast 自动收起
@@ -123,10 +130,13 @@ object DownloadTools {
                     append("已下载：$savePath（${formatFileSize(result.bytes)}）")
                     if (result.threadsUsed > 1) append("，${result.threadsUsed} 线程")
                     else if (threads > 1) append("，单线程（服务器不支持 Range 或文件过小）")
-                    if (proxy != null) append("，经代理 $proxy")
+                    if (proxy != null) append("，经代理 ${net.xinkong.furagent.shared.util.DownloadEngine.redactProxy(proxy)}")
                 }
                 ToolResult.ok(note)
             } catch (e: Exception) {
+                if (e is CancellationException) {
+                    ensureActive()
+                }
                 DesktopLogger.error(
                     "DownloadTools",
                     "下载失败（$url -> $savePath）：${e.javaClass.simpleName}: ${e.message}"

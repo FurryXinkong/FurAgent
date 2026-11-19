@@ -208,9 +208,9 @@ object ContextCompactor {
     private fun statusMark(raw: String): String {
         val head = raw.take(240)
         return when {
-            head.startsWith("失败") || head.startsWith("错误") || head.contains("执行异常") -> "[失败]"
-            head.contains("用户已拒绝") -> "[被拒]"
-            head.contains("成功") || head.startsWith("已") -> "[完成]"
+            isUserRejected(head) -> "[被拒]"
+            isToolFailure(head) -> "[失败]"
+            head.contains("成功") || head.startsWith("已") || head.contains("success", ignoreCase = true) || head.startsWith("Done") || head.startsWith("Wrote") -> "[完成]"
             else -> "[记录]"
         }
     }

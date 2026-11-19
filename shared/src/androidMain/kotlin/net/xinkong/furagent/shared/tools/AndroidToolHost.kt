@@ -168,7 +168,7 @@ class AndroidToolHost(
      * 改用 Sequence.take(maxResults)：达到数量上限时自动停止上游遍历。
      */
     override suspend fun searchFiles(
-        root: String, keyword: String, maxResults: Int
+        root: String, keyword: String, maxResults: Int, nameRegex: Regex?
     ): List<String> = withContext(Dispatchers.IO) {
         try {
             val rootFile = File(root)
@@ -180,7 +180,7 @@ class AndroidToolHost(
                     visited++
                     visited < 50000 && it.canRead()
                 }
-                .filter { it.isFile && it.name.contains(keyword, ignoreCase = true) }
+                .filter { it.isFile && (nameRegex?.matches(it.name) ?: it.name.contains(keyword, ignoreCase = true)) }
                 .map { it.absolutePath }
                 .take(maxResults)
                 .toList()

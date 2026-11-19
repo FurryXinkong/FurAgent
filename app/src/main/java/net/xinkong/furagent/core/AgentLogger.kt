@@ -101,7 +101,7 @@ object AgentLogger {
     private fun writeBatch(batch: List<String>) {
         val ctx = appContext ?: return
         try {
-            val dir = File(ctx.filesDir, LOG_DIR_NAME)
+            val dir = net.xinkong.furagent.tools.AndroidPaths.logsDir(ctx)
             if (!dir.exists()) dir.mkdirs()
             val now = System.currentTimeMillis()
             val baseName = dateSdf.format(Date(now))
@@ -179,7 +179,7 @@ object AgentLogger {
 
     fun logDir(): File? {
         val ctx = appContext ?: return null
-        return File(ctx.filesDir, LOG_DIR_NAME)
+        return net.xinkong.furagent.tools.AndroidPaths.logsDir(ctx)
     }
 
     fun listLogDates(): List<String> {

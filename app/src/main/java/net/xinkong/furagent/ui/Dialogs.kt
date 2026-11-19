@@ -53,10 +53,10 @@ fun InputDialog(
                 colors = pocoFieldColors()
             )
         },
-        confirmText = "确定",
+        confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.ok"),
         onConfirm = { if (text.isNotBlank()) onConfirm(text.trim()) },
         confirmEnabled = text.isNotBlank(),
-        dismissText = "取消",
+        dismissText = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"),
         onDismissClick = onDismiss
     )
 }
@@ -97,8 +97,8 @@ fun EditModelDialog(
             ) {
                 OutlinedTextField(
                     value = name, onValueChange = { name = it },
-                    label = { Text("显示名称") },
-                    placeholder = { Text("例如：本地 Ollama") },
+                    label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.display_name")) },
+                    placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_local_ollama")) },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                     shape = RoundedCornerShape(AppRadius.SM),
                     colors = pocoFieldColors()
@@ -115,20 +115,20 @@ fun EditModelDialog(
                     // 协议选择：同一个服务商可能同时提供两种兼容协议
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            "API 协议",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.api_protocol"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "OpenAI 走 /chat/completions，Anthropic 走 /v1/messages。" +
-                                    "只填到 /v1 这类版本号会自动补全路径。",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.openai_uses_chat_completions_anthropic_uses_v1_messages") +
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.filling_in_only_a_version_like_v1_auto_completes_the_path"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("openai" to "OpenAI 格式", "anthropic" to "Anthropic 格式")
+                            listOf("openai" to net.xinkong.furagent.shared.i18n.Localization.t("ui.openai_format"), "anthropic" to net.xinkong.furagent.shared.i18n.Localization.t("ui.anthropic_format"))
                                 .forEach { (value, label) ->
                                     val selected = protocol == value
                                     OutlinedButton(
@@ -149,8 +149,8 @@ fun EditModelDialog(
                 }
                 OutlinedTextField(
                     value = model, onValueChange = { model = it },
-                    label = { Text("模型名称") },
-                    placeholder = { Text("例如：qwen2.5:7b") },
+                    label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.model_name")) },
+                    placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_qwen2_5_7b")) },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                     shape = RoundedCornerShape(AppRadius.SM),
                     colors = pocoFieldColors()
@@ -158,7 +158,7 @@ fun EditModelDialog(
                 OutlinedTextField(
                     value = apiKey, onValueChange = { apiKey = it },
                     label = { Text("API Key") },
-                    placeholder = { Text("sk-... 或留空") },
+                    placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.sk_or_leave_blank")) },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                     shape = RoundedCornerShape(AppRadius.SM),
                     colors = pocoFieldColors(),
@@ -168,7 +168,7 @@ fun EditModelDialog(
                         IconButton(onClick = { keyRevealed = !keyRevealed }) {
                             Icon(
                                 if (keyRevealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = if (keyRevealed) "隐藏" else "显示"
+                                contentDescription = if (keyRevealed) net.xinkong.furagent.shared.i18n.Localization.t("ui.hide") else net.xinkong.furagent.shared.i18n.Localization.t("ui.show")
                             )
                         }
                     }
@@ -187,13 +187,13 @@ fun EditModelDialog(
                     Spacer(Modifier.width(4.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "支持深度思考",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.supports_deep_thinking"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "关闭后聊天页不显示「深度思考」开关（如 DeepSeek-V3 非思考版）",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.when_off_hides_the_deep_thinking_toggle_e_g_non_thinking_dee"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -212,13 +212,13 @@ fun EditModelDialog(
                     Spacer(Modifier.width(4.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "支持图片输入（多模态）",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.supports_image_input_multimodal"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "关闭后禁用「截图」「查看图片」工具，并拒绝手动发送的图片",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.when_off_disables_screenshot_view_image_tools_and_rejects_ma"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -228,20 +228,20 @@ fun EditModelDialog(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "采样温度",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.sampling_temperature"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.weight(1f))
                         Text(
-                            String.format(java.util.Locale.US, "%.2f", temperature),
+                            String.format(Locale.US, "%.2f", temperature),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                     Text(
-                        "越低越稳定（适合调工具），越高越有创意（适合写作）。默认 0.1",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.lower_is_more_stable_good_for_tool_use_higher_is_more_creati"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -256,20 +256,20 @@ fun EditModelDialog(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "存在惩罚",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.presence_penalty"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.weight(1f))
                         Text(
-                            String.format(java.util.Locale.US, "%.2f", presencePenalty),
+                            String.format(Locale.US, "%.2f", presencePenalty),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                     Text(
-                        "正值鼓励引入新话题，负值鼓励重复。默认 0（不干预）",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.positive_encourages_new_topics_negative_encourages_repetitio"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -284,20 +284,20 @@ fun EditModelDialog(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "频率惩罚",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.frequency_penalty"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.weight(1f))
                         Text(
-                            String.format(java.util.Locale.US, "%.2f", frequencyPenalty),
+                            String.format(Locale.US, "%.2f", frequencyPenalty),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                     Text(
-                        "正值抑制重复用词，负值鼓励重复。默认 0（不干预）",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.positive_suppresses_repeated_wording_negative_encourages_it"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -330,9 +330,9 @@ fun EditModelDialog(
                         protocol = protocol
                     ))
                 }
-            }) { Text("保存") }
+            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.save")) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        dismissButton = { TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) } }
     )
 }
 
@@ -365,7 +365,7 @@ fun EditScheduleDialog(
         containerColor = MaterialTheme.colorScheme.surface,
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        title = { Text("编辑定时任务") },
+        title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_scheduled_task")) },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -373,7 +373,7 @@ fun EditScheduleDialog(
             ) {
                 Column {
                     Text(
-                        "目标",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.goal"),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -399,13 +399,13 @@ fun EditScheduleDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "启用此任务",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.enable_this_task"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            if (enabled) "任务会按计划执行" else "任务暂时不执行，但仍保留在列表",
+                            if (enabled) net.xinkong.furagent.shared.i18n.Localization.t("ui.the_task_will_run_as_scheduled") else net.xinkong.furagent.shared.i18n.Localization.t("ui.the_task_is_paused_but_remains_in_the_list"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -423,7 +423,7 @@ fun EditScheduleDialog(
                 OutlinedTextField(
                     value = timeText,
                     onValueChange = { timeText = it; timeError = null },
-                    label = { Text("首次触发时间") },
+                    label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.first_trigger_time")) },
                     placeholder = { Text("yyyy-MM-dd HH:mm:ss") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
@@ -434,19 +434,19 @@ fun EditScheduleDialog(
                 )
                 Column {
                     Text(
-                        "重复",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.repeat"),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RepeatOption("单次", "once", repeatMode) { repeatMode = it }
-                        RepeatOption("每天", "daily", repeatMode) { repeatMode = it }
-                        RepeatOption("每周", "weekly", repeatMode) { repeatMode = it }
+                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.one_time"), "once", repeatMode) { repeatMode = it }
+                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.daily"), "daily", repeatMode) { repeatMode = it }
+                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.weekly_2"), "weekly", repeatMode) { repeatMode = it }
                     }
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RepeatOption("间隔", "interval", repeatMode) { repeatMode = it }
+                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.interval"), "interval", repeatMode) { repeatMode = it }
                     }
                 }
 
@@ -459,8 +459,8 @@ fun EditScheduleDialog(
                         OutlinedTextField(
                             value = intervalText,
                             onValueChange = { intervalText = it.filter { c -> c.isDigit() } },
-                            label = { Text("间隔（秒）") },
-                            placeholder = { Text("最小 1 秒") },
+                            label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.interval_s")) },
+                            placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.min_1_second")) },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                             shape = RoundedCornerShape(AppRadius.SM),
@@ -470,13 +470,13 @@ fun EditScheduleDialog(
                         val sec = intervalText.toIntOrNull() ?: 0
                         Text(
                             if (sec > 0) "即：${ScheduleStore.formatInterval(sec)}"
-                            else "请输入正整数秒数",
+                            else net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_a_positive_integer_number_of_seconds"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "提示：小于 60 秒的间隔在系统进入深度休眠时可能会有数分钟延迟。",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.tip_intervals_under_60_seconds_may_be_delayed_by_several_min"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                         )
@@ -490,7 +490,7 @@ fun EditScheduleDialog(
                 ) {
                     Column {
                         Text(
-                            "星期几",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.day_of_week"),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -531,7 +531,7 @@ fun EditScheduleDialog(
                 val sec = intervalText.toIntOrNull() ?: 0
                 when {
                     parsed == null -> {
-                        timeError = "时间格式不正确，请使用 yyyy-MM-dd HH:mm:ss"
+                        timeError = net.xinkong.furagent.shared.i18n.Localization.t("ui.invalid_time_format_use_yyyy_mm_dd_hh_mm_ss")
                     }
                     repeatMode == "interval" && sec < ScheduleStore.MIN_INTERVAL_SECONDS -> {
                         timeError = "间隔不能小于 ${ScheduleStore.MIN_INTERVAL_SECONDS} 秒"
@@ -540,7 +540,7 @@ fun EditScheduleDialog(
                         timeError = "间隔不能超过 ${ScheduleStore.MAX_INTERVAL_SECONDS} 秒（30 天）"
                     }
                     repeatMode == "weekly" && repeatDays.isEmpty() -> {
-                        timeError = "每周模式需至少选择一天"
+                        timeError = net.xinkong.furagent.shared.i18n.Localization.t("ui.weekly_mode_requires_at_least_one_day")
                     }
                     else -> {
                         val interval = if (repeatMode == "interval") sec else 0
@@ -553,9 +553,9 @@ fun EditScheduleDialog(
                         ))
                     }
                 }
-            }) { Text("保存") }
+            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.save")) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        dismissButton = { TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) } }
     )
 }
 
@@ -610,7 +610,7 @@ fun NewScheduleDialog(
         containerColor = MaterialTheme.colorScheme.surface,
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        title = { Text("新建定时任务") },
+        title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.new_scheduled_task")) },
         text = {
             Column(
                 modifier = Modifier
@@ -621,8 +621,8 @@ fun NewScheduleDialog(
             ) {
                 OutlinedTextField(
                     value = description, onValueChange = { description = it; timeError = null },
-                    label = { Text("任务描述") },
-                    placeholder = { Text("例如：每天早上提醒我喝水") },
+                    label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.task_description")) },
+                    placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_remind_me_to_drink_water_every_morning")) },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                     shape = RoundedCornerShape(AppRadius.SM),
                     colors = pocoFieldColors()
@@ -631,21 +631,21 @@ fun NewScheduleDialog(
                 // 动作
                 Column {
                     Text(
-                        "执行动作",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.action_2"),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RepeatOption("通知", "notify", action) { action = it }
+                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.notification"), "notify", action) { action = it }
                         RepeatOption("AI", "run_agent", action) { action = it }
-                        RepeatOption("工具", "run_tool", action) { action = it }
+                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.tools"), "run_tool", action) { action = it }
                     }
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RepeatOption("工作流", "run_workflow", action) { action = it }
-                        RepeatOption("应用", "open_app", action) { action = it }
-                        RepeatOption("命令", "run_command", action) { action = it }
+                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.workflow"), "run_workflow", action) { action = it }
+                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.app"), "open_app", action) { action = it }
+                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.command"), "run_command", action) { action = it }
                     }
                 }
 
@@ -653,16 +653,16 @@ fun NewScheduleDialog(
                     "notify" -> {
                         OutlinedTextField(
                             value = notifTitle, onValueChange = { notifTitle = it },
-                            label = { Text("通知标题") },
-                            placeholder = { Text("FurAgent 提醒") },
+                            label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.notification_title")) },
+                            placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.furagent_reminder")) },
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
                             shape = RoundedCornerShape(AppRadius.SM),
                             colors = pocoFieldColors()
                         )
                         OutlinedTextField(
                             value = notifContent, onValueChange = { notifContent = it },
-                            label = { Text("通知内容") },
-                            placeholder = { Text("该喝水了") },
+                            label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.notification_content")) },
+                            placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.time_to_drink_water")) },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
                             minLines = 2,
                             shape = RoundedCornerShape(AppRadius.SM),
@@ -674,8 +674,8 @@ fun NewScheduleDialog(
                         OutlinedTextField(
                             value = agentPrompt,
                             onValueChange = { agentPrompt = it; timeError = null },
-                            label = { Text("发给 AI 的内容") },
-                            placeholder = { Text("例如：总结今天的待办并提醒我") },
+                            label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.content_to_send_to_ai")) },
+                            placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_summarize_today_tasks_and_remind_me")) },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp),
                             minLines = 3,
                             shape = RoundedCornerShape(AppRadius.SM),
@@ -692,7 +692,7 @@ fun NewScheduleDialog(
                                 shape = RoundedCornerShape(AppRadius.SM)
                             ) {
                                 Text(
-                                    boundTitle?.let { "已绑定：$it" } ?: "不绑定（无上下文，只发通知）",
+                                    boundTitle?.let { "已绑定：$it" } ?: net.xinkong.furagent.shared.i18n.Localization.t("ui.unbound_no_context_notification_only"),
                                     maxLines = 1
                                 )
                             }
@@ -702,7 +702,7 @@ fun NewScheduleDialog(
                                 containerColor = MaterialTheme.colorScheme.surface
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("不绑定（无上下文，只发通知）") },
+                                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.unbound_no_context_notification_only")) },
                                     onClick = { agentSessionId = ""; sessionExpanded = false }
                                 )
                                 sessions.forEach { s ->
@@ -714,8 +714,8 @@ fun NewScheduleDialog(
                             }
                         }
                         Text(
-                            "绑定会话后 AI 会带上该会话的上下文，回复也写回该会话；" +
-                                    "不绑定则每次都是全新对话。回复是否朗读由设置里的「自动朗读」控制。",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.when_bound_to_a_session_ai_includes_that_session_s_context_a") +
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.unbound_means_a_fresh_conversation_each_time_whether_replies"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                         )
@@ -731,7 +731,7 @@ fun NewScheduleDialog(
                                 shape = RoundedCornerShape(AppRadius.SM)
                             ) {
                                 Text(
-                                    if (toolName.isBlank()) "选择工具…"
+                                    if (toolName.isBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.select_tool")
                                     else ToolRegistry.displayName(toolName),
                                     maxLines = 1
                                 )
@@ -762,7 +762,7 @@ fun NewScheduleDialog(
                         }
                         OutlinedTextField(
                             value = toolArgs, onValueChange = { toolArgs = it },
-                            label = { Text("工具参数（JSON）") },
+                            label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_parameters_json")) },
                             placeholder = { Text("{}") },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
                             minLines = 2,
@@ -775,7 +775,7 @@ fun NewScheduleDialog(
                         val workflows = remember { WorkflowStore.list(context) }
                         if (workflows.isEmpty()) {
                             Text(
-                                "还没有工作流，请先到设置页创建工作流",
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.no_workflows_yet_create_one_in_settings"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -787,7 +787,7 @@ fun NewScheduleDialog(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(AppRadius.SM)
                                 ) {
-                                    Text(workflowName.ifBlank { "选择工作流…" }, maxLines = 1)
+                                    Text(workflowName.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.select_workflow") }, maxLines = 1)
                                 }
                                 DropdownMenu(
                                     expanded = wfExpanded,
@@ -809,7 +809,7 @@ fun NewScheduleDialog(
                         OutlinedTextField(
                             value = packageName,
                             onValueChange = { packageName = it; timeError = null },
-                            label = { Text("包名") },
+                            label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.package_name")) },
                             placeholder = { Text("com.example.app") },
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
                             shape = RoundedCornerShape(AppRadius.SM),
@@ -817,7 +817,7 @@ fun NewScheduleDialog(
                         )
                         OutlinedTextField(
                             value = appName, onValueChange = { appName = it },
-                            label = { Text("显示名称（可选）") },
+                            label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.display_name_optional")) },
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
                             shape = RoundedCornerShape(AppRadius.SM),
                             colors = pocoFieldColors()
@@ -828,7 +828,7 @@ fun NewScheduleDialog(
                         OutlinedTextField(
                             value = command,
                             onValueChange = { command = it; timeError = null },
-                            label = { Text("Shell 命令") },
+                            label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.shell_command")) },
                             placeholder = { Text("am start -n ...") },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),
                             minLines = 3,
@@ -836,7 +836,7 @@ fun NewScheduleDialog(
                             colors = pocoFieldColors()
                         )
                         Text(
-                            "需要 Shizuku 权限才能执行 shell 命令",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.shizuku_permission_is_required_to_run_shell_commands"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                         )
@@ -846,19 +846,19 @@ fun NewScheduleDialog(
                 // 重复方式
                 Column {
                     Text(
-                        "重复",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.repeat"),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RepeatOption("单次", "once", repeatMode) { repeatMode = it }
-                        RepeatOption("间隔", "interval", repeatMode) { repeatMode = it }
-                        RepeatOption("每天", "daily", repeatMode) { repeatMode = it }
+                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.one_time"), "once", repeatMode) { repeatMode = it }
+                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.interval"), "interval", repeatMode) { repeatMode = it }
+                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.daily"), "daily", repeatMode) { repeatMode = it }
                     }
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RepeatOption("每周", "weekly", repeatMode) { repeatMode = it }
+                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.weekly_2"), "weekly", repeatMode) { repeatMode = it }
                         RepeatOption("cron", "cron", repeatMode) { repeatMode = it }
                     }
                 }
@@ -866,14 +866,14 @@ fun NewScheduleDialog(
                 if (repeatMode == "cron") {
                     OutlinedTextField(
                         value = cronText, onValueChange = { cronText = it; timeError = null },
-                        label = { Text("cron 表达式（分 时 日 月 周）") },
+                        label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cron_expression_min_hour_day_month_weekday")) },
                         placeholder = { Text("0 9 * * *") },
                         modifier = Modifier.fillMaxWidth(), singleLine = true,
                         shape = RoundedCornerShape(AppRadius.SM),
                         colors = pocoFieldColors()
                     )
                     Text(
-                        "示例：0 9 * * * = 每天 9:00；*/5 * * * * = 每 5 分钟",
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.example_0_9_9_00_daily_5_every_5_min"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -882,7 +882,7 @@ fun NewScheduleDialog(
                         value = timeText,
                         onValueChange = { timeText = it; timeError = null },
                         label = {
-                            Text(if (repeatMode == "interval") "首次触发时间" else "触发时间")
+                            Text(if (repeatMode == "interval") net.xinkong.furagent.shared.i18n.Localization.t("ui.first_trigger_time") else net.xinkong.furagent.shared.i18n.Localization.t("ui.trigger_time"))
                         },
                         placeholder = { Text("yyyy-MM-dd HH:mm:ss") },
                         modifier = Modifier.fillMaxWidth(),
@@ -903,8 +903,8 @@ fun NewScheduleDialog(
                         OutlinedTextField(
                             value = intervalText,
                             onValueChange = { intervalText = it.filter { c -> c.isDigit() } },
-                            label = { Text("间隔（秒）") },
-                            placeholder = { Text("最小 1 秒") },
+                            label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.interval_s")) },
+                            placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.min_1_second")) },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                             shape = RoundedCornerShape(AppRadius.SM),
@@ -914,7 +914,7 @@ fun NewScheduleDialog(
                         val sec = intervalText.toIntOrNull() ?: 0
                         Text(
                             if (sec > 0) "即：${ScheduleStore.formatInterval(sec)}"
-                            else "请输入正整数秒数",
+                            else net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_a_positive_integer_number_of_seconds"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -928,7 +928,7 @@ fun NewScheduleDialog(
                 ) {
                     Column {
                         Text(
-                            "星期几",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.day_of_week"),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -968,14 +968,14 @@ fun NewScheduleDialog(
                 val parsed = try { sdf.parse(timeText)?.time } catch (_: Exception) { null }
                 val sec = intervalText.toIntOrNull() ?: 0
                 when {
-                    repeatMode != "cron" && parsed == null -> timeError = "时间格式不正确"
-                    repeatMode == "cron" && cronText.isBlank() -> timeError = "请输入 cron 表达式"
-                    repeatMode == "weekly" && repeatDays.isEmpty() -> timeError = "每周模式需至少选择一天"
-                    action == "open_app" && packageName.isBlank() -> timeError = "请填写包名"
-                    action == "run_command" && command.isBlank() -> timeError = "请填写命令"
-                    action == "run_tool" && toolName.isBlank() -> timeError = "请选择工具"
-                    action == "run_workflow" && workflowName.isBlank() -> timeError = "请选择工作流"
-                    action == "run_agent" && agentPrompt.isBlank() -> timeError = "请输入发给 AI 的内容"
+                    repeatMode != "cron" && parsed == null -> timeError = net.xinkong.furagent.shared.i18n.Localization.t("ui.invalid_time_format")
+                    repeatMode == "cron" && cronText.isBlank() -> timeError = net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_a_cron_expression")
+                    repeatMode == "weekly" && repeatDays.isEmpty() -> timeError = net.xinkong.furagent.shared.i18n.Localization.t("ui.weekly_mode_requires_at_least_one_day")
+                    action == "open_app" && packageName.isBlank() -> timeError = net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_a_package_name")
+                    action == "run_command" && command.isBlank() -> timeError = net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_a_command")
+                    action == "run_tool" && toolName.isBlank() -> timeError = net.xinkong.furagent.shared.i18n.Localization.t("ui.select_a_tool")
+                    action == "run_workflow" && workflowName.isBlank() -> timeError = net.xinkong.furagent.shared.i18n.Localization.t("ui.select_a_workflow")
+                    action == "run_agent" && agentPrompt.isBlank() -> timeError = net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_the_content_to_send_to_ai")
                     repeatMode == "interval" && sec < ScheduleStore.MIN_INTERVAL_SECONDS ->
                         timeError = "间隔不能小于 ${ScheduleStore.MIN_INTERVAL_SECONDS} 秒"
                     repeatMode == "interval" && sec > ScheduleStore.MAX_INTERVAL_SECONDS ->
@@ -1011,9 +1011,9 @@ fun NewScheduleDialog(
                         onConfirm(task)
                     }
                 }
-            }) { Text("创建") }
+            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.create")) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        dismissButton = { TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) } }
     )
 }
 

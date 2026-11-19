@@ -23,7 +23,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import net.xinkong.furagent.desktop.openPathInSystem
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.desktop.ui.theme.Radius
 import net.xinkong.furagent.desktop.ui.theme.Spacing
@@ -32,7 +34,6 @@ import net.xinkong.furagent.shared.util.DateFormats
 import java.awt.KeyboardFocusManager
 import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
-import java.util.*
 
 /**
  * 日志页。
@@ -54,10 +55,10 @@ fun LogsPage() {
     // 所有可选的日志级别（有序，决定 chip 显示顺序）
     val allLevels = remember {
         listOf(
-            "DEBUG" to "调试",
-            "INFO" to "信息",
-            "WARN" to "警告",
-            "ERROR" to "错误"
+            "DEBUG" to net.xinkong.furagent.shared.i18n.Localization.t("ui.debug"),
+            "INFO" to net.xinkong.furagent.shared.i18n.Localization.t("ui.info"),
+            "WARN" to net.xinkong.furagent.shared.i18n.Localization.t("ui.warning"),
+            "ERROR" to net.xinkong.furagent.shared.i18n.Localization.t("ui.error")
         )
     }
     // 多选：默认所有级别都开
@@ -131,7 +132,7 @@ fun LogsPage() {
         if (picked.isEmpty()) return false
         val ok = SafeClipboard.setText(picked.joinToString("\n") { DesktopLogger.formatLine(it) })
         if (ok) ToastBus.info("已复制 ${picked.size} 条日志")
-        else ToastBus.error("复制失败，剪贴板被占用")
+        else ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_failed_clipboard_busy"))
         return ok
     }
 
@@ -140,21 +141,24 @@ fun LogsPage() {
         if (filtered.isEmpty()) return false
         val ok = SafeClipboard.setText(filtered.joinToString("\n") { DesktopLogger.formatLine(it) })
         if (ok) ToastBus.info("已复制 ${filtered.size} 条日志")
-        else ToastBus.error("复制失败，剪贴板被占用")
+        else ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_failed_clipboard_busy"))
         return ok
     }
 
     // 导出当前数据源的全部日志为 Markdown
     fun exportMarkdown() {
-        val label = selectedDate ?: "全部日志"
+        val label = selectedDate ?: net.xinkong.furagent.shared.i18n.Localization.t("ui.all_logs")
         val entries = if (selectedDate == null) DesktopLogger.snapshot() else fileEntries
         if (entries.isEmpty()) {
-            ToastBus.warn("没有可导出的日志")
+            ToastBus.warn(net.xinkong.furagent.shared.i18n.Localization.t("ui.no_logs_to_export"))
             return
         }
         val f = DesktopLogger.exportMarkdown(label, entries)
-        if (f != null) ToastBus.info("已导出：${f.absolutePath}")
-        else ToastBus.error("导出失败")
+        if (f != null) {
+            ToastBus.info("已导出：${f.absolutePath}", actionLabel = net.xinkong.furagent.shared.i18n.Localization.t("ui.open_folder")) {
+                openPathInSystem(f.parent)
+            }
+        } else ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.export_failed"))
     }
 
     // ---- 全局 Ctrl+C：复制选中日志 ----
@@ -180,13 +184,13 @@ fun LogsPage() {
     Column(Modifier.fillMaxSize()) {
         // 导出 / 刷新 移到标题栏；原来的 Row 3 删除
         PageTitleBar(
-            title = "日志",
-            subtitle = "${sourceEntries.size} 条 · 显示 ${filtered.size} 条" +
-                    if (selectedDate == null) " · 实时" else " · $selectedDate",
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.logs"),
+            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.p_entries_showing_p_p2", sourceEntries.size, filtered.size) +
+                    if (selectedDate == null) " · " + net.xinkong.furagent.shared.i18n.Localization.t("ui.live") else " · $selectedDate",
             actions = {
-                SecondaryButton("导出 MD") { exportMarkdown() }
-                SecondaryButton("刷新") { refreshKey++ }
-                DangerButton("清空", onClick = {
+                SecondaryButton(net.xinkong.furagent.shared.i18n.Localization.t("ui.export_md")) { exportMarkdown() }
+                SecondaryButton(net.xinkong.furagent.shared.i18n.Localization.t("common.refresh")) { refreshKey++ }
+                DangerButton(net.xinkong.furagent.shared.i18n.Localization.t("common.clear"), onClick = {
                     if (selectedDate == null) DesktopLogger.clear()
                     else {
                         DesktopLogger.clearFiles()
@@ -210,13 +214,13 @@ fun LogsPage() {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            GlassChip("实时", selectedDate == null) { selectedDate = null }
+            GlassChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.live"), selectedDate == null) { selectedDate = null }
             availableDates.forEach { date ->
                 GlassChip(date, selectedDate == date) { selectedDate = date }
             }
             if (availableDates.isEmpty()) {
                 Text(
-                    "暂无历史日志",
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.no_history_logs"),
                     fontSize = 11.sp,
                     color = TextMuted(),
                     modifier = Modifier.padding(start = 8.dp)
@@ -254,13 +258,13 @@ fun LogsPage() {
                 }
                 Spacer(Modifier.width(4.dp))
                 TextButtonInline(
-                    text = "全选",
+                    text = net.xinkong.furagent.shared.i18n.Localization.t("ui.select_all"),
                     enabled = enabledLevels.size < allLevels.size
                 ) {
                     enabledLevels = allLevels.map { it.first }.toSet()
                 }
                 TextButtonInline(
-                    text = "清空选择",
+                    text = net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_selection"),
                     enabled = enabledLevels.isNotEmpty()
                 ) {
                     enabledLevels = emptySet()
@@ -268,7 +272,7 @@ fun LogsPage() {
             }
 
             Spacer(Modifier.width(12.dp))
-            Text("自动滚动", fontSize = 12.sp, color = TextSecondary())
+            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_scroll"), fontSize = 12.sp, color = TextSecondary())
             Spacer(Modifier.width(8.dp))
             Switch(
                 checked = autoScroll,
@@ -300,12 +304,12 @@ fun LogsPage() {
                     color = AccentColor(),
                     modifier = Modifier.padding(end = 8.dp)
                 )
-                TextButtonInline(text = "复制", enabled = true) { copySelected() }
-                TextButtonInline(text = "复制全部可见", enabled = filtered.isNotEmpty()) { copyVisible() }
-                TextButtonInline(text = "全选可见", enabled = filtered.isNotEmpty()) {
+                TextButtonInline(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.copy"), enabled = true) { copySelected() }
+                TextButtonInline(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_all_visible"), enabled = filtered.isNotEmpty()) { copyVisible() }
+                TextButtonInline(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.select_all_visible"), enabled = filtered.isNotEmpty()) {
                     selectedIds = allVisibleIds()
                 }
-                TextButtonInline(text = "取消选择", enabled = true) { selectedIds = emptySet() }
+                TextButtonInline(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.deselect"), enabled = true) { selectedIds = emptySet() }
             }
         }
 
@@ -327,7 +331,9 @@ fun LogsPage() {
                         if (autoScroll && filtered.isNotEmpty()) {
                             try {
                                 listState.scrollToItem(filtered.size - 1)
-                            } catch (_: Exception) { }
+                            } catch (_: Exception) {
+                                ensureActive()
+                            }
                         }
                     }
 
@@ -374,7 +380,7 @@ fun LogsPage() {
                                         containerColor = CardColor()
                                     ) {
                                         DropdownMenuItem(
-                                            text = { Text("复制", fontSize = 13.sp, color = TextPrimary()) },
+                                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy"), fontSize = 13.sp, color = TextPrimary()) },
                                             onClick = {
                                                 menuOpen = false
                                                 contextMenuFor = null
@@ -382,7 +388,7 @@ fun LogsPage() {
                                             }
                                         )
                                         DropdownMenuItem(
-                                            text = { Text("复制全部可见", fontSize = 13.sp, color = TextPrimary()) },
+                                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_all_visible"), fontSize = 13.sp, color = TextPrimary()) },
                                             onClick = {
                                                 menuOpen = false
                                                 contextMenuFor = null
@@ -390,7 +396,7 @@ fun LogsPage() {
                                             }
                                         )
                                         DropdownMenuItem(
-                                            text = { Text("全选可见", fontSize = 13.sp, color = TextPrimary()) },
+                                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.select_all_visible"), fontSize = 13.sp, color = TextPrimary()) },
                                             onClick = {
                                                 menuOpen = false
                                                 contextMenuFor = null
@@ -398,7 +404,7 @@ fun LogsPage() {
                                             }
                                         )
                                         DropdownMenuItem(
-                                            text = { Text("取消选择", fontSize = 13.sp, color = TextSecondary()) },
+                                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.deselect"), fontSize = 13.sp, color = TextSecondary()) },
                                             onClick = {
                                                 menuOpen = false
                                                 contextMenuFor = null
@@ -434,9 +440,9 @@ private fun EmptyLogsState(isEmpty: Boolean, allHidden: Boolean = false) {
         Spacer(Modifier.height(16.dp))
         Text(
             when {
-                allHidden -> "已隐藏全部级别"
-                isEmpty -> "暂无日志"
-                else -> "无匹配日志"
+                allHidden -> net.xinkong.furagent.shared.i18n.Localization.t("ui.all_levels_hidden")
+                isEmpty -> net.xinkong.furagent.shared.i18n.Localization.t("ui.no_logs")
+                else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.no_matching_logs")
             },
             fontSize = 15.sp,
             color = TextSecondary()
@@ -444,7 +450,7 @@ private fun EmptyLogsState(isEmpty: Boolean, allHidden: Boolean = false) {
         if (allHidden) {
             Spacer(Modifier.height(8.dp))
             Text(
-                "点上方任意级别按钮可重新显示",
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.tap_any_level_button_above_to_show_again"),
                 fontSize = 12.sp,
                 color = TextMuted()
             )
@@ -574,7 +580,7 @@ private fun LogRow(
                     lineHeight = 16.sp
                 )
                 Text(
-                    if (expanded) "收起" else "展开全部（共 ${message.length} 字符）",
+                    if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else "展开全部（共 ${message.length} 字符）",
                     fontSize = 11.sp,
                     color = AccentColor(),
                     modifier = Modifier
