@@ -27,7 +27,4 @@ object AgentControlBus {
         _commands.tryEmit(Command.StopAgent)
     }
 
-    fun openMainWindow() {
-        _commands.tryEmit(Command.OpenMainWindow)
-    }
 }

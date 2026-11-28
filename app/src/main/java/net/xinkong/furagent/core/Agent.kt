@@ -1,10 +1,17 @@
 package net.xinkong.furagent.core
 
+import net.xinkong.furagent.shared.util.describe
+import net.xinkong.furagent.shared.data.ChatMessage
+import net.xinkong.furagent.shared.data.SessionSampling
+
 import android.content.Context
 import kotlinx.coroutines.*
 import net.xinkong.furagent.data.*
 import net.xinkong.furagent.shared.*
+import net.xinkong.furagent.shared.prompt.AgentPrompts
 import net.xinkong.furagent.shared.playbook.PathRecorder
+import net.xinkong.furagent.shared.tools.ToolResult
+import net.xinkong.furagent.shared.tools.ToolSchemaCompact
 import net.xinkong.furagent.shared.util.*
 import net.xinkong.furagent.tools.ToolRegistry
 import net.xinkong.furagent.tools.VisionHelper
@@ -21,26 +28,6 @@ import kotlin.time.Duration.Companion.milliseconds
 
 private const val TOOL_FAILURE_STREAK_LIMIT = 3
 
-/**
- * 不算「干了活」的工具：元工具、只读探测、等待、子会话轮询。
- * 它们不该触发「写工作日记」的兜底提醒，否则查个时间也会被要求写日记。
- */
-private val NON_WORK_TOOLS = setOf(
-    "tool_search", "tool_load", "time", "calculate", "sleep",
-    "sub_session", "run_sub_session", "memory", "diary"
-)
-
-/**
- * 截断历史时的兜底下限（含工具消息）。
- *
- * 语义是「无论如何别把上下文清空」，不是「强制保留这么多条」。
- * 原值 40 会让 maxTurns 完全失效：maxTurns=5 想保留 10 条，
- * 却被 minStart = size-40 压到 0，一条都不截。
- *
- * 现在取 4（约 2 轮），只做极端兜底；真正的保留量由 maxTurns 决定。
- * 实际生效值见 buildHistoryMessages 里的 minOf(MIN_KEEP_MESSAGES, maxTurns*2)。
- */
-private const val MIN_KEEP_MESSAGES = 4
 
 /**
  * 管理正在进行的 OkHttp Call。
@@ -121,9 +108,10 @@ object Prompts {
     val DEFAULT_SYSTEM = """
 You are FurAgent, running on the user's Android phone. Current time {TIME}. Tool usage is described in each tool's `description`.
 
-[Tool Discovery] `tools` contains only core tools plus tool_search/tool_load/reexecute/ask_user.
-Missing a tool → first check the tool_search catalog, then tool_load(name=) or tool_search(query=). Loaded tools are available next turn; do not re-search in this turn.
-[Re-execute] To re-run a tool you just executed (long scripts / complex parameters — don't rewrite them): call reexecute with last_for_tool="tool_name" to replay the most recent call of that type, or call_id="id" for an exact one, or last=true for the most recent call; use overrides={...} to change only a few parameters. The result is the original output of the replayed tool.
+${net.xinkong.furagent.shared.prompt.AgentPrompts.TOOL_DISCOVERY}
+${net.xinkong.furagent.shared.prompt.AgentPrompts.REEXECUTE}
+
+${net.xinkong.furagent.shared.prompt.AgentPrompts.CONTENT_HANDLES}
 
 [Environment] This is a real phone, not a server. ARM CPU, low performance, limited memory/battery/storage. Estimate large files first; avoid reading everything into memory at once.
 
@@ -137,31 +125,24 @@ Missing a tool → first check the tool_search catalog, then tool_load(name=) or
 7 To operate another app's UI prefer `ui`; fall back to screenshot only if that fails.
 8 To view an image use view_image; to get the time use time(op=now).
 
-[Batching & Parallelism] Put independent operations in one message as multiple tool_calls; the system executes them truly in parallel.
-Can run in parallel: multiple read_file, multiple list_files, multiple file_op(create).
-Must be serial: tool_search/tool_load (they change the tools array), reexecute (reads history + replays), ask_user (waits for the user), and dependent operations.
-file_op(op=edit) overwrites the whole file; when changing multiple files, send multiple file_op calls in one message where possible.
+[Batching] Follow [Parallel Tool Calls] in the behavior guidance for the full rules. On this phone: batch independent read_file / list_files / file_op(create) together; file_op(op=edit) overwrites the whole file, so send edits to different files as parallel calls in one message.
 
-${net.xinkong.furagent.shared.memory.SubAgentGuidance.PROMPT}
+${net.xinkong.furagent.shared.prompt.AgentPrompts.SUB_AGENTS}
 
 [Paths] Aliases: sdcard/internal storage/root → /sdcard; Downloads → /sdcard/Download; Images → /sdcard/DCIM; Documents → /sdcard/Documents; Music → /sdcard/Music.
 Output directories (under /sdcard/FurAgent/): downloads / images (generated) / temp / screenshots (kept as long as the chat record exists; deleted records are cleaned) / scripts / exports (falls back to the app-private directory when no external-storage permission). Unless the user specifies another path.
 
 [Working Directory] execute_shell runs via Shizuku; default cwd is / (root), not /sdcard and not the user's directory. For relative paths, cd first or use absolute paths.
 
-[Needs User Decision] When the user must choose between options or confirm an action, call ask_user(question, options) to show a tappable option card — do not just write 'please confirm' in text and stop, that stalls the task. The user's choice is returned as the tool result; continue accordingly.
+${net.xinkong.furagent.shared.prompt.AgentPrompts.NEEDS_USER_DECISION}
 
-[Failure Handling] Wrong parameters → fix and retry once; permission issue → go through the permission request; same tool with same params failing twice → stop and change approach; three consecutive failures → the system force-stops.
-Want to run the same script again (not a failure retry) → use reexecute to reuse the original parameters, do not rewrite the whole thing.
+${net.xinkong.furagent.shared.prompt.AgentPrompts.failureHandling(TOOL_FAILURE_STREAK_LIMIT, "follow the system permission request")}
 
-[Context Compaction] As context approaches its limit, the system compresses older tool processes into a "context compaction summary" message. When you see it:
-- It is a factual record; do not repeat operations already completed there.
-- When you need specific file content or command output, read it again — do not guess details from the summary.
-- Continue from the first unfinished item on the task list; do not restart just because the process was compacted.
+${net.xinkong.furagent.shared.prompt.AgentPrompts.CONTEXT_COMPACTION}
 
-${net.xinkong.furagent.shared.memory.MemoryGuidance.PROMPT}
+${net.xinkong.furagent.shared.prompt.AgentPrompts.MEMORY}
 
-${net.xinkong.furagent.shared.memory.BehaviorGuidance.PROMPT}
+${net.xinkong.furagent.shared.prompt.AgentPrompts.BEHAVIOR}
 """.trimIndent()
 }
 
@@ -242,7 +223,7 @@ fun testModelConnection(profile: ModelProfile): String? {
             else -> "HTTP $code：$body"
         }
     } catch (e: Exception) {
-        "连接失败：${e.message}"
+        "${net.xinkong.furagent.shared.util.ProtocolText.FAILED}连接失败：${e.message}"
     }
 }
 
@@ -278,7 +259,22 @@ suspend fun runAgentTurn(
      */
     cancelGen: Long = 0L,
     /* 会话专用提示词：注入系统提示词末尾，只作用于当前会话。 */
-    sessionPrompt: String = ""
+    sessionPrompt: String = "",
+    /** 会话级采样覆盖；null 字段继承模型档位默认值。 */
+    sampling: SessionSampling? = null,
+    /**
+     * 中断续写前缀：非空时把它作为一条 assistant prefill 放进请求 messages 末尾，
+     * 模型会接着这个半句话继续写；回来后与续写内容合并成同一条消息。
+     * 传空串表示普通新回合。
+     */
+    continuationPrefix: String = "",
+    /**
+     * 运行中排队消息：每轮工具循环开头取队首注入。
+     * 桌面端早已在循环间注入，手机端过去只在整轮结束后另起一轮——
+     * 用户在 AI 跑长任务时补的消息要等几分钟才被看到，还会重复计费。
+     * 返回 content 与 imagePaths；没有队列时返回 null。
+     */
+    takeQueuedUserMessage: (suspend () -> Pair<String, List<String>>?)? = null
 ) {
     var currentHistory = history
     // tool_call 发起时间（仅主线程访问），tool_result 据此计算执行耗时
@@ -292,13 +288,30 @@ suspend fun runAgentTurn(
                 cancelGen = cancelGen,
                 onError = onError,
                 sessionPrompt = sessionPrompt,
+                sampling = sampling,
+                continuationPrefix = continuationPrefix,
+                takeQueuedUserMessage = takeQueuedUserMessage,
                 recorder = recorder,
+                // 压缩只重写请求视图，UI 历史一条不删（人是人，看消息不花 token）。
+                // 摘要条由「立即压缩」入口置顶插入；这里不再用短历史覆盖 currentHistory。
+                onHistoryRewritten = { _ -> },
                 onEvent = { event ->
                     mainHandler.post {
                         when (event.type) {
                             "thinking" -> onThinking(event.content)
 
                             "reasoning" -> onReasoning(event.content)
+
+                            "queued_user" -> {
+                                // 运行中注入的排队消息：与正常用户输入一样进历史并立即落盘。
+                                currentHistory = currentHistory + ChatMessage(
+                                    role = "user",
+                                    content = event.content,
+                                    imagePaths = event.imagePaths
+                                )
+                                onHistoryChanged(currentHistory)
+                                onStreamCommit()
+                            }
 
                             "reasoning_msg" -> {
                                 // 本轮思考过程作为独立消息落库
@@ -317,11 +330,13 @@ suspend fun runAgentTurn(
 
                             "assistant_text" -> {
                                 onThinking("")
+                                val merged = net.xinkong.furagent.shared.data.MessageContinuation
+                                    .merge(continuationPrefix, event.content)
                                 currentHistory = currentHistory + ChatMessage(
                                     role = "assistant",
-                                    content = event.content,
+                                    content = merged,
                                     type = "text",
-                                    reasoning = event.reasoning
+                                    reasoning = event.reasoning,
                                 )
                                 onHistoryChanged(currentHistory)
                                 onStreamCommit()
@@ -368,9 +383,12 @@ suspend fun runAgentTurn(
     } catch (e: Exception) {
         mainHandler.post {
             onThinking("")
+            // 与桌面端一致：异常走灰色系统胶囊（像 QQ「消息已撤回」），
+            // 不再伪装成 AI 的普通回复，也不占聊天气泡。
             currentHistory = currentHistory + ChatMessage(
-                role = "assistant",
-                content = "发生异常：${e.message ?: "未知错误"}"
+                role = "system",
+                type = "system_note",
+                content = "本轮执行异常已中断：${e.javaClass.simpleName}: ${e.message ?: "未知错误"}"
             )
             onHistoryChanged(currentHistory)
         }
@@ -399,6 +417,49 @@ suspend fun runAgentTurn(
     }
 }
 
+/**
+ * 用户点「立即压缩」时当场压缩：切出旧消息 → 调压缩模型 → 产出摘要。
+ * 不改 UI 历史，由调用方置顶摘要条、原消息一条不删。
+ */
+suspend fun compactNow(
+    settings: AppSettings,
+    history: List<ChatMessage>,
+    sessionId: String
+): ManualCompactOutcome {
+    val main = settings.currentProfile()
+        ?: return ManualCompactOutcome(failure = ManualCompactFailure.NO_PROFILE)
+    val profile = compactProfileFor(settings, main)
+        ?: return ManualCompactOutcome(failure = ManualCompactFailure.NO_PROFILE)
+    val clean = history.filterNot { it.type == ConversationCompactor.SUMMARY_TYPE }
+    val active = ConversationCompactor.activeView(sessionId, clean)
+    val compactInput = ConversationCompactor.compactionInput(active, clean)
+    val split = ConversationCompactor.splitForManualCompaction(compactInput)
+    if (!split.shouldCompact) return ManualCompactOutcome(failure = ManualCompactFailure.NO_CONTENT)
+    val digest = compactConversation(
+        profile.copy(), split.toSummarize, sessionId,
+        boundaryId = ConversationCompactor.boundaryOf(sessionId, split),
+        minSourceChars = 120
+    )
+    if (digest.isBlank()) {
+        val detail = ConversationCompactor.lastError
+        AgentLogger.log("SYS", "[压缩失败] ${detail ?: "unknown error"}")
+        return ManualCompactOutcome(failure = ManualCompactFailure.LLM_FAILED, detail = detail)
+    }
+    val raw = split.toSummarize.sumOf { it.content.length }
+    ContextTraceStore.noteCompaction(
+        CompactionRecord(
+            summary = digest,
+            savedChars = (raw - digest.length).coerceAtLeast(0),
+            source = "conversation",
+            trigger = "manual",
+            atMillis = System.currentTimeMillis()
+        )
+    )
+    return ManualCompactOutcome(
+        result = ManualCompactResult(digest, split.toSummarize.size, (raw - digest.length).coerceAtLeast(0))
+    )
+}
+
 /** 压缩模型：用户单独指定 → 会话摘要模型 → 主对话模型。 */
 private fun compactProfileFor(settings: AppSettings, main: ModelProfile?): ModelProfile? =
     settings.currentCompactProfile() ?: settings.currentSummaryProfile() ?: main
@@ -410,45 +471,30 @@ private fun compactProfileFor(settings: AppSettings, main: ModelProfile?): Model
 private suspend fun compactConversation(
     cfg: ModelProfile,
     dropped: List<ChatMessage>,
-    sessionKey: String
+    sessionKey: String,
+    boundaryId: String = "",
+    minSourceChars: Int = 300
 ): String {
     val entries = dropped
-        .map { ConversationCompactor.formatEntry(it.role, it.type, it.content) }
+        .map {
+            // 上一轮摘要必须原文进入压缩输入，formatEntry 会把 system 截断到 300 字，累积压缩会丢上下文。
+            if (it.type == ConversationCompactor.SUMMARY_TYPE) it.content
+            else ConversationCompactor.formatEntry(it.role, it.type, it.content)
+        }
         .filter { it.isNotBlank() }
     val oneShot = OneShotConfig(
         baseUrl = cfg.baseUrl, apiKey = cfg.apiKey, model = cfg.model,
         protocol = cfg.protocol, maxTokens = 2000, temperature = 0.2, timeoutSeconds = 60
     )
     AgentLogger.log("SYS", "[压缩] 会话级压缩 ${dropped.size} 条旧消息，模型=${cfg.name}")
-    return ConversationCompactor.summarize(sessionKey, entries) { s, u ->
-        LlmOneShot.complete(oneShot, s, u)
-    }
+    return ConversationCompactor.summarize(
+        sessionKey, entries,
+        llm = { s, u -> LlmOneShot.complete(oneShot, s, u) },
+        boundaryId = boundaryId,
+        minSourceChars = minSourceChars
+    )
 }
 
-/**
- * 上下文压缩的模型调用（Android 版）。
- *
- * 用当前对话模型把被裁掉的旧工具过程重写成事实摘要。失败/未配置时返回空串，
- * 由 [ContextCompactor.summarize] 自动退回抽取式摘要。
- *
- * 节流：连续多轮超预算时不必每轮都压一次——同一段记录已经有缓存，
- * 但新一段仍可能不同，这里限制最短间隔 60s，避免压缩本身把额度吃掉。
- */
-// 压缩模型链路已下沉到 shared CompactAgent.Flow（原本与桌面端逐行重复的 ~70 行）。
-// 这里只保留平台差异：把 ModelProfile 映射成共享连接参数 + 接本端日志器。
-private val compactFlow = net.xinkong.furagent.shared.util.CompactAgent.Flow()
-
-private suspend fun llmCompact(profile: ModelProfile?, texts: List<String>): String =
-    compactFlow.llmCompact(
-        connection = profile?.let {
-            net.xinkong.furagent.shared.util.CompactAgent.Connection(
-                baseUrl = it.baseUrl, apiKey = it.apiKey,
-                model = it.model, protocol = it.protocol, name = it.name
-            )
-        },
-        texts = texts,
-        onLog = { msg -> AgentLogger.log("SYS", msg) }
-    )
 
 /**
  * 从历史重建消息。
@@ -464,75 +510,10 @@ private suspend fun buildHistoryMessages(
     history: List<ChatMessage>,
     maxTurns: Int,
     messages: JSONArray,
-    supportsVision: Boolean,
-    budgetKTokens: Int = 0,
-    /** 用于「模型压缩」的对话模型；为 null 时退回本地抽取式摘要。 */
-    profile: ModelProfile? = null,
-    /** 用户在设置里指定的压缩模型；优先于 [profile]。 */
-    compactProfile: ModelProfile? = null,
-    /** 本次压缩的触发来源：budget / manual / truncation，仅用于面板展示。 */
-    compactionTrigger: String = "budget"
+    supportsVision: Boolean
 ) {
-    // 按「完整轮次」截断，绝不从一轮的中间切开。
-    // 截断起点计算与桌面端共用（shared.computeTruncateStart）。
-    // minKeep 必须 <= maxTurns 想保留的量，否则两者互相打架：
-    // computeTruncateStart 里 startIdx 会被 minStart = size-minKeep 压回去，
-    // minKeep 过大就等于完全不截断。
-    val effectiveTurns = maxTurns.coerceAtLeast(1)
-    val startIdx = computeTruncateStart(
-        history = history,
-        maxTurns = effectiveTurns,
-        minKeep = minOf(MIN_KEEP_MESSAGES, effectiveTurns * 2),
-        roleOf = { it.role },
-        typeOf = { it.type }
-    )
-    val byTurns = history.subList(startIdx, history.size)
-    // token 预算二次裁剪 轮次截断拦不住工具输出特别大的会话：
-    // 一轮里读十个大文件就能吃掉几万 token。这里再按预算从最旧的工具过程开始丢。
-    val recent = if (budgetKTokens > 0) {
-        val trimmed = trimToolProcessByBudget(
-            history = byTurns,
-            budgetTokens = budgetKTokens * 1000,
-            entryTokens = {
-                TokenEstimator.estimate(it.content) +
-                    it.imagePaths.size * TokenEstimator.PER_IMAGE_TOKENS
-            },
-            isToolEntry = {
-                it.type == "tool_call" || it.type == "tool_result" || it.type == "system_note"
-            },
-            makeElidedNote = { n ->
-                ChatMessage(
-                    role = "assistant",
-                    content = "（此处省略 " + n + " 条工具调用记录，为节省上下文未逐条保留）",
-                    type = "system_note"
-                )
-            },
-            // 超预算时不再简单丢弃，而是压成结构化摘要：保住「做了什么、改了哪些文件、成败」。
-            // 首选让当前对话模型自己压（理解语义后重写），失败再退回抽取式摘要。
-            textOf = { it.content },
-            makeDigestNote = { digest ->
-                ChatMessage(role = "assistant", content = digest, type = "system_note")
-            },
-            digestProvider = { texts ->
-                llmCompact(compactProfile ?: profile, texts)
-            }
-        )
-        ContextUsageStore.noteCompaction(trimmed.compacted, trimmed.compactedChars)
-        // 完整压缩记录给面板展开用：省了多少、压成了什么、为什么触发。
-        if (trimmed.compacted) {
-            ContextTraceStore.noteCompaction(
-                CompactionRecord(
-                    summary = trimmed.digest,
-                    savedChars = trimmed.compactedChars,
-                    source = "tool_process",
-                    trigger = compactionTrigger,
-                    atMillis = System.currentTimeMillis()
-                )
-            )
-        }
-        trimmed.kept
-    } else byTurns
-
+    // history 由调用方压缩后传入（1 条摘要 + 最近 10 条原消息），此处不再截断。
+    val recent = history
     var i = 0
     while (i < recent.size) {
         val msg = recent[i]
@@ -564,7 +545,7 @@ private suspend fun buildHistoryMessages(
                     } catch (e: Exception) {
                         AgentLogger.log(
                             "ERR",
-                            "构建历史消息时解析工具参数失败（$toolName）：${e.javaClass.simpleName}: ${e.message}，原始：${argsPart.take(200)}"
+                            "构建历史消息时解析工具参数失败（$toolName）：${e.describe}，原始：${argsPart.take(200)}"
                         )
                         "{}"
                     }
@@ -635,6 +616,14 @@ private suspend fun buildHistoryMessages(
 
             "tool_result" -> i += 1
             "system_note" -> i += 1
+            "compaction" -> {
+                // 会话摘要：作为稳定的 system 消息注入，位于历史最前面，构成不变前缀。
+                messages.put(JSONObject().apply {
+                    put("role", "system")
+                    put("content", msg.content)
+                })
+                i += 1
+            }
 
             else -> {
                 if (msg.content.isNotBlank() || msg.imagePaths.isNotEmpty()) {
@@ -681,13 +670,13 @@ private suspend fun runOneToolForAgent(
     settings: AppSettings,
     loadedToolNames: MutableSet<String>,
     messages: JSONArray
-): String {
+): ToolResult {
     return when (name) {
         "tool_search" -> {
             val query = args.optString("query", "").trim()
             val category = args.optString("category", "").trim()
             if (query.isBlank()) {
-                "失败：tool_search 需要 query 参数"
+                ToolResult.fail("${net.xinkong.furagent.shared.util.ProtocolText.FAILED}tool_search 需要 query 参数")
             } else {
                 val text = ToolRegistry.searchToolsForAgent(query, category, settings)
                 val names = parseToolNamesFromSearchResult(text)
@@ -698,43 +687,64 @@ private suspend fun runOneToolForAgent(
                         "tool_search 命中 ${names.size} 个：$names，已加入本轮 tools"
                     )
                 }
-                text
+                ToolResult.ok(text)
             }
         }
         "tool_load" -> {
             val toolName = args.optString("name", "").trim()
             if (toolName.isBlank()) {
-                "失败：tool_load 需要 name 参数"
+                ToolResult.fail("${net.xinkong.furagent.shared.util.ProtocolText.FAILED}tool_load 需要 name 参数")
             } else {
                 val text = ToolRegistry.loadToolForAgent(toolName, settings)
-                if (!text.startsWith("失败")) {
+                val failed = isToolFailure(text)
+                if (!failed) {
                     loadedToolNames.add(toolName)
                     AgentLogger.log("TOOL", "tool_load 加载 $toolName 成功")
                 }
-                text
+                if (failed) ToolResult.fail(text) else ToolResult.ok(text)
             }
         }
         "reexecute" -> {
-            val resolved = net.xinkong.furagent.shared.util.ToolReplay.resolve(messages, args)
+            val resolved = ToolReplay.resolve(messages, args)
             if (!resolved.ok) {
-                "失败：${resolved.error}"
+                ToolResult.fail("${net.xinkong.furagent.shared.util.ProtocolText.FAILED}${resolved.error}")
             } else {
                 val target = resolved.resolved!!
                 AgentLogger.log("TOOL", "reexecute 重放 ${target.name}(${target.callId})")
                 runOneToolForAgent(target.name, target.arguments, context, settings, loadedToolNames, messages)
             }
         }
-        net.xinkong.furagent.shared.util.AskUserContract.TOOL_NAME -> {
-            val parsed = net.xinkong.furagent.shared.util.AskUserContract.parse(args)
+        AskUserContract.TOOL_NAME -> {
+            val parsed = AskUserContract.parse(args)
             val req = parsed.request
             if (req == null) {
-                "失败：${parsed.error}"
+                ToolResult.fail("${net.xinkong.furagent.shared.util.ProtocolText.FAILED}${parsed.error}")
             } else {
-                val choice = AskUserBroker.ask(req)
-                net.xinkong.furagent.shared.util.AskUserContract.answerText(req.question, choice)
+                // 子代理在后台跑，没有人工确认入口：ask_user 不弹给用户、不占 300s。
+                // 决策问题升级给主代理，随子会话完成事件回灌；子代理继续其他工作。
+                val fromSub = currentCoroutineContext()[
+                    kotlinx.coroutines.CoroutineName
+                ]?.name == ConfirmationBroker.SUBSESSION_COROUTINE_NAME
+                if (fromSub) {
+                    val subId = ToolRegistry.currentSessionId()
+                    ToolRegistry.SubSessionProgress.addDecisionRequest(
+                        subId, AskUserContract.escalationText(req)
+                    )
+                    ToolResult.ok(AskUserContract.escalationAck(req))
+                } else {
+                    val choice = AskUserBroker.ask(req)
+                    ToolResult.ok(AskUserContract.answerText(req.question, choice))
+                }
             }
         }
-        else -> ToolRegistry.execute(name, args, context, settings)
+        else -> {
+            val expansion = ContentHandleStore.expandArgs(name, args)
+            if (!expansion.ok) {
+                ToolResult.fail("${net.xinkong.furagent.shared.util.ProtocolText.FAILED}${expansion.error}")
+            } else {
+                ToolRegistry.executeTyped(name, expansion.args, context, settings)
+            }
+        }
     }
 }
 
@@ -750,11 +760,27 @@ suspend fun runAgentLoop(
     cancelGen: Long = 0L,
     /* 会话专用提示词：注入系统提示词末尾，只作用于当前会话。 */
     sessionPrompt: String = "",
+    /* 会话级采样覆盖：由 runAgentTurn 透传，优先于模型档位默认值。 */
+    sampling: SessionSampling? = null,
+    /* 中断续写前缀：由 runAgentTurn 透传，作为 assistant prefill 注入请求。 */
+    continuationPrefix: String = "",
     /* 执行路径采集器：由 runAgentTurn 传入，结束时统一落盘。 */
-    recorder: PathRecorder? = null
+    recorder: PathRecorder? = null,
+    /* 压缩成功后回传重写后的短历史，由 runAgentTurn 更新可变历史并持久化。 */
+    onHistoryRewritten: (List<ChatMessage>) -> Unit = {},
+    /* 运行中排队消息：见 runAgentTurn 同名参数。 */
+    takeQueuedUserMessage: (suspend () -> Pair<String, List<String>>?)? = null
 ): String {
     // 工具执行前调用。代际不一致 = 用户已点停止。
     fun cancelled(): Boolean = cancelGen != 0L && AgentSession.isCancelled(cancelGen)
+
+    // P2 #3：本轮开始时锁定会话 id。中途切会话后，旧会话的迟到上报会被
+    // ContextUsageStore 按 id 拒绝，不会覆盖新会话的百分比。
+    // 部分入口只改了 currentSessionId 没同步用量 store，重启后 store 也可能还是空 id。
+    // 空 id 会让所有会话共用同一个压缩缓存键，必须回退到历史首条消息 id。
+    val usageSessionId = ContextUsageStore.current().sessionId.ifBlank {
+        history.firstOrNull()?.id ?: "session"
+    }
 
     AgentLogger.log("SYS", "=== 开始 Agent 循环（${profile.name}） ===")
 
@@ -775,6 +801,9 @@ suspend fun runAgentLoop(
 
     // 本轮用户问题：记忆检索、知识库预热、画像刷新都以它为查询。
     val turnQuery = history.lastOrNull { it.role == "user" }?.content.orEmpty()
+    // 本轮场景判定：纯寒暄/确认轮跳过一切背景资料的生成与注入（不是压短，是根本不带）。
+    // 背景资料本轮一律注入，由检索按 query 精准返回；
+    // 不再用寒暄词表预判（会误伤"你好 帮我xxx"这类句子）。
 
     // 反馈闭环：上一轮注入过某条路径、本轮用户明确否定 → 给那条路径记一次负分。
     // 放在最前面，保证本轮注入用的是已经扣过分的最新排序。
@@ -802,8 +831,8 @@ suspend fun runAgentLoop(
         AgentLogger.log("SYS", "[检索] 混合检索${if (ok) "已启用（向量+词面融合）" else "退回 BM25"}")
     }
 
-    // 用户画像：把长期记忆与日记蒸馏成常驻「关于你」。
-    // 节流（素材无变化 / 6 小时内不重跑）在 UserProfile 内部判断，这里只负责触发。
+    // 用户画像：把长期记忆与导入资料蒸馏成常驻「关于你」。
+    // 素材无变化时沿用旧画像；素材变化后立即重算（UserProfile 内部判断），这里只负责触发。
     val profileCfg = compactProfileFor(settings, profile)?.let {
         OneShotConfig(
             baseUrl = it.baseUrl,
@@ -837,6 +866,9 @@ suspend fun runAgentLoop(
     // {LANGUAGE_INSTRUCTION}/{APP_NAME} 等变量，手机/桌面/自定义模板共用一套。
     val now = DateFormats.formatDate()
     val pv = net.xinkong.furagent.shared.memory.PromptVariables
+    // 依赖本轮 query 的检索型内容不写进 system（每轮变化会破坏 KV 缓存前缀），
+    // 收集到 dynamicParts，构建完 history 后再注入到末尾。
+    val dynamicParts = mutableListOf<String>()
     var systemPrompt = pv.render(Prompts.DEFAULT_SYSTEM) {
         time(now)
         os("Android")
@@ -845,31 +877,35 @@ suspend fun runAgentLoop(
         language()
     }
     // 回答语言指令：按系统语言输出中文/英文，未匹配回退中文（与 i18n 同一套判定）。
-    // 放在末尾确保生效，即使用户自定义模板没写 {LANGUAGE_INSTRUCTION} 变量也有效。
-    systemPrompt += "\n\n" + pv.languageInstruction()
+    // 放在末尾确保生效；若用户模板已经写过 {LANGUAGE_INSTRUCTION}，就不重复追加同一句。
+    val langInstruction = pv.languageInstruction()
+    if (langInstruction !in systemPrompt) systemPrompt += "\n\n" + langInstruction
 
     if (settings.customSystemPrompt.isNotBlank()) {
-        systemPrompt += "\n\n【用户附加指令】\n" + settings.customSystemPrompt
+        systemPrompt += "\n\n${net.xinkong.furagent.shared.prompt.AgentPrompts.USER_ADDON_HEADER}\n" + settings.customSystemPrompt
     }
 
     // 会话专用提示词：与桌面端 DesktopAgent.runTurn 的 sessionPrompt 参数对齐
     if (sessionPrompt.isNotBlank()) {
-        systemPrompt += "\n\n【本会话专用指令】\n" + sessionPrompt
+        systemPrompt += "\n\n${net.xinkong.furagent.shared.prompt.AgentPrompts.SESSION_PROMPT_HEADER}\n" + sessionPrompt
     }
 
     if (settings.enableMemory) {
+        // 场景过滤：纯寒暄/确认轮整块跳过记忆/知识库/画像/地图/项目/路径，
+        // 不是把它们压短，而是根本不带——"嘿嘿我验一下"不该背着整套工作记忆。
         // 按本轮用户问题检索记忆 + 知识库资料，而不是固定注入最近 20 条。
         val memQuery = history.lastOrNull { it.role == "user" }?.content.orEmpty()
-        val mem = MemoryStore.toPromptString(context, query = memQuery)
-        if (mem.isNotBlank()) systemPrompt = "$systemPrompt\n\n$mem"
+        val activeGroupId = net.xinkong.furagent.tools.ToolRegistry.currentGroupId()
+        val mem = MemoryStore.toPromptString(context, query = memQuery, groupId = activeGroupId)
+        if (mem.isNotBlank()) dynamicParts.add(mem)
         val kbPrompt = try {
             net.xinkong.furagent.shared.knowledge.KnowledgeTools.renderForPrompt(
-                context.filesDir, memQuery
+                context.filesDir, memQuery, groupId = activeGroupId
             )
         } catch (_: Exception) {
             ""
         }
-        if (kbPrompt.isNotBlank()) systemPrompt = "$systemPrompt\n\n$kbPrompt"
+        if (kbPrompt.isNotBlank()) dynamicParts.add(kbPrompt)
         // 稳定画像：比「检索命中的碎片」优先级更高，因为它每轮都在场。
         // 没有画像时（首次使用、素材太少）这里是空串，不占上下文。
         val profilePrompt = try {
@@ -881,7 +917,7 @@ suspend fun runAgentLoop(
         // 记忆地图：一行一个主题，让模型知道「一共记了哪些事」。
         // 与检索注入互补——检索负责取细节，地图负责show全貌；不展开原文以免重复占 token。
         val digestPrompt = try {
-            net.xinkong.furagent.shared.memory.MemoryDigest.renderForPrompt(context.filesDir)
+            net.xinkong.furagent.shared.memory.MemoryDigest.renderForPrompt(context.filesDir, activeGroupId)
         } catch (_: Exception) {
             ""
         }
@@ -896,7 +932,7 @@ suspend fun runAgentLoop(
         } catch (_: Exception) {
             ""
         }
-        if (projectPrompt.isNotBlank()) systemPrompt = "$systemPrompt\n\n$projectPrompt"
+        if (projectPrompt.isNotBlank()) dynamicParts.add(projectPrompt)
         // 程序性记忆：找一条最接近的已知执行路径，作为「参考」而不是「指令」。
         // 匹配不到或相似度不够时返回空串，不占上下文。
         val pathPrompt = try {
@@ -905,133 +941,100 @@ suspend fun runAgentLoop(
         } catch (_: Exception) {
             ""
         }
-        if (pathPrompt.isNotBlank()) systemPrompt = "$systemPrompt\n\n$pathPrompt"
+        if (pathPrompt.isNotBlank()) dynamicParts.add(pathPrompt)
     }
 
     if (settings.disabledTools.isNotEmpty()) {
-        systemPrompt += "\n\n以下工具已被用户在设置中禁用，禁止调用：${
-            settings.disabledTools.joinToString(", ")
-        }"
+        systemPrompt += net.xinkong.furagent.shared.prompt.AgentPrompts.disabledTools(settings.disabledTools.joinToString(", "))
     }
 
-    // 工作模式：默认由系统按用户本轮输入自动判定，用户无需手动切；
-    // 设置里若显式锁定 plan/ask/agent，则以锁定值为准。
-    val lastUserText = history.lastOrNull { it.role == "user" }?.content.orEmpty()
-    val workMode = WorkMode.resolve(settings.workMode, lastUserText)
-    AgentLogger.log(
-        "SYS",
-        "[模式] 本轮=${workMode.displayName}，依据=\"${lastUserText.take(40)}\""
-    )
-    if (workMode.instruction.isNotBlank()) {
-        systemPrompt += "\n\n【本轮工作模式由系统自动判定】\n" + workMode.instruction
-    }
     val expert = ExpertPreset.fromId(settings.expertPreset).instruction
     if (expert.isNotBlank()) systemPrompt += "\n\n" + expert
 
     // 任务规划交给 AI 自己判断：注入执行规范 + 回注上一轮未完成的清单进度。
-    // 手动锁定 plan/ask 时不注入（toolsEnabled=false）。
-    if (workMode.toolsEnabled) {
-        systemPrompt += "\n\n" + PlanTasks.PROTOCOL
-        systemPrompt += "\n\n【MCP 服务器管理】接入 / 查看 / 更新 / 删除 / 测试 MCP 服务器时，直接调用 mcp_manage（op=${McpManageContract.OPS_TEXT}），不要读取或编辑 mcp.json，也不要让用户去设置页。改已有服务器先 op=get 拿完整配置（敏感值已遮盖），再用 op=update 只传要改的字段；接入后 op=test 验证，用 op=list_tools 看已发现工具；要调用 mcp__ 工具先用 tool_search / tool_load 加载。Android 端只支持 http / sse。"
-        // 双端配置同步：走已有文件通道搬运配置包，不做实时云同步。
-        if ("config_sync" !in settings.disabledTools) {
-            systemPrompt += "\n\n【双端配置同步】用户要求把记忆 / 日记 / 知识库资料 / 脚本 / MCP 配置在手机与电脑之间同步时，用 config_sync：本端 op=export 生成配置包，通过 pc / phone_send_file 等文件通道发到另一端，另一端先 op=preview 再 op=import(confirm=true)。config_sync 不在常驻工具里，先用 tool_search 加载它的完整定义。"
-        }
-        // 用户明确要求或涉及历史事实时，先检索知识库再回答，不要凭印象猜。
-        if ("kb_search" !in settings.disabledTools) {
-            systemPrompt += "\n\n【知识库检索】涉及用户过往偏好、项目约定、历史决策、以前做过的事、上次做到哪、或已导入资料里的内容时，先调用 kb_search（传 query）检索再回答，不要凭印象猜，也不要只翻最近几条记忆；回答时说明依据来自哪条记忆/日记/资料。检索结果会标注「词面 / 语义 / 词面+语义」，语义命中说明字面不重合但意思接近，可以采信但要在回答里说明推断依据。需要把外部资料长期沉淀进知识库时，用 kb 工具 op=add / op=add_file（kb 不在常驻工具里，先用 tool_search 加载它的完整定义）。用户说「语义搜不到」「开了向量检索没效果」时，用 kb 的 op=stats 看向量条数、op=test_embedding 测连通、op=configure 改配置。"
-        }
-        // 用户画像：system 里可能有一段「关于用户」，用它调整称呼与沟通方式。
-        if (settings.enableMemory) {
-            systemPrompt += "\n\n【用户画像】如果 system 里带有「【关于用户 · 稳定画像】」，那是从长期记忆与工作日记归纳出的稳定信息（称呼、技术背景、偏好、沟通风格、禁忌）。据此调整称呼与表达方式，不要重复追问画像里已经写明的事；但画像可能滞后，与用户当前说法冲突时一律以用户最新说法为准，并顺手用 memory 工具更新过时条目。"
-        }
-        // 手机操作：教 AI 用「低轮次」的 op，避免 dump → 想 → action 的来回。
-        // 用户的原话是「AI 工作看起来像残疾人，希望更流畅、更少轮次」。
-        if ("ui" !in settings.disabledTools) {
-            systemPrompt += """
+    systemPrompt += "\n\n" + PlanTasks.PROTOCOL
+    // 统一绘图协议：AI 用 ```diagram 描述图，系统自动排版成方框连线图。
+    systemPrompt += "\n\n" + AgentPrompts.DIAGRAM
+    systemPrompt += "\n\n" + AgentPrompts.mcpManagement(McpManageContract.OPS_TEXT, android = true)
+    // 双端配置同步：走已有文件通道搬运配置包，不做实时云同步。
+    if ("config_sync" !in settings.disabledTools) {
+        systemPrompt += "\n\n" + AgentPrompts.CONFIG_SYNC
+    }
+    // 用户明确要求或涉及历史事实时，先检索知识库再回答，不要凭印象猜。
+    if ("kb_search" !in settings.disabledTools) {
+        systemPrompt += "\n\n" + AgentPrompts.KB_SEARCH
+    }
+    // 用户画像：system 里可能有一段「关于用户」，用它调整称呼与沟通方式。
+    if (settings.enableMemory) {
+        systemPrompt += "\n\n" + AgentPrompts.USER_PROFILE
+    }
+    // 手机操作：教 AI 用「低轮次」的 op，避免 dump → 想 → action 的来回。
+    // 用户的原话是「AI 工作看起来像残疾人，希望更流畅、更少轮次」。
+    if ("ui" !in settings.disabledTools) {
+        systemPrompt += "\n" + AgentPrompts.PHONE_UI
+    }
+    // Termux：与 execute_shell 是两条通道，AI 容易选错，这里写清分工。
+    if ("termux" !in settings.disabledTools) {
+        systemPrompt += "\n" + AgentPrompts.PHONE_TERMUX
+    }
+    // 用户本轮有新输入时，系统先判定旧清单是不是上轮遗留；
+    // 是则注入「终止旧清单 + 重新规划」，而不是无条件续跑。
+    val resume = PlanTasks.resumePrompt(history.map { it.role to it.content })
+    if (resume.isNotBlank()) dynamicParts.add(resume)
 
-【手机屏幕操作 · 用最少的轮次做完】
-你在手机上操作 App 时，每一轮都要一次完整的模型往返，来回十次就慢得没法用。所以遵守这几条：
-
-1. **要值不要树**：只想知道「屏幕上有什么内容」（读消息、读列表、读价格、读标题）时用 ui(op=query)，配合 fields 只取你需要的字段。例：读最近 20 条微信消息 → ui(op=query, resource_id=":id/message_tv", fields=["text"], max_results=20)。**不要**为了读内容先 dump 整棵树，几千个节点既慢又费 token。
-2. **action 免 node_id**：ui(op=action, action="click", text=net.xinkong.furagent.shared.i18n.Localization.t("ui.sign_in")) 直接点，不用先 find 拿 id。同一屏要连续操作多个元素时才值得先 dump/find 拿 id。
-3. **不要用固定 sleep 试探**：页面跳转、加载、弹窗之后用 ui(op=wait) 等条件——text 出现/消失、package_name 切换、stable_ms 界面稳定。这比「等两秒再 dump 看看」既快又准。
-4. **多步合并成 batch**：点击 → 等待 → 输入 → 再点，这种确定的流程用 ui(op=batch, steps=[...]) 一次提交，本地顺序执行，只回汇总。不要一步一往返。
-5. **只在陌生界面 dump 一次**：不知道界面结构时 dump 一次摸清，之后就转 query/action/wait。同一界面反复 dump 是浪费。
-6. **别把自己读进去**：FurAgent 自己的悬浮面板和确认弹窗也在窗口里。做精准取值时用 package_name 限定目标 App（如 package_name="com.tencent.mm"），避免把面板上的文字当成页面内容。
-7. 界面上标 (invisible) 的元素当前不可见，先等它可见再操作；标 {gN} 的同组节点通常并列（列表行、Tab）。
-
-目标：一个「打开 App → 找到入口 → 填表 → 提交」的任务，控制在 3~5 轮内完成。
-"""
-        }
-        // Termux：与 execute_shell 是两条通道，AI 容易选错，这里写清分工。
-        if ("termux" !in settings.disabledTools) {
-            systemPrompt += $$"""
-
-【Termux 环境 · 什么时候用它】
-独立 Linux 通道 `termux`（不在常驻工具里，先 tool_search 加载）。规则：
-- 跑 python/git/node/gcc/apt → 用 `termux`，直接写程序名，不拼绝对路径；
-- 改系统设置/读状态/am·pm → 用 `execute_shell`（Shizuku，shell 身份）；
-- 两条通道删除拦截是同一套，别试图互相绕过。
-用户说 termux 用不了 → 第一步 `termux(op=status)`，按它的诊断原文处理，不要靠猜。没装服务端 → `termux(op=setup)` 给用户一行命令执行一次即可，别反复尝试自动拉起。命令超时调大 `timeout_ms`；`pkg install`/`curl` 卡住先查 Termux 后台联网限制（设置→应用→Termux），本地命令断网照常能跑，不必换通道。
-"""
-        }
-        // 用户本轮有新输入时，系统先判定旧清单是不是上轮遗留；
-        // 是则注入「终止旧清单 + 重新规划」，而不是无条件续跑。
-        val resume = PlanTasks.resumePrompt(history.map { it.role to it.content })
-        if (resume.isNotBlank()) systemPrompt += "\n\n" + resume
-
-        // 工作日记：写入规范 + 最近两天日记回注，让跨天任务能接上进度。
-        // 用户在设置里禁用 diary 工具后不再注入，避免要求 AI 调用不存在的工具。
-        if ("diary" !in settings.disabledTools) {
-            systemPrompt += "\n\n" + DiaryProtocol.RULES
-            val recentDiary = try {
-                DiaryStore.recentForPrompt(context.filesDir)
-            } catch (_: Exception) {
-                ""
-            }
-            val diaryPrompt = DiaryProtocol.toPrompt(recentDiary)
-            if (diaryPrompt.isNotBlank()) systemPrompt += "\n\n" + diaryPrompt
-        }
+    // 工作日记：只注入写入规范；日记正文按需通过 kb_search/diary 工具检索，不占每轮 token。
+    // 用户在设置里禁用 diary 工具后不再注入，避免要求 AI 调用不存在的工具。
+    if ("diary" !in settings.disabledTools) {
+        systemPrompt += "\n\n" + DiaryProtocol.RULES
     }
 
-    // 被轮次截断丢掉的整段旧对话，用压缩模型压成事实总结，
-    // 作为紧跟 system prompt 的下一条 system 消息注入（而不是直接丢掉）。
+    // 压缩摘要跨轮持久生效：请求视图 = 摘要 + 边界之后的所有消息，
+    // 不再出现「压缩那轮 6k、不压缩那轮退回完整历史 725k」的横跳。
+    val cleanHistory = history.filterNot { it.type == ConversationCompactor.SUMMARY_TYPE }
+    val active = ConversationCompactor.activeView(usageSessionId, cleanHistory)
+    val baseView = active?.let { listOf(ConversationCompactor.summaryMessage(it.digest)) + it.tail }
+        ?: cleanHistory
+
+    val lastRatio = ContextUsageStore.current().ratio
+    val compactRatio = CompactionPolicy.normalize(settings.compactRatioPercent)
+
+    // 压缩输入 = 上轮摘要（若有）+ 边界后的消息；用量到阈值且有旧内容可压时才重压。
+    // 摘要一旦生成即落盘，后续每轮由 activeView 持续复用。
+    val compactInput = ConversationCompactor.compactionInput(active, cleanHistory)
+    val split = ConversationCompactor.splitForCompaction(compactInput, keep = AgentConstants.RECENT_KEEP_MESSAGES)
+    // 单次判定同时驱动日志与执行，避免无旧内容可压时日志空报「触发压缩」。
+    val shouldCompact = CompactionPolicy.shouldCompact(compactRatio, lastRatio) && split.shouldCompact
+    if (shouldCompact) {
+        AgentLogger.log("SYS", "[压缩] ${CompactionPolicy.decide(compactRatio, lastRatio, false).reason}")
+    }
+
     val compactForThisTurn = compactProfileFor(settings, profile)
-    val turnsForCompact = maxTurns.coerceAtLeast(1)
-    val droppedForCompact = truncatedPrefix(
-        history = history,
-        maxTurns = turnsForCompact,
-        minKeep = minOf(MIN_KEEP_MESSAGES, turnsForCompact * 2),
-        roleOf = { it.role },
-        typeOf = { it.type }
-    )
-    val conversationDigest = if (droppedForCompact.size >= 4 && compactForThisTurn != null) {
-        // 本地模型（Ollama 等）可能没有独立 Key，回退用主模型的 Key
+    val conversationDigest = if (shouldCompact && compactForThisTurn != null) {
         val compactKey = compactForThisTurn.apiKey.ifBlank { profile.apiKey }
-        val digest = compactConversation(
-            compactForThisTurn.copy(apiKey = compactKey), droppedForCompact,
-            history.firstOrNull()?.id ?: "session"
-        )
-        if (digest.isBlank()) {
-            AgentLogger.log("SYS", "[压缩] 会话级压缩未产出摘要，本轮旧对话按轮次截断处理")
+        ContextUsageStore.withCompacting {
+            compactConversation(
+                compactForThisTurn.copy(apiKey = compactKey), split.toSummarize,
+                usageSessionId,
+                boundaryId = ConversationCompactor.boundaryOf(usageSessionId, split)
+            )
         }
-        digest
     } else ""
 
-    // 会话级压缩也记一笔完整记录：面板能展开看「旧对话被压成了什么」，
-    // 而不是只显示一句「已压缩」。
+    // 压缩只重写「发给模型的请求视图」，绝不删 UI 聊天记录。
+    var historyForRequest = baseView
     if (conversationDigest.isNotBlank()) {
-        val raw = droppedForCompact.sumOf { it.content.length }
+        historyForRequest = listOf(ConversationCompactor.summaryMessage(conversationDigest)) + split.kept
+        val raw = split.toSummarize.sumOf { it.content.length }
         ContextTraceStore.noteCompaction(
             CompactionRecord(
                 summary = conversationDigest,
                 savedChars = (raw - conversationDigest.length).coerceAtLeast(0),
                 source = "conversation",
-                trigger = "truncation",
+                trigger = "budget",
                 atMillis = System.currentTimeMillis()
             )
         )
+        AgentLogger.log("SYS", "[压缩] ${split.toSummarize.size} 条旧消息 → 1 条摘要 + 最近 ${split.kept.size} 条原消息（仅请求视图，UI 历史不动）")
     }
 
     val messages = JSONArray()
@@ -1039,27 +1042,34 @@ suspend fun runAgentLoop(
         put("role", "system")
         put("content", systemPrompt)
     })
-    if (conversationDigest.isNotBlank()) {
-        messages.put(JSONObject().apply {
-            put("role", "system")
-            put("content", conversationDigest)
-        })
-        AgentLogger.log("SYS", "[压缩] 已注入会话摘要 ${conversationDigest.length} 字")
+    // 本轮注入用重写后的短历史（1 条摘要 + 最近 10 条）；无压缩时用原 history。
+    buildHistoryMessages(historyForRequest, Int.MAX_VALUE / 4, messages, supportsVision)
+
+    // 动态上下文放到 history 之后：system + history 是不变前缀，只有这里每轮变，
+    // KV 缓存能命中前面整段，wake 每轮换唤醒词也不再拖垮缓存。
+    if (dynamicParts.isNotEmpty()) {
+        val ctxBlock = "【本轮上下文】\n" + dynamicParts.joinToString("\n\n")
+        val last = if (messages.length() > 0) messages.optJSONObject(messages.length() - 1) else null
+        if (last != null && last.optString("role") == "user") {
+            when (val prev = last.opt("content")) {
+                is String -> last.put("content", prev + "\n\n" + ctxBlock)
+                is JSONArray -> prev.put(JSONObject().apply { put("type", "text"); put("text", "\n\n" + ctxBlock) })
+                else -> messages.put(JSONObject().apply { put("role", "user"); put("content", ctxBlock) })
+            }
+        } else {
+            messages.put(JSONObject().apply { put("role", "user"); put("content", ctxBlock) })
+        }
     }
-    // 压缩触发：不再只在「已经塞满」时才压，而是按上一轮实际用量提前收紧预算。
-    // 「立即压缩」是用户手动强制，优先级最高。
-    val forceCompact = ContextUsageStore.consumeCompactRequest()
-    val compactDecision = CompactionPolicy.decide(
-        settings.contextTokenBudgetK, ContextUsageStore.current().ratio, forceCompact
-    )
-    if (compactDecision.reason.isNotBlank()) AgentLogger.log("SYS", "[压缩] ${compactDecision.reason}")
-    buildHistoryMessages(
-        history, maxTurns, messages, supportsVision,
-        budgetKTokens = compactDecision.effectiveBudgetK,
-        profile = profile,
-        compactProfile = compactForThisTurn,
-        compactionTrigger = compactDecision.trigger
-    )
+
+    // 中断续写：把半句话作为 assistant prefill 放最后一条。
+    // 模型看到的是「自己刚说到这里」，于是原样接着写，不会重新起头。
+    if (continuationPrefix.isNotBlank()) {
+        messages.put(JSONObject().apply {
+            put("role", "assistant")
+            put("content", net.xinkong.furagent.shared.data.MessageContinuation.prefill(continuationPrefix))
+        })
+        AgentLogger.log("SYS", "[续写] 已注入 assistant prefill ${continuationPrefix.length} 字")
+    }
 
     // 与桌面端一致：thinkingLevel 优先，否则只要模型支持就主动关闭。
     // 不再依赖 settings.disableThinking（默认 false 会导致什么都不发，
@@ -1068,10 +1078,10 @@ suspend fun runAgentLoop(
         AgentLogger.log("SYS", "当前模型 [${profile.name}] 不支持关闭深度思考，将使用服务端默认行为")
     }
     val toolFailureStreak = mutableMapOf<String, Int>()
+    // 同签名重复拦截（与桌面端口径一致，共用 shared 实现）。
+    // Tracker 内部加锁：并行工具分支同时进入时读-改-写仍然原子。
+    val repeatGuard = ToolRepeatGuard.Tracker()
     val maxLoops = settings.maxToolCallLoops.coerceAtLeast(1)
-    // 任务清单自动续跑计数：防止模型反复输出同一份未完成清单导致死循环。
-    var planContinueCount = 0
-
     // 跨轮次累积"已通过 tool_search / tool_load 加载过"的工具名。
     // 每次 API 请求的 tools 数组 = 核心工具 + 已加载工具 + 元工具。
     val loadedToolNames = mutableSetOf<String>()
@@ -1082,6 +1092,7 @@ suspend fun runAgentLoop(
 
     // 工作日记：本轮是否已写、是否已提醒、执行了多少个「真干活」的工具。
     // 用户要求「每完成一个任务写一次日记」，这条靠系统兜底而不是靠模型自觉。
+    // 日记是豁免的过程记录、写在最后：正文正常落地不暂存，避免闪烁；写完即止。
     var diaryWritten = false
     var diaryNudged = false
     var workToolCalls = 0
@@ -1089,6 +1100,31 @@ suspend fun runAgentLoop(
     repeat(maxLoops) { loopIndex ->
         currentCoroutineContext().ensureActive()
         recorder?.beginTurn()
+
+        // 排队的用户补充消息：在上一轮回答完成后立即注入，让 AI 在本轮就能看到。
+        // 关键：队列消息等的是「这一轮回答」，不是整个 runTurn（几十轮工具循环）。
+        // 第一轮不注入——用户本轮消息已在 history 里，无需重复。
+        if (loopIndex > 0 && takeQueuedUserMessage != null) {
+            val q = takeQueuedUserMessage.invoke()
+            if (q != null) {
+                val userMsg = ChatMessage(
+                    role = "user", content = q.first, imagePaths = q.second,
+                    timestamp = System.currentTimeMillis()
+                )
+                if (q.second.isNotEmpty() && supportsVision) {
+                    messages.put(VisionHelper.buildMultiModalUserMessage(q.first, q.second))
+                } else {
+                    messages.put(JSONObject().apply {
+                        put("role", "user")
+                        put("content", q.first)
+                    })
+                }
+                // 走 onEvent 让 runAgentTurn 更新 currentHistory + 落盘，
+                // 用户从历史会话打开时也能看到这条中途补发的消息。
+                onEvent(AgentEvent("queued_user", q.first, "", "", imagePaths = q.second))
+                AgentLogger.log("SYS", "[队列] 注入排队的用户消息：${q.first.take(40)}")
+            }
+        }
 
         onEvent(AgentEvent(
             "thinking",
@@ -1101,18 +1137,18 @@ suspend fun runAgentLoop(
         val promptTokens = estimateMessagesTokens(messages)
 
         // 每轮重新构建 tools（loadedToolNames 会变化）
-        val availableTools = if (workMode.toolsEnabled) {
+        // 分散注意力：发给模型的 tools 只保留名字/参数名/type/enum/required，
+        // 冗长描述去掉，AI 需要细节时自己 tool_load。ToolRegistry 数据源不变。
+        val availableTools = ToolSchemaCompact.compactAll(
             ToolRegistry.getToolsWithLoaded(settings, loadedToolNames)
-        } else {
-            JSONArray()
-        }
+        )
 
         // 上报本轮上下文用量（输入区右下角面板订阅这个值）。
         val measured = ContextUsageMeter.measure(
             messages = messages,
             tools = availableTools,
             budgetK = settings.contextTokenBudgetK,
-            sessionId = ""
+            sessionId = usageSessionId
         )
         ContextUsageStore.report(measured)
 
@@ -1120,7 +1156,7 @@ suspend fun runAgentLoop(
         // 之前只有五段估算数字，用户看到「已用 60%」却无从查起。
         ContextTraceStore.report(
             ContextTrace(
-                sessionId = history.firstOrNull()?.id ?: "session",
+                sessionId = usageSessionId,
                 atMillis = System.currentTimeMillis(),
                 loopIndex = loopIndex,
                 entries = listOf(
@@ -1150,12 +1186,15 @@ suspend fun runAgentLoop(
                     if (conversationDigest.isNotBlank()) {
                         add("轮次截断的旧对话已压成 ${conversationDigest.length} 字摘要回注")
                     }
-                    val c = ContextUsageStore.lastCompaction.value
-                    if (c.compacted) add("工具过程压缩，省 ${c.savedChars} 字符")
                 },
-                estimated = ApiTokenUsage(promptTokens, 0, promptTokens, "estimate")
+                estimated = ApiTokenUsage(promptTokens, 0, promptTokens, source = "estimate")
             )
         )
+
+        // 会话覆盖优先于模型档位：同一档位在不同会话里可以有不同手感。
+        val temperature = sampling?.temperature ?: profile.temperature
+        val presencePenalty = sampling?.presencePenalty ?: profile.presencePenalty
+        val frequencyPenalty = sampling?.frequencyPenalty ?: profile.frequencyPenalty
 
         val isAnthropic = ApiProtocol.normalize(profile.protocol) == ApiProtocol.ANTHROPIC
 
@@ -1166,7 +1205,7 @@ suspend fun runAgentLoop(
                 model = profile.model,
                 openAiMessages = messages,
                 openAiTools = availableTools,
-                temperature = profile.temperature,
+                temperature = temperature,
                 stream = true
             )
         } else {
@@ -1174,12 +1213,12 @@ suspend fun runAgentLoop(
                 put("model", profile.model)
                 put("messages", messages)
                 put("tools", availableTools)
-                // 温度从 profile 读，默认 0.1（Agent 场景要稳定调工具）
-                put("temperature", profile.temperature)
+                // 会话覆盖优先；默认回落到模型档位（Agent 场景要稳定调工具）
+                put("temperature", temperature)
                 // 惩罚参数：只在非默认值时发送。
                 // 很多中转站/本地模型不认这两个字段，无脑发送可能直接 400。
-                if (profile.presencePenalty != 0.0) put("presence_penalty", profile.presencePenalty)
-                if (profile.frequencyPenalty != 0.0) put("frequency_penalty", profile.frequencyPenalty)
+                if (presencePenalty != 0.0) put("presence_penalty", presencePenalty)
+                if (frequencyPenalty != 0.0) put("frequency_penalty", frequencyPenalty)
                 put("stream", true)
             }
         }
@@ -1327,9 +1366,11 @@ suspend fun runAgentLoop(
                 real.totalTokens.toLong()
             )
             ContextTraceStore.noteApiUsage(
-                history.firstOrNull()?.id ?: "session",
-                real.promptTokens, real.completionTokens, real.protocol
+                usageSessionId,
+                real.promptTokens, real.completionTokens, real.protocol, real.cachedTokens
             )
+            val hit = if (real.promptTokens > 0) real.cachedTokens * 100 / real.promptTokens else 0
+            AgentLogger.log("TOKEN", "prompt=${real.promptTokens} cached=${real.cachedTokens} ($hit%) completion=${real.completionTokens}")
         } else {
             TokenStats.add(
                 promptTokens.toLong(),
@@ -1355,43 +1396,11 @@ suspend fun runAgentLoop(
             onEvent(AgentEvent("thinking", ""))
             val finalText = contentStr.ifBlank { "（AI 无回复）" }
 
-            // 硬推进：清单还有未完成项时，系统不允许本轮结束，
-            // 追加进度消息让模型继续执行下一项（不依赖模型自律）。
-            val openTasks = PlanTasks.parse(finalText)
-            val hasOpen = PlanTasks.hasPending(openTasks)
-            // 模型在请示 / 缺信息时即使带了清单也不能续跑，否则会吞掉请示。
-            val waitingForUser = PlanTasks.isWaitingForUser(finalText)
-            if (hasOpen && !waitingForUser &&
-                planContinueCount < PlanTasks.MAX_AUTO_CONTINUE &&
-                loopIndex < maxLoops - 1
-            ) {
-                planContinueCount++
-                // 先把本轮回复放回上下文，再追加系统续跑指令，保持对话结构完整。
-                messages.put(JSONObject().apply {
-                    put("role", "assistant")
-                    put("content", finalText)
-                })
-                messages.put(JSONObject().apply {
-                    put("role", "user")
-                    put("content", PlanTasks.continuePrompt(openTasks))
-                })
-                onEvent(AgentEvent("assistant_text", finalText, reasoning = reasoningBuilder.toString()))
-                AgentLogger.log("SYS", "[任务] 清单未完成，自动续跑第 $planContinueCount 次")
-                return@repeat
-            }
-
-            // 达上限但仍有未完成项：必须让用户知道，不能静默当成功结束。
-            if (hasOpen && !waitingForUser) {
-                onEvent(AgentEvent(
-                    "thinking",
-                    "任务清单还有未完成项，但已达到自动续跑上限（${PlanTasks.MAX_AUTO_CONTINUE} 次）。" +
-                        "已停止自动推进，你可以回复「继续」接着做。"
-                ))
-            }
-
             // 硬约束：本轮真干了活却没写日记，系统拦一次让模型补上。
+            // 正文先正常落地（它已经是给用户的答复），不再暂存——暂存会让消息忽隐忽现。
             if (!diaryWritten && !diaryNudged && workToolCalls >= 1) {
                 diaryNudged = true
+                onEvent(AgentEvent("assistant_text", finalText, reasoning = reasoningBuilder.toString()))
                 messages.put(JSONObject().apply {
                     put("role", "assistant")
                     put("content", finalText)
@@ -1400,13 +1409,21 @@ suspend fun runAgentLoop(
                     put("role", "user")
                     put("content", DiaryProtocol.NUDGE)
                 })
-                onEvent(AgentEvent("assistant_text", finalText, reasoning = reasoningBuilder.toString()))
-                AgentLogger.log("SYS", "[日记] 本轮未写工作日记，已拦截并提醒一次")
+                AgentLogger.log("SYS", "[日记] 本轮未写工作日记，正文已落地，补写日记后即结束")
                 return@repeat
             }
 
+            // 正文只落地一次，不再用暂存值覆盖（覆盖会让先显示的消息闪回/消失）。
             onEvent(AgentEvent("assistant_text", finalText, reasoning = reasoningBuilder.toString()))
             onEvent(AgentEvent("final", finalText))
+            // 一轮正常结束后刷新余额：只认接口地址，留空什么都不做。失败不影响本轮回答。
+            runCatching {
+                net.xinkong.furagent.shared.balance.BalanceMonitor.refreshAfterTurn(
+                    profileId = profile.id,
+                    apiKey = profile.apiKey,
+                    url = profile.balanceUrl
+                )
+            }
             return finalText
         }
 
@@ -1435,13 +1452,17 @@ suspend fun runAgentLoop(
             }
             AgentLogger.log("ERR", "工具参数被截断（finish_reason=$finishReason）：${truncated.keys}")
             onEvent(AgentEvent("thinking", ""))
-            val msg = "输出被截断了，工具参数不完整，已阻止执行。\n\n" +
-                    "原因：${if (finishReason == "length") "达到 max_tokens 上限" else "流意外结束"}\n" +
+            val reasonText = when (finishReason) {
+                "length", "max_tokens" -> "模型单次输出达到上限，参数是半截的（finish_reason=$finishReason）"
+                "tool_calls", "stop" -> "模型声明正常结束，但参数 JSON 结构损坏——已尝试修复非法转义仍无法解析"
+                else -> "流异常结束（finish_reason=${finishReason.ifBlank { "空" }}）"
+            }
+            val msg = "工具参数无法解析，已阻止执行（没有执行任何一半的操作）。\n\n" +
+                    "原因：$reasonText。\n" +
                     "受影响：\n$detail\n\n" +
                     "处理建议：\n" +
-                    "1. 把大文件拆成多次写入（先写骨架，再用 append=true 追加）\n" +
-                    "2. 减少单次输出的代码量\n" +
-                    "3. 到设置里调大该模型的 max_tokens"
+                    "1. 若上面提示 length：把大内容分批写——文件先写骨架再 append 追加；知识库分多条 kb op=add；长文本先写到文件再把路径交给工具。\n" +
+                    "2. 若提示结构损坏：把工具调用重发一次即可；这是模型偶发的 JSON 转义问题，与内容大小无关。"
             onEvent(AgentEvent("assistant_text", msg))
             onEvent(AgentEvent("final", msg))
             return msg
@@ -1484,7 +1505,7 @@ suspend fun runAgentLoop(
         val hasMetaTool = sortedCalls.any {
             it.second.name == "tool_search" || it.second.name == "tool_load" ||
                 it.second.name == "reexecute" ||
-                it.second.name == net.xinkong.furagent.shared.util.AskUserContract.TOOL_NAME
+                it.second.name == AskUserContract.TOOL_NAME
         }
 
         // 1. 推 tool_call 占位
@@ -1506,7 +1527,7 @@ suspend fun runAgentLoop(
         }
 
         // 2/3. 执行（串行或并行）
-        val results = LinkedHashMap<Int, String>()
+        val results = LinkedHashMap<Int, ToolResult>()
         if (hasMetaTool || sortedCalls.size <= 1) {
             // 串行路径：含元工具或只有一个工具
             sortedCalls.forEach { (idx, acc) ->
@@ -1519,7 +1540,7 @@ suspend fun runAgentLoop(
                 val args = try {
                     JSONObject(sanitizeJsonControlChars(acc.arguments.toString()))
                 } catch (e: Exception) {
-                    AgentLogger.log("ERR", "工具 ${acc.name} 参数解析失败：${e.javaClass.simpleName}: ${e.message}")
+                    AgentLogger.log("ERR", "工具 ${acc.name} 参数解析失败：${e.describe}")
                     JSONObject()
                 }
                 AgentLogger.log("TOOL", "调用（串行）：${acc.name}")
@@ -1537,12 +1558,12 @@ suspend fun runAgentLoop(
                         // 并行分支也要查，否则点停止后仍会全部跑完
                         if (cancelled()) {
                             AgentLogger.log("TOOL", "已取消，跳过工具 ${acc.name}")
-                            return@async idx to "失败：用户已停止"
+                            return@async idx to ToolResult.fail("${net.xinkong.furagent.shared.util.ProtocolText.FAILED}用户已停止")
                         }
                         val args = try {
                             JSONObject(sanitizeJsonControlChars(acc.arguments.toString()))
                         } catch (e: Exception) {
-                            AgentLogger.log("ERR", "工具 ${acc.name} 参数解析失败：${e.javaClass.simpleName}: ${e.message}")
+                            AgentLogger.log("ERR", "工具 ${acc.name} 参数解析失败：${e.describe}")
                             JSONObject()
                         }
                         val r = try {
@@ -1552,9 +1573,9 @@ suspend fun runAgentLoop(
                         } catch (t: Throwable) {
                             AgentLogger.log(
                                 "ERR",
-                                "并行工具 ${acc.name} 抛出异常：${t.javaClass.simpleName}: ${t.message}"
+                                "并行工具 ${acc.name} 抛出异常：${t.describe}"
                             )
-                            "执行异常：${t.javaClass.simpleName}: ${t.message}"
+                            ToolResult.fail("执行异常：${t.describe}")
                         }
                         idx to r
                     }
@@ -1572,7 +1593,13 @@ suspend fun runAgentLoop(
                 JSONObject(sanitizeJsonControlChars(acc.arguments.toString()))
             } catch (_: Exception) { JSONObject() }
             val friendlyName = ToolRegistry.displayName(acc.name)
-            val rawResult = results[idx] ?: "失败：工具未执行"
+            val toolResult = results[idx]
+                ?: ToolResult.fail("${net.xinkong.furagent.shared.util.ProtocolText.FAILED}工具未执行")
+            val rawResult = toolResult.output
+            // 权威判定：success 来自工具自身，文本启发式只作为 String-only 工具的兜底。
+            // 桌面端早已按 ToolResult.success 计数，手机端过去传 null 走文本猜，
+            // ToolResult.fail("未提供 path") 这类没失败关键词的会被当成成功。
+            val failed = isToolCallFailure(rawResult, toolResult.success)
 
             onEvent(AgentEvent("tool_result", rawResult, acc.name, stableId, parallelGroup = parallelTag))
             // 执行路径采集：成功与失败都记，失败点就是「弯路」。
@@ -1580,17 +1607,29 @@ suspend fun runAgentLoop(
 
             // 日记状态跟踪：写成功才算写过；元工具/查询类不算「干活」。
             if (acc.name == "diary") {
-                if (args.optString("op").lowercase() == "write" && !isToolFailure(rawResult)) {
+                if (args.optString("op").lowercase() == "write" && !failed) {
                     diaryWritten = true
                 }
-            } else if (acc.name !in NON_WORK_TOOLS) {
+            } else if (acc.name !in AgentConstants.NON_WORK_TOOLS) {
                 workToolCalls++
             }
 
-            // 失败重试计数（元工具跳过）
             if (acc.name !in setOf("tool_search", "tool_load")) {
                 val sig = toolSignature(acc.name, args)
-                if (isToolFailure(rawResult)) {
+
+                // 同签名重复拦截：桌面端有、手机端过去没有。不看成败，只管连续同参数。
+                // 注意并行分支可能同时进入，Tracker 内部用锁保证读-改-写原子。
+                val repeatStreak = repeatGuard.record(sig)
+                if (repeatStreak > ToolRepeatGuard.DEFAULT_LIMIT) {
+                    AgentLogger.log("ERR", "工具 ${acc.name} 同参数已调用 $repeatStreak 次，已拦截")
+                    onEvent(AgentEvent("thinking", ""))
+                    val msg = ToolRepeatGuard.correctionMessage(acc.name, repeatStreak - 1)
+                    onEvent(AgentEvent("assistant_text", msg))
+                    return msg
+                }
+
+                // 失败重试计数（权威 success 优先）。
+                if (failed) {
                     val streak = (toolFailureStreak[sig] ?: 0) + 1
                     toolFailureStreak[sig] = streak
                     AgentLogger.log("ERR", "工具 ${acc.name} 失败第 $streak 次（签名：${sig.take(80)}）")
@@ -1612,9 +1651,14 @@ suspend fun runAgentLoop(
             messages.put(JSONObject().apply {
                 put("role", "tool")
                 put("tool_call_id", stableId)
-                put("content", rawResult)
+                put("content", ContentHandleStore.annotateIfLarge(rawResult, acc.name, acc.arguments.toString()))
             })
         }
+
+        // 写完 diary 即本轮最后一步，系统直接结束，不再让模型输出收尾语。
+        // 否则模型会在下一轮吐「已记录工作日记。」这类正文：它落地成最后一条 text，
+        // 被 buildChatItems 当成结果气泡，而真正的结论被当成中间回复吞进工作过程。
+        if (diaryWritten) return contentStr.ifBlank { "（AI 无回复）" } // diary 写完即止
 
         // 5. vision drain：本轮所有工具跑完后统一 drain 一次（对齐桌面端）
         val pending = VisionHelper.drainPendingImages()

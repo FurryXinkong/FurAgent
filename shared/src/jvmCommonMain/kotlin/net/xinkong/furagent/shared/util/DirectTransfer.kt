@@ -46,7 +46,7 @@ object DirectTransfer {
         } catch (e: Exception) {
             ToolLogger.log(
                 "DIRECT",
-                "ping ${device.host}:${device.port} 失败：${e.javaClass.simpleName}: ${e.message}"
+                "ping ${device.host}:${device.port} 失败：${e.describe}"
             )
             false
         }
@@ -80,7 +80,7 @@ object DirectTransfer {
             } catch (e: Exception) {
                 ToolLogger.log(
                     "DIRECT",
-                    "pair $host:$port 失败：${e.javaClass.simpleName}: ${e.message}"
+                    "pair $host:$port 失败：${e.describe}"
                 )
                 false to "配对失败：${e.message}"
             }
@@ -139,9 +139,9 @@ object DirectTransfer {
         } catch (e: Exception) {
             ToolLogger.log(
                 "DIRECT",
-                "上传到 ${device.host}:${device.port} 失败：${e.javaClass.simpleName}: ${e.message}"
+                "上传到 ${device.host}:${device.port} 失败：${e.describe}"
             )
-            false to "上传失败：${e.javaClass.simpleName}: ${e.message}"
+            false to "上传失败：${e.describe}"
         }
     }
 
@@ -166,13 +166,31 @@ object DirectTransfer {
             }
             saveFile.parentFile?.mkdirs()
             val tmp = File(saveFile.parentFile, saveFile.name + ".part")
-            resp.use {
-                // okhttp 5.x：body 是 non-null，无需 ?: 兜底
-                it.body.byteStream().use { input ->
-                    tmp.outputStream().use { output ->
-                        input.copyTo(output, 128 * 1024)
+            try {
+                val expected = resp.body.contentLength()
+                var written = 0L
+                resp.use {
+                    // okhttp 5.x：body 是 non-null，无需 ?: 兜底
+                    it.body.byteStream().use { input ->
+                        tmp.outputStream().use { output ->
+                            val buf = ByteArray(128 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                output.write(buf, 0, n)
+                                written += n
+                            }
+                        }
                     }
                 }
+                // 服务端声明了长度却没写满 → 连接被截断，落盘的是坏文件
+                if (expected > 0 && written != expected) {
+                    tmp.delete()
+                    return@withContext false to "下载不完整：期望 $expected 字节，实收 $written 字节"
+                }
+            } catch (e: Exception) {
+                try { tmp.delete() } catch (_: Exception) {}
+                throw e
             }
             if (!tmp.renameTo(saveFile)) {
                 // 流式拷贝，避免大文件 readBytes() OOM
@@ -186,7 +204,7 @@ object DirectTransfer {
         } catch (e: Exception) {
             ToolLogger.log(
                 "DIRECT",
-                "从 ${device.host}:${device.port} 下载失败：${e.javaClass.simpleName}: ${e.message}"
+                "从 ${device.host}:${device.port} 下载失败：${e.describe}"
             )
             false to "下载失败：${e.message}"
         }
@@ -211,7 +229,7 @@ object DirectTransfer {
         } catch (e: Exception) {
             ToolLogger.log(
                 "DIRECT",
-                "删除对方文件失败：${e.javaClass.simpleName}: ${e.message}"
+                "删除对方文件失败：${e.describe}"
             )
             false to "删除失败：${e.message}"
         }

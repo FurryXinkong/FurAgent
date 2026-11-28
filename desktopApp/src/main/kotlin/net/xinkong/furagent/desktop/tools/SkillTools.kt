@@ -4,6 +4,7 @@ import net.xinkong.furagent.desktop.core.DesktopConfirmation
 import net.xinkong.furagent.desktop.data.DesktopSettingsHolder
 import net.xinkong.furagent.desktop.data.SkillStore
 import net.xinkong.furagent.shared.tools.ToolResult
+import net.xinkong.furagent.shared.util.str
 import org.json.JSONObject
 import net.xinkong.furagent.shared.skill.SkillTools as SharedSkillTools
 
@@ -51,12 +52,12 @@ object SkillTools {
     suspend fun execute(name: String, args: JSONObject): ToolResult? {
         // 动态脚本工具 / op=run：需要确认
         val isRun = isDynamicTool(name) ||
-                (name == "pytool" && args.optString("op", "").lowercase() == "run")
+                (name == "pytool" && args.str("op").lowercase() == "run")
         if (isRun) {
             val scriptName = if (isDynamicTool(name)) {
                 name.removePrefix(SkillStore.TOOL_PREFIX)
             } else {
-                args.optString("name", "").trim()
+                args.str("name")
             }
             val scriptArgs = if (isDynamicTool(name)) args else (args.optJSONObject("args") ?: JSONObject())
 

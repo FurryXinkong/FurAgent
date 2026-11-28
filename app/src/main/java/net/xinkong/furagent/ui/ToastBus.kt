@@ -1,5 +1,8 @@
 package net.xinkong.furagent.ui
 
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.shared.ui.furAnimateItem
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -20,12 +23,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import net.xinkong.furagent.shared.icons.Icons
-import net.xinkong.furagent.ui.theme.AppRadius
-import java.util.*
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.FurUi
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -39,44 +39,9 @@ import kotlin.time.Duration.Companion.milliseconds
  * 3 秒自动消失（ERROR 级 15 秒），可点 × 提前关闭，最多同时堆叠 3 条。
  * 5 秒内相同内容去重，避免密集报错时同一消息堆 3 条。
  */
-object ToastBus {
+import net.xinkong.furagent.shared.system.FurToastBus
+typealias ToastBus = FurToastBus
 
-    enum class Level { INFO, WARN, ERROR }
-
-    data class Message(
-        val id: String,
-        val text: String,
-        val level: Level,
-        val timestamp: Long = System.currentTimeMillis()
-    )
-
-    private const val MAX_VISIBLE = 3
-
-    private val _messages = MutableStateFlow<List<Message>>(emptyList())
-    val messages: StateFlow<List<Message>> = _messages.asStateFlow()
-
-    fun info(text: String) = push(text, Level.INFO)
-    fun warn(text: String) = push(text, Level.WARN)
-    fun error(text: String) = push(text, Level.ERROR)
-
-    fun push(text: String, level: Level = Level.INFO) {
-        if (text.isBlank()) return
-        val now = System.currentTimeMillis()
-        if (_messages.value.any { it.text == text && now - it.timestamp < 5000L }) {
-            return
-        }
-        val msg = Message(UUID.randomUUID().toString(), text, level)
-        _messages.value = (_messages.value + msg).takeLast(MAX_VISIBLE)
-    }
-
-    fun dismiss(id: String) {
-        _messages.value = _messages.value.filterNot { it.id == id }
-    }
-
-    fun clear() {
-        _messages.value = emptyList()
-    }
-}
 
 /**
  * 浮层宿主。挂在 MainActivity 最外层 Box 的右上角，`Modifier.align(Alignment.TopEnd)`。
@@ -94,7 +59,7 @@ fun ToastHost(
         contentAlignment = alignment
     ) {
         LazyColumn(
-            modifier = modifier.widthIn(min = 220.dp, max = 340.dp),
+            modifier = modifier.widthIn(min = 240.dp, max = 380.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.End
         ) {
@@ -104,11 +69,7 @@ fun ToastHost(
             ) { idx ->
                 val msg = messages[idx]
                 Box(
-                    Modifier.animateItem(
-                        fadeInSpec = tween(220),
-                        placementSpec = tween(260),
-                        fadeOutSpec = tween(180)
-                    )
+                    furAnimateItem()
                 ) {
                     ToastItem(msg, onDismiss = { ToastBus.dismiss(msg.id) })
                 }
@@ -118,25 +79,26 @@ fun ToastHost(
 }
 
 @Composable
-private fun ToastItem(msg: ToastBus.Message, onDismiss: () -> Unit) {
+private fun ToastItem(msg: FurToastBus.Message, onDismiss: () -> Unit) {
     LaunchedEffect(msg.id) {
-        val ttl = if (msg.level == ToastBus.Level.ERROR) 15_000L else 3_000L
+        val ttl = if (msg.level == FurToastBus.Level.ERROR) 15_000L
+        else if (msg.action != null) 12_000L else 3_000L
         delay(ttl.milliseconds)
         onDismiss()
     }
 
     val (icon, tint) = when (msg.level) {
-        ToastBus.Level.INFO -> Icons.Default.Info to MaterialTheme.colorScheme.primary
-        ToastBus.Level.WARN -> Icons.Default.Warning to WarningColor()
-        ToastBus.Level.ERROR -> Icons.Default.Error to MaterialTheme.colorScheme.error
+        FurToastBus.Level.INFO -> Icons.Default.Info to MaterialTheme.colorScheme.primary
+        FurToastBus.Level.WARN -> Icons.Default.Warning to WarningColor()
+        FurToastBus.Level.ERROR -> Icons.Default.Error to MaterialTheme.colorScheme.error
     }
 
     Surface(
         color = glassFloatingBg(),
-        shape = RoundedCornerShape(AppRadius.MD),
-        border = BorderStroke(0.5.dp, tint.copy(alpha = 0.45f)),
-        shadowElevation = 6.dp,
-        modifier = Modifier.widthIn(min = 220.dp, max = 340.dp)
+        shape = RoundedCornerShape(FurUi.ContainerRadius),
+        border = BorderStroke(FurUi.BorderWidth, tint.copy(alpha = 0.45f)),
+        shadowElevation = FurUi.FloatingElevation,
+        modifier = Modifier.widthIn(min = 240.dp, max = 380.dp)
     ) {
         Row(
             Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -151,17 +113,32 @@ private fun ToastItem(msg: ToastBus.Message, onDismiss: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f).padding(top = 1.dp)
             )
+            val action = msg.action
+            val actionLabel = msg.actionLabel
+            if (action != null && actionLabel != null) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    actionLabel,
+                    fontSize = 12.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    color = tint,
+                    modifier = Modifier.clickable {
+                        action.invoke()
+                        onDismiss()
+                    }
+                )
+            }
             Spacer(Modifier.width(8.dp))
             Box(
                 Modifier
                     .size(20.dp)
-                    .clip(RoundedCornerShape(AppRadius.TINY))
+                    .clip(RoundedCornerShape(Radius.TINY))
                     .clickable(onClick = onDismiss),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     Icons.Default.Close,
-                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.close"),
+                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("common.close"),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(14.dp)
                 )

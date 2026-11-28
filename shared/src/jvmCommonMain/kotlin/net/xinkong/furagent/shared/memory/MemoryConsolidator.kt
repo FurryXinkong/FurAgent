@@ -3,7 +3,9 @@ package net.xinkong.furagent.shared.memory
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import net.xinkong.furagent.shared.util.LlmOneShot
+import net.xinkong.furagent.shared.util.LlmOutput
 import net.xinkong.furagent.shared.util.OneShotConfig
+import net.xinkong.furagent.shared.util.PromptJson
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -11,15 +13,15 @@ import java.io.File
 /**
  * 记忆整合优化器 —— 由 LLM 全量审计并重写记忆体系。
  *
- * 用户诉求：完全清理无效记忆、错误总结，100% 重写每条记忆，完全重建画像，
- * 由 LLM 判断哪些有用、哪些没用。
+ * 用户诉求：把流水账、矛盾推断、被截断的段落清掉，把真正有用的事实压缩成干净的一条。
+ * 整合是「提炼精华」，不是「逐条盖章 KEEP」——审计指令固定为激进档，只保留可复用事实。
  *
  * 设计红线（沿用本项目"记忆是用户资产"）：
  * - 本对象只产出**决策**，不直接删改用户数据；应用由平台层在确认后执行；
- * - 每条决策保留原 id（verification.json / profile.meta 的 sourceRefs 按 id 关联，换 id 会悬空）；
+ * - 每条决策保留原 id（profile.meta 的 sourceRefs 按 id 关联，换 id 会悬空）；
  * - "废弃"是可逆的 lifecycle=archived，不是物理删除；
  * - 幂等：已 archived / 已 superseded 的条目默认跳过；
- * - 分批调用 LLM，单批失败只让该批保持原样，不拖垮整体；取消信号正确传播。
+ * - 分批调用 LLM，单批失败只让该批保持原样，不拖垮整体；协程取消正确传播。
  */
 object MemoryConsolidator {
     /**
@@ -32,14 +34,26 @@ object MemoryConsolidator {
         return File(dir, "${prefix}_${System.currentTimeMillis()}.json")
     }
 
-
     enum class Action { KEEP, REWRITE, DISCARD }
+
+    /** 整合范围：让 UI 能只跑其中一两项。 */
+    enum class Scope { MEMORY, KNOWLEDGE, PROFILE }
+
+    /** 一次整合的选项。全部有默认值，老调用点零改动。 */
+    data class IntegrationOptions(
+        val scope: Set<Scope> = setOf(Scope.MEMORY, Scope.KNOWLEDGE, Scope.PROFILE),
+        /** 语义重复阈值：0.75 比旧默认 0.92 更能抓到「改写过的重复」。 */
+        val dedupeThreshold: Double = 0.75,
+        val purgeGarbage: Boolean = true,
+    )
 
     data class Decision(
         val id: String,
         val action: Action,
         val rewritten: String = "",
-        val reason: String = ""
+        val reason: String = "",
+        /** 改写前文本。供 UI 做逐条 diff；audit 阶段从原记录回填，模型不需要输出。 */
+        val original: String = "",
     )
 
     data class AuditResult(
@@ -55,35 +69,42 @@ object MemoryConsolidator {
     /** 每批送多少条给 LLM。太小烧请求，太大易超出输出 token。 */
     private const val BATCH_SIZE = 12
 
+    // 给 AI 的输入协议一律英文（英文指令准确性更高）；输出 schema 保持英文 enum，解析逻辑不变。
+    // 用正向描述说明「什么值得 KEEP / 什么该 REWRITE / DISCARD」，避免堆叠禁令让模型缩手缩脚。
     private val SYSTEM_PROMPT = """
-你是 FurAgent 的记忆审计员。用户要你全面整理他的长期记忆：判断每条记忆是否有用、是否错误/过时/重复/无价值，并把值得保留的记忆重写得更准确清晰。
+You are FurAgent's memory auditor. Your job is to distill a set of memories into a compact set of durable, reusable facts. For each memory, decide whether it already carries such a fact, needs compression into one, or carries no reusable fact at all.
 
-对每条输入记忆，输出一条 JSON 决策，字段：
-- id：原样照抄输入的 id（绝不能改）
-- action：三选一
-  * "keep"   —— 事实正确、仍然有用、表述清晰，无需改动
-  * "rewrite"—— 有价值但表述含糊/冗长/有错，需在 rewritten 给出改写后的文本
-  * "discard"—— 无效：明显错误、过时且不再相关、无意义的碎片、纯重复、或与用户无关的噪声
-- rewritten：仅 action=rewrite 时填写，改写要求：保留原意和关键事实，去掉废话，纠正明显语病；不要臆造原材料里没有的事实；保持原有时间信息（如"2024 年用过"）；控制在一句话到三句话内
-- reason：一句话说明判断理由
+For each input memory, output one JSON decision object with these fields:
+- id: copy the input id verbatim
+- action: one of three values
+  * "keep"    - the entry is already a single crisp, self-contained, reusable fact
+  * "rewrite" - the entry carries a reusable fact buried in verbose, narrative, or partially wrong wording
+  * "discard" - the entry carries no reusable fact: a one-off event transcript, an emotional log, a stale detail, a pure duplicate, or noise unrelated to the user
+- rewritten: fill when action=rewrite. Deliver one to three sentences that state the fact directly. Draw every statement from the source text; preserve concrete details, names, dates, paths, and explicit corrections. Give priority to the user's own statements over any inferred interpretation.
+- reason: one sentence explaining the decision
 
-判定原则：
-- 身份、偏好、习惯、禁忌、明确纠正过的事实 —— 优先保留，谨慎改写，绝不 discard
-- 含"不再/改成/取消/已换"等变化线索且已被新记忆取代的旧事实 —— 可 discard
-- 空泛的客套、一次性的无关细节、无法复用的碎片 —— 可 discard
-- 拿不准是否有用时，宁可 keep，不要 discard
-- 若某条带有【系统检测线索】，那是代码检测到的事实性提示（高度重复 / 疑似矛盾）：
-  · 重复：两条内容高度重合时，保留信息更全的一条，另一条可 discard
-  · 矛盾：两条相互冲突时，判断哪条才是当前有效事实，过时的那条可 discard；无法判断时都 keep 并说明
+Earning a KEEP: the entry already reads as one crisp fact a future conversation can use as-is. Entries that are narratives, transcripts, overlong, self-contradictory, truncated, or substantially overlapping another entry receive REWRITE or DISCARD instead.
 
-只输出一个 JSON 数组，不要输出任何解释文字、不要 markdown 代码块。数组顺序与输入一致，数量与输入一致。
-示例：[{"id":"m1","action":"keep","rewritten":"","reason":"身份信息，保留"},{"id":"m2","action":"rewrite","rewritten":"用户偏好深色主题","reason":"原表述含糊"}]
+Decision rules:
+- Identity, preferences, habits, taboos, and facts the user explicitly corrected are the highest-value material. Keep them accurate; compress their wording when it is verbose, while preserving every concrete detail.
+- A memory that mixes the user's own words with an AI inference belongs in a rewrite that separates the two and labels the inference as an inference.
+- Old facts replaced by newer memories (with cues such as "no longer", "changed to", "canceled", "switched to") can be discarded.
+- Event logs and emotional narratives keep their value only when a durable preference or corrected fact is extracted from them; put that fact in rewritten and give the narrative a discard.
+- When two entries cover the same fact, keep the more complete one and discard the other.
+- When a memory carries a [SYSTEM DETECTION HINT], it is a code-detected clue (high overlap / suspected contradiction):
+  · duplicate: keep the more complete entry and discard its duplicate
+  · contradiction: keep the currently valid fact and discard the outdated one; when undecidable, keep both and explain
+
+Distill hard. Retain only durable reusable facts about identity, preferences, explicit corrections, and verified technical conclusions; compress each into a single compact sentence. Event logs, transcripts, inferred psychology, and one-off details are discard candidates, because their durable value is already captured in the retained facts.
+
+Your entire reply is a single JSON array. Its order and length match the input exactly.
+Example: [{"id":"m1","action":"keep","rewritten":"","reason":"Already a single crisp fact"},{"id":"m2","action":"rewrite","rewritten":"User prefers dark theme","reason":"Verbose wording around a clear preference"}]
 """.trimIndent()
 
     /**
      * 全量审计。records 用共享 MemoryRecord（调用方从 MemoryRepository / MemoryStore 拿到后转换）。
      * @param skipInactive true=跳过已 archived/superseded 的条目（幂等，默认）
-     * @param hints 代码预筛的治理线索（id → 提示文字，如"与 X 高度重复"），注入 prompt 辅助 LLM 决策；默认空
+     * @param hints 代码预筛的治理线索（id → 提示文字），注入 prompt 辅助 LLM 决策；默认空
      * @param onProgress 每批完成回调 (已完成条数, 总条数)，用于 UI 进度
      */
     suspend fun audit(
@@ -91,7 +112,7 @@ object MemoryConsolidator {
         cfg: OneShotConfig?,
         skipInactive: Boolean = true,
         hints: Map<String, String> = emptyMap(),
-        onProgress: ((done: Int, total: Int) -> Unit)? = null
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
     ): AuditResult {
         if (cfg == null || !cfg.usable) {
             return AuditResult(emptyList(), 0, 0)
@@ -100,6 +121,8 @@ object MemoryConsolidator {
             records.filter { it.lifecycle == MemoryRecord.LIFECYCLE_ACTIVE }
         } else records
         if (targets.isEmpty()) return AuditResult(emptyList(), 0, 0)
+
+        val originalById = records.associateBy { it.id }
 
         val decisions = mutableListOf<Decision>()
         var okBatches = 0
@@ -111,18 +134,19 @@ object MemoryConsolidator {
             val user = buildString {
                 appendLine("【待审计记忆】")
                 batch.forEachIndexed { i, r ->
-                    val hint = hints[r.id]?.let { " 【系统检测线索：${jsonSafe(it)}】" } ?: ""
-                    appendLine("${i + 1}. id=${jsonSafe(r.id)} | ${jsonSafe(r.content)}$hint")
+                    val hint = hints[r.id]?.let { " 【系统检测线索：${PromptJson.escape(it)}】" } ?: ""
+                    appendLine("${i + 1}. id=${PromptJson.escape(r.id)} | ${PromptJson.escape(r.content)}$hint")
                 }
             }
             val raw = LlmOneShot.complete(cfg, SYSTEM_PROMPT, user)
             val parsed = parseDecisions(raw, batch.map { it.id })
             if (parsed == null) {
                 // 该批失败：保持原样（按 KEEP 处理），不影响其余批
-                batch.forEach { decisions += Decision(it.id, Action.KEEP, reason = "审计失败，保留原文") }
+                batch.forEach { decisions += Decision(it.id, Action.KEEP, original = it.content, reason = "审计失败，保留原文") }
                 failedBatches++
             } else {
-                decisions += parsed
+                // 回填改写前原文，供 UI diff；模型输出里没有这个字段。
+                decisions += parsed.map { d -> d.copy(original = originalById[d.id]?.content ?: d.original) }
                 okBatches++
             }
             done += batch.size
@@ -135,13 +159,7 @@ object MemoryConsolidator {
     private fun parseDecisions(raw: String?, inputIds: List<String>): List<Decision>? {
         if (raw.isNullOrBlank()) return null
         // 剥掉常见的 markdown 代码块围栏（```json ... ``` 或 ``` ... ```）
-        var text = raw.trim()
-        if (text.startsWith("```")) {
-            val firstNl = text.indexOf('\n')
-            if (firstNl > 0) text = text.substring(firstNl + 1).trim()
-            val end = text.lastIndexOf("```")
-            if (end >= 0) text = text.substring(0, end).trim()
-        }
+        val text = LlmOutput.stripFence(raw)
         val arr = try {
             JSONArray(text)
         } catch (e: Exception) {
@@ -168,11 +186,6 @@ object MemoryConsolidator {
         return inputIds.map { id -> byId[id] ?: Decision(id, Action.KEEP, reason = "审计未覆盖，保留原文") }
     }
 
-    private fun jsonSafe(s: String): String = s
-        .replace("\\", "\\\\")
-        .replace("\"", "\\\"")
-        .replace("\n", " ")
-        .replace("\r", " ")
 
     /**
      * 把审计决策应用成新的记忆列表（保留 id / createdAt / 其他元数据）。
@@ -195,81 +208,55 @@ object MemoryConsolidator {
     }
 
     /**
-     * 完整执行整合：备份 → 读 → 审计 → 应用 → 写回。
-     *
-     * @param root 数据根目录（桌面 ~/.furagent，手机 filesDir）
-     * @return 执行结果；writeOk=false 表示写回失败（此时已尝试从备份还原）
-     *
-     * 注意：画像重建不在这里做 —— 那需要 KnowledgeAdmin.refreshProfile，
-     * 由调用方在本函数成功后单独调用，避免一个失败拖垮另一个。
+     * 物理清除已废弃条目。
+     * - archived：AI 判 discard 的条目；superseded：被合并取代的旧条目。
+     * - disputed：疑似矛盾待人工核对，**保留**（不自动删用户可能需要的信息）。
+     * 可逆性由写前的完整备份保证（整合前已备份整份 memory.json）。
+     * @return 清除后的列表 + 被清除的条数
      */
-    suspend fun execute(
-        root: File,
-        cfg: OneShotConfig?,
-        skipInactive: Boolean = true,
-        onProgress: ((done: Int, total: Int) -> Unit)? = null
-    ): ExecutionResult {
-        val records = MemoryRepository.readAll(root)
-        if (records.isEmpty()) return ExecutionResult(false, 0, 0, 0, "没有可整合的记忆")
-
-        val audit = audit(records, cfg, skipInactive, onProgress = onProgress)
-        if (audit.decisions.isEmpty()) return ExecutionResult(false, 0, 0, 0, "没有需要处理的记忆")
-
-        // 写前备份：整份 memory.json 原文另存，失败可一键还原。
-        val memFile = MemoryRepository.file(root)
-        val backupFile = backupFile(root, "memory_consolidate_backup")
-        val backupOk = try {
-            if (memFile.isFile) { memFile.copyTo(backupFile, overwrite = true); true } else false
-        } catch (e: Exception) { false }
-
-        val applied = apply(records, audit.decisions)
-        val writeOk = MemoryRepository.writeAll(root, applied)
-        if (!writeOk && backupOk && backupFile.isFile) {
-            try { backupFile.copyTo(memFile, overwrite = true) } catch (_: Exception) {}
+    fun purgeReclaimable(records: List<MemoryRecord>): Pair<List<MemoryRecord>, Int> {
+        val keep = records.filter {
+            it.lifecycle != MemoryRecord.LIFECYCLE_ARCHIVED &&
+            it.lifecycle != MemoryRecord.LIFECYCLE_SUPERSEDED
         }
-        return ExecutionResult(
-            ok = writeOk,
-            kept = audit.kept,
-            rewritten = audit.rewritten,
-            discarded = audit.discarded,
-            detail = report(audit),
-            backupPath = if (backupOk) backupFile.absolutePath else ""
-        )
+        return keep to (records.size - keep.size)
     }
 
-    /**
-     * 全量整合（用户真正要的整合优化）：在逐条审计之外，接入项目已有的治理能力——
-     * 1) MemoryHub.duplicates 找出高度重复组 → 作为线索让 LLM 判 discard，LLM 未废弃的再由可逆 merge 兜底；
-     * 2) MemoryHub.conflicts 找出疑似矛盾组 → 作为线索让 LLM 判断哪条过时；
-     * 3) 逐条 LLM 审计 keep/rewrite/discard；
-     * 4) 全部写回，重复组用 supersededBy 可逆合并（不改 content、不改 enabled）。
-     *
-     * 所有处置都可逆（discard=archived，merge=supersededBy），写前整份备份，失败回滚。
-     * 画像重建由调用方在成功后单独做（KnowledgeAdmin.refreshProfile force=true）。
-     */
+    /** 完整执行整合。保留旧签名，委托给带选项的版本。 */
     suspend fun executeFull(
         root: File,
         cfg: OneShotConfig?,
         onProgress: ((done: Int, total: Int) -> Unit)? = null
+    ): FullResult = executeFull(root, cfg, IntegrationOptions(), onProgress)
+
+    /**
+     * 整合主入口：预筛 → LLM 审计 → 写前备份 → 应用决策 → 重复合并 → 物理清除 → 报告。
+     * 画像与知识库整合由调用方按 [IntegrationOptions.scope] 决定。
+     */
+    suspend fun executeFull(
+        root: File,
+        cfg: OneShotConfig?,
+        options: IntegrationOptions = IntegrationOptions(),
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
     ): FullResult {
         val records = MemoryRepository.readAll(root)
         if (records.isEmpty()) return FullResult(false, detail = "没有可整合的记忆")
 
-        // 预筛：代码算法，零 LLM 成本
-        val dupGroups = try { MemoryHub.duplicates(root) } catch (_: Exception) { emptyList() }
+        // 预筛：代码算法，零 LLM 成本。阈值按选项调整，抓「改写过的重复」。
+        val dupGroups = try { MemoryHub.duplicates(root, options.dedupeThreshold) } catch (_: Exception) { emptyList() }
         val conflictGroups = try { MemoryHub.conflicts(root) } catch (_: Exception) { emptyList() }
 
-        // 把预筛结果转成 LLM 线索
+        // 把预筛结果转成 LLM 线索（英文协议 + 中文原文数据）
         val hints = HashMap<String, String>()
         dupGroups.forEach { g ->
-            hints[g.keepId] = (hints[g.keepId] ?: "") + "与另一条高度重复，本条信息更全、倾向保留；"
+            hints[g.keepId] = (hints[g.keepId] ?: "") + "High overlap with another entry; this one is more complete, so keep it; "
             g.dropIds.forEach { id ->
-                hints[id] = (hints[id] ?: "") + "与 ${g.keepId} 高度重复（重合度 ${(g.similarity * 100).toInt()}%），若无独有信息可判 discard；"
+                hints[id] = (hints[id] ?: "") + "High overlap (${(g.similarity * 100).toInt()}%) with ${g.keepId}; discard it when it carries no unique fact; "
             }
         }
         conflictGroups.forEach { c ->
-            hints[c.aId] = (hints[c.aId] ?: "") + "与另一条疑似矛盾（较早），请判断是否已过时；"
-            hints[c.bId] = (hints[c.bId] ?: "") + "与另一条疑似矛盾（较新），请判断哪条才是当前事实；"
+            hints[c.aId] = (hints[c.aId] ?: "") + "Suspected contradiction with an entry dated later; judge whether this one is outdated; "
+            hints[c.bId] = (hints[c.bId] ?: "") + "Suspected contradiction with an earlier entry; judge which one states the current fact; "
         }
 
         // 带线索的 LLM 审计
@@ -281,7 +268,7 @@ object MemoryConsolidator {
         val backupFile = backupFile(root, "memory_full_backup")
         val backupOk = try {
             if (memFile.isFile) { memFile.copyTo(backupFile, overwrite = true); true } else false
-        } catch (_: Exception) { false }
+        } catch (e: Exception) { false }
 
         // 应用逐条决策
         val applied = apply(records, audit.decisions)
@@ -301,25 +288,54 @@ object MemoryConsolidator {
             if (r != null && r.ok) merged += r.merged
         }
 
-        val detail = buildString {
-            appendLine("整合完成：保留 ${audit.kept} · 重写 ${audit.rewritten} · 废弃 ${audit.discarded} · 重复合并 $merged")
-            appendLine("重复组 ${dupGroups.size} 个 · 疑似矛盾 ${conflictGroups.size} 组")
-            if (conflictGroups.isNotEmpty()) {
-                appendLine("疑似矛盾（请人工核对，系统不自动处置）：")
-                conflictGroups.take(5).forEach { c ->
-                    appendLine("  · 较早：${c.aText.take(40)} ／ 较新：${c.bText.take(40)}")
-                }
-            }
-            if (audit.batchesFailed > 0) appendLine("有 ${audit.batchesFailed} 批审计失败，已按原文保留")
-        }.trim()
+        // 收尾物理清除（用户要求"垃圾必须真删掉，不能只标记"）
+        var purgedCount = 0
+        if (options.purgeGarbage) {
+            try {
+                val finalRecords = MemoryRepository.readAll(root)
+                val (clean, removed) = purgeReclaimable(finalRecords)
+                purgedCount = removed
+                if (removed > 0) MemoryRepository.writeAll(root, clean)
+            } catch (_: Exception) { }
+        }
 
         return FullResult(
             ok = true, kept = audit.kept, rewritten = audit.rewritten,
             discarded = audit.discarded, merged = merged,
             duplicateGroups = dupGroups.size, conflicts = conflictGroups.size,
-            detail = detail, backupPath = if (backupOk) backupFile.absolutePath else ""
+            decisions = audit.decisions, purged = purgedCount,
+            detail = buildDetail(audit, dupGroups.size, conflictGroups.size, merged, purgedCount),
+            backupPath = if (backupOk) backupFile.absolutePath else "",
         )
     }
+
+    /** 生成整合报告：统计 + 逐条 diff 明细，让用户看清「干了啥」。 */
+    private fun buildDetail(
+        audit: AuditResult,
+        dupCount: Int,
+        conflictCount: Int,
+        merged: Int,
+        purged: Int,
+    ): String = buildString {
+        appendLine("整合完成：保留 ${audit.kept} · 重写 ${audit.rewritten} · 废弃 ${audit.discarded} · 重复合并 $merged · 物理清除垃圾 $purged 条")
+        appendLine("重复组 $dupCount 个 · 疑似矛盾 $conflictCount 组")
+        val changed = audit.decisions.filter { it.action != Action.KEEP }
+        if (changed.isNotEmpty()) {
+            appendLine("── 逐条明细 ──")
+            changed.take(30).forEach { d ->
+                val tag = if (d.action == Action.DISCARD) "废弃" else "重写"
+                appendLine("[$tag] ${d.original.replace(Regex("\\s+"), " ").take(90)}")
+                if (d.action == Action.REWRITE) appendLine("    → ${d.rewritten.replace(Regex("\\s+"), " ").take(90)}")
+                if (d.reason.isNotBlank()) appendLine("    理由：${d.reason.take(60)}")
+            }
+            if (changed.size > 30) appendLine("…（其余 ${changed.size - 30} 条略）")
+        }
+        if (audit.kept > 0) {
+            appendLine("原封保留 ${audit.kept} 条（已是单条清晰事实）")
+        }
+        if (conflictCount > 0) appendLine("疑似矛盾 $conflictCount 组（只报告，不自动处置）")
+        if (audit.batchesFailed > 0) appendLine("有 ${audit.batchesFailed} 批审计失败，已按原文保留")
+    }.trim()
 
     data class FullResult(
         val ok: Boolean,
@@ -329,17 +345,12 @@ object MemoryConsolidator {
         val merged: Int = 0,
         val duplicateGroups: Int = 0,
         val conflicts: Int = 0,
+        /** 逐条决策（含改写前后文本 + 理由），供 UI diff 展示。 */
+        val decisions: List<Decision> = emptyList(),
+        /** 物理清除的条数。 */
+        val purged: Int = 0,
         val detail: String = "",
-        val backupPath: String = ""
-    )
-
-    data class ExecutionResult(
-        val ok: Boolean,
-        val kept: Int,
-        val rewritten: Int,
-        val discarded: Int,
-        val detail: String = "",
-        val backupPath: String = ""
+        val backupPath: String = "",
     )
 
     /** 给 UI 的审计报告文本。 */

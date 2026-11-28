@@ -1,4 +1,7 @@
 package net.xinkong.furagent.ui.theme
+import net.xinkong.furagent.shared.ui.PhonePalette
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.LocalReducedMotion
 
 import android.app.Activity
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -8,45 +11,49 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import android.provider.Settings
 import androidx.core.view.WindowCompat
 
 // Light 色板
 private val LightColors = lightColorScheme(
-    primary = LightPrimary,
-    onPrimary = LightOnPrimary,
-    primaryContainer = LightPrimaryContainer,
-    onPrimaryContainer = LightOnPrimaryContainer,
-    background = LightBackground,
-    onBackground = LightOnSurface,
-    surface = LightSurface,
-    onSurface = LightOnSurface,
-    surfaceVariant = LightSurfaceVariant,
-    onSurfaceVariant = LightOnSurfaceVariant,
-    outline = LightOutline,
-    outlineVariant = LightOutlineVariant,
-    error = LightError,
+    primary = PhonePalette.LightPrimary,
+    onPrimary = PhonePalette.LightOnPrimary,
+    primaryContainer = PhonePalette.LightPrimaryContainer,
+    onPrimaryContainer = PhonePalette.LightOnPrimaryContainer,
+    background = PhonePalette.LightBackground,
+    onBackground = PhonePalette.LightOnSurface,
+    surface = PhonePalette.LightSurface,
+    onSurface = PhonePalette.LightOnSurface,
+    surfaceVariant = PhonePalette.LightSurfaceVariant,
+    onSurfaceVariant = PhonePalette.LightOnSurfaceVariant,
+    outline = PhonePalette.LightOutline,
+    outlineVariant = PhonePalette.LightOutlineVariant,
+    error = PhonePalette.LightError,
     onError = Color(0xFFFFFFFF),
-    errorContainer = LightError.copy(alpha = 0.12f),
+    errorContainer = PhonePalette.LightError.copy(alpha = 0.12f),
     onErrorContainer = Color(0xFF7F1D1D),
-    secondary = LightOnSurfaceVariant,
-    onSecondary = LightOnPrimary,
-    secondaryContainer = LightSurfaceVariant,
-    onSecondaryContainer = LightOnSurface,
-    tertiary = LightPrimary,
-    onTertiary = LightOnPrimary,
-    tertiaryContainer = LightPrimaryContainer,
-    onTertiaryContainer = LightOnPrimaryContainer,
+    secondary = PhonePalette.LightOnSurfaceVariant,
+    onSecondary = PhonePalette.LightOnPrimary,
+    secondaryContainer = PhonePalette.LightSurfaceVariant,
+    onSecondaryContainer = PhonePalette.LightOnSurface,
+    tertiary = PhonePalette.LightPrimary,
+    onTertiary = PhonePalette.LightOnPrimary,
+    tertiaryContainer = PhonePalette.LightPrimaryContainer,
+    onTertiaryContainer = PhonePalette.LightOnPrimaryContainer,
     // ===== 关键：显式指定，避免被 Material3 默认浅色值覆盖 =====
-    surfaceContainerLowest = LightSurfaceContainerLowest,
-    surfaceContainerLow = LightSurfaceContainerLow,
-    surfaceContainer = LightSurfaceContainer,
-    surfaceContainerHigh = LightSurfaceContainerHigh,
-    surfaceContainerHighest = LightSurfaceContainerHighest,
+    surfaceContainerLowest = PhonePalette.LightSurfaceContainerLowest,
+    surfaceContainerLow = PhonePalette.LightSurfaceContainerLow,
+    surfaceContainer = PhonePalette.LightSurfaceContainer,
+    surfaceContainerHigh = PhonePalette.LightSurfaceContainerHigh,
+    surfaceContainerHighest = PhonePalette.LightSurfaceContainerHighest,
     surfaceBright = Color(0xFFFFFFFF),
     surfaceDim = Color(0xFFDDDDDF),
     scrim = Color(0xFF000000)
@@ -54,47 +61,47 @@ private val LightColors = lightColorScheme(
 
 // Dark 色板
 private val DarkColors = darkColorScheme(
-    primary = DarkPrimary,
-    onPrimary = DarkOnPrimary,
-    primaryContainer = DarkPrimaryContainer,
-    onPrimaryContainer = DarkOnPrimaryContainer,
-    background = DarkBackground,
-    onBackground = DarkOnSurface,
-    surface = DarkSurface,
-    onSurface = DarkOnSurface,
-    surfaceVariant = DarkSurfaceVariant,
-    onSurfaceVariant = DarkOnSurfaceVariant,
-    outline = DarkOutline,
-    outlineVariant = DarkOutlineVariant,
-    error = DarkError,
+    primary = PhonePalette.DarkPrimary,
+    onPrimary = PhonePalette.DarkOnPrimary,
+    primaryContainer = PhonePalette.DarkPrimaryContainer,
+    onPrimaryContainer = PhonePalette.DarkOnPrimaryContainer,
+    background = PhonePalette.DarkBackground,
+    onBackground = PhonePalette.DarkOnSurface,
+    surface = PhonePalette.DarkSurface,
+    onSurface = PhonePalette.DarkOnSurface,
+    surfaceVariant = PhonePalette.DarkSurfaceVariant,
+    onSurfaceVariant = PhonePalette.DarkOnSurfaceVariant,
+    outline = PhonePalette.DarkOutline,
+    outlineVariant = PhonePalette.DarkOutlineVariant,
+    error = PhonePalette.DarkError,
     onError = Color(0xFF000000),
-    errorContainer = DarkError.copy(alpha = 0.28f),
+    errorContainer = PhonePalette.DarkError.copy(alpha = 0.28f),
     onErrorContainer = Color(0xFFFFB4AB),
-    secondary = DarkOnSurfaceVariant,
-    onSecondary = DarkSurface,
-    secondaryContainer = DarkSurfaceVariant,
-    onSecondaryContainer = DarkOnSurface,
-    tertiary = DarkPrimary,
-    onTertiary = DarkOnPrimary,
-    tertiaryContainer = DarkPrimaryContainer,
-    onTertiaryContainer = DarkOnPrimaryContainer,
+    secondary = PhonePalette.DarkOnSurfaceVariant,
+    onSecondary = PhonePalette.DarkSurface,
+    secondaryContainer = PhonePalette.DarkSurfaceVariant,
+    onSecondaryContainer = PhonePalette.DarkOnSurface,
+    tertiary = PhonePalette.DarkPrimary,
+    onTertiary = PhonePalette.DarkOnPrimary,
+    tertiaryContainer = PhonePalette.DarkPrimaryContainer,
+    onTertiaryContainer = PhonePalette.DarkOnPrimaryContainer,
     // ===== 关键：显式指定，避免被 Material3 默认浅色值覆盖 =====
-    surfaceContainerLowest = DarkSurfaceContainerLowest,
-    surfaceContainerLow = DarkSurfaceContainerLow,
-    surfaceContainer = DarkSurfaceContainer,
-    surfaceContainerHigh = DarkSurfaceContainerHigh,
-    surfaceContainerHighest = DarkSurfaceContainerHighest,
+    surfaceContainerLowest = PhonePalette.DarkSurfaceContainerLowest,
+    surfaceContainerLow = PhonePalette.DarkSurfaceContainerLow,
+    surfaceContainer = PhonePalette.DarkSurfaceContainer,
+    surfaceContainerHigh = PhonePalette.DarkSurfaceContainerHigh,
+    surfaceContainerHighest = PhonePalette.DarkSurfaceContainerHighest,
     surfaceBright = Color(0xFF38383C),
     surfaceDim = Color(0xFF0A0A0C),
     scrim = Color(0xFF000000)
 )
 
 private val AppShapes = Shapes(
-    extraSmall = RoundedCornerShape(AppRadius.XS),
-    small = RoundedCornerShape(AppRadius.SM),
-    medium = RoundedCornerShape(AppRadius.MD),
-    large = RoundedCornerShape(AppRadius.LG),
-    extraLarge = RoundedCornerShape(AppRadius.XL)
+    extraSmall = RoundedCornerShape(Radius.XS),
+    small = RoundedCornerShape(Radius.SM),
+    medium = RoundedCornerShape(Radius.MD),
+    large = RoundedCornerShape(Radius.LG),
+    extraLarge = RoundedCornerShape(Radius.XL)
 )
 
 // 颜色插值
@@ -150,6 +157,9 @@ private fun lerpColorScheme(light: ColorScheme, dark: ColorScheme, t: Float): Co
     )
 }
 
+/** 当前是否深色：让滑块/渐变等跟随实际主题（含手动指定），而不是猜系统主题。 */
+val LocalFurDark = staticCompositionLocalOf { false }
+
 // 主题
 @Composable
 fun FurAgentTheme(
@@ -186,10 +196,28 @@ fun FurAgentTheme(
         }
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        shapes = AppShapes,
-        typography = rememberMiSansTypography(),
-        content = content
-    )
+    // 减弱动效：读系统「动画时长缩放」，0 表示用户开启了「移除动画」。
+    val context = LocalContext.current
+    val reduceMotion = remember(context) {
+        try {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    // 同时 provide：本文件本地 LocalFurDark（FluidGradient 等既有引用）与 shared 的那份
+    //（GlassColors/LogUiAtoms 等 shared UI 读取），两者都跟随 darkTheme，避免主题判定分裂。
+    CompositionLocalProvider(
+        LocalFurDark provides darkTheme,
+        net.xinkong.furagent.shared.ui.LocalFurDark provides darkTheme,
+        LocalReducedMotion provides reduceMotion
+    ) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            shapes = AppShapes,
+            typography = rememberMiSansTypography(),
+            content = content
+        )
+    }
 }

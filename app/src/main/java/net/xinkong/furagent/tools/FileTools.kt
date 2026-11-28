@@ -1,5 +1,7 @@
 package net.xinkong.furagent.tools
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.content.Context
 import kotlinx.coroutines.*
 import net.xinkong.furagent.core.AgentLogger
@@ -140,7 +142,7 @@ object FileTools {
                 details.append("✗ $path（${e.message}）\n")
                 AgentLogger.log(
                     "ERR",
-                    "批量删除失败（$path）：${e.javaClass.simpleName}: ${e.message}"
+                    "批量删除失败（$path）：${e.describe}"
                 )
             }
         }
@@ -170,7 +172,7 @@ object FileTools {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "创建文件失败（$path）：${e.javaClass.simpleName}: ${e.message}"
+                "创建文件失败（$path）：${e.describe}"
             )
             "创建失败：${e.message}"
         }
@@ -212,7 +214,7 @@ object FileTools {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "重命名失败（$oldPath -> $newPath）：${e.javaClass.simpleName}: ${e.message}"
+                "重命名失败（$oldPath -> $newPath）：${e.describe}"
             )
             "重命名失败：${e.message}"
         }
@@ -255,7 +257,7 @@ object FileTools {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "复制文件失败（$src -> $dst）：${e.javaClass.simpleName}: ${e.message}"
+                "复制文件失败（$src -> $dst）：${e.describe}"
             )
             "复制失败：${e.message}（跨存储/权限问题可改用 rename 的跨盘降级）"
         }
@@ -282,7 +284,7 @@ object FileTools {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "编辑文件失败（$path）：${e.javaClass.simpleName}: ${e.message}"
+                "编辑文件失败（$path）：${e.describe}"
             )
             "编辑失败：${e.message}"
         }
@@ -343,7 +345,7 @@ object FileTools {
             }
             AgentLogger.log(
                 "ERR",
-                "压缩失败（$sourceDir -> $outputZip）：${e.javaClass.simpleName}: ${e.message}"
+                "压缩失败（$sourceDir -> $outputZip）：${e.describe}"
             )
             "压缩失败：${e.message}"
         }
@@ -410,7 +412,7 @@ object FileTools {
             }
             AgentLogger.log(
                 "ERR",
-                "解压失败（$zipPath -> $targetDir）：${e.javaClass.simpleName}: ${e.message}"
+                "解压失败（$zipPath -> $targetDir）：${e.describe}"
             )
             "解压失败：${e.message}"
         }
@@ -446,7 +448,7 @@ object FileTools {
             } catch (e2: Exception) {
                 AgentLogger.log(
                     "ERR",
-                    "base64 解码失败（长度 ${base64.length}）：${e2.javaClass.simpleName}: ${e2.message}"
+                    "base64 解码失败（长度 ${base64.length}）：${e2.describe}"
                 )
                 return "失败：base64 格式不正确（${base64.length} 字符）。"
             }
@@ -495,7 +497,7 @@ object FileTools {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "ERR",
-                    "保存 base64 解码结果失败（$savePath）：${e.javaClass.simpleName}: ${e.message}"
+                    "保存 base64 解码结果失败（$savePath）：${e.describe}"
                 )
                 "保存失败：${e.message}"
             }
@@ -530,7 +532,7 @@ object FileTools {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "base64 编码失败（$path）：${e.javaClass.simpleName}: ${e.message}"
+                "base64 编码失败（$path）：${e.describe}"
             )
             "编码失败：${e.message}"
         }
@@ -561,7 +563,7 @@ object FileTools {
             title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_confirm_download"),
             message = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_download_header", url, savePath) +
                     (if (threads > 1) net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_download_threads", threads) else "") +
-                    (if (proxy != null) net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_download_proxy", net.xinkong.furagent.shared.util.DownloadEngine.redactProxy(proxy)) else "") +
+                    (if (proxy != null) net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_download_proxy", DownloadEngine.redactProxy(proxy)) else "") +
                     net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_allow_suffix"),
             rejectMessage = "User rejected the download"
         )?.let { return it }
@@ -637,7 +639,7 @@ object FileTools {
                         append("已下载：$savePath（${formatFileSize(result.bytes)}）")
                         if (result.threadsUsed > 1) append("，${result.threadsUsed} 线程")
                         else if (threads > 1) append("，单线程（服务器不支持 Range 或文件过小）")
-                        if (proxy != null) append("，经代理 ${net.xinkong.furagent.shared.util.DownloadEngine.redactProxy(proxy)}")
+                        if (proxy != null) append("，经代理 ${DownloadEngine.redactProxy(proxy)}")
                     }
                     // 完成通知：持久留在通知栏，点击跳到下载目录，另有「打开文件」动作。
                     // 用路径 hash 作独立 ID，不复用 slot —— slot 会被后续下载拿走，
@@ -660,7 +662,7 @@ object FileTools {
                     .cancelDownloadProgress(context, slot)
                 AgentLogger.log(
                     "ERR",
-                    "下载文件失败（$url -> $savePath）：${e.javaClass.simpleName}: ${e.message}"
+                    "下载文件失败（$url -> $savePath）：${e.describe}"
                 )
                 "下载失败：${e.message}"
             } finally {

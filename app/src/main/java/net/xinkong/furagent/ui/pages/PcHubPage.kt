@@ -1,5 +1,12 @@
 package net.xinkong.furagent.ui.pages
 
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.data.appPrefs
+import net.xinkong.furagent.ui.PocoPageScaffold
+import net.xinkong.furagent.ui.Button
+import net.xinkong.furagent.ui.OutlinedButton
+
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -8,6 +15,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -38,7 +47,7 @@ import net.xinkong.furagent.shared.util.*
 import net.xinkong.furagent.system.LocalNetworkPermission
 import net.xinkong.furagent.system.notifyToast
 import net.xinkong.furagent.ui.*
-import net.xinkong.furagent.ui.theme.AppRadius
+import net.xinkong.furagent.shared.ui.Radius
 import org.json.JSONObject
 import java.io.File
 import java.net.Inet4Address
@@ -72,7 +81,7 @@ fun PcHubPage(
 
     ApplyBackgroundBlur(true)
 
-    Scaffold(
+    PocoPageScaffold(
         topBar = {
             // 复用收口 标题骨架/返回键/actions 走公共 PocoPageTopBar，
             // 状态圆点副标题走 subtitleContent 插槽
@@ -108,7 +117,7 @@ fun PcHubPage(
                                 append(
                                     when (status) {
                                         PcBridgeClient.Status.CONNECTED ->
-                                            "已连接：${deviceName.ifBlank { "电脑" }}"
+                                            net.xinkong.furagent.shared.i18n.Localization.t("ui.connected_to", deviceName.ifBlank { "电脑" })
                                         PcBridgeClient.Status.CONNECTING -> net.xinkong.furagent.shared.i18n.Localization.t("ui.connecting")
                                         PcBridgeClient.Status.DISCONNECTED -> net.xinkong.furagent.shared.i18n.Localization.t("ui.not_connected")
                                     }
@@ -124,8 +133,6 @@ fun PcHubPage(
                 }
             )
         },
-        containerColor = glassPageBg(),
-        contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { padding ->
         Box(
             Modifier
@@ -194,18 +201,14 @@ fun PcHubPage(
                             notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.grant_local_network_permission_then_tap_connect_again"))
                             return@PcConnectionDialog
                         }
-                        PcBridgeClient.connect(
-                            context,
-                            newSettings.pcBridgeHost,
-                            newSettings.pcBridgePort,
-                            newSettings
-                        )
-                        notifyToast(context, "正在连接 ${newSettings.pcBridgeHost}:${newSettings.pcBridgePort}")
+                        net.xinkong.furagent.service.BridgeService.start(context)
+                        notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.connecting_to", newSettings.pcBridgeHost, newSettings.pcBridgePort))
                     } catch (e: Exception) {
-                        notifyToast(context, "连接失败：${e.message}")
+                        notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.connect_failed", e.message ?: ""))
                     }
                 } else {
                     try {
+                        net.xinkong.furagent.service.BridgeService.stop(context)
                         PcBridgeClient.disconnect()
                     } catch (_: Exception) { }
                 }
@@ -226,11 +229,13 @@ private fun PcConnectionDialog(
     var host by remember { mutableStateOf(initial.pcBridgeHost) }
     var portText by remember { mutableStateOf(initial.pcBridgePort.toString()) }
     var receiveDir by remember { mutableStateOf(initial.pcReceiveDir) }
+    var pairCode by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(AppRadius.DIALOG),
+        shape = RoundedCornerShape(Radius.DIALOG),
         containerColor = MaterialTheme.colorScheme.surface,
         title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.configure_pc_connection")) },
         text = {
@@ -272,13 +277,8 @@ private fun PcConnectionDialog(
                     placeholder = { Text("192.168.1.100") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(AppRadius.SM),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                    )
+                    shape = RoundedCornerShape(Radius.SM),
+                    colors = pocoFieldColors()
                 )
 
                 OutlinedTextField(
@@ -289,13 +289,25 @@ private fun PcConnectionDialog(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(AppRadius.SM),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                    )
+                    shape = RoundedCornerShape(Radius.SM),
+                    colors = pocoFieldColors()
+                )
+
+                OutlinedTextField(
+                    value = pairCode,
+                    onValueChange = { pairCode = it.filter { c -> c.isDigit() }.take(6); errorMsg = null },
+                    label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.pair_code")) },
+                    placeholder = { Text("123456") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(Radius.SM),
+                    colors = pocoFieldColors()
+                )
+                Text(
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.pair_code_blank_hint"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 OutlinedTextField(
@@ -305,13 +317,8 @@ private fun PcConnectionDialog(
                     placeholder = { Text("/sdcard/FurAgent/downloads") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(AppRadius.SM),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                    )
+                    shape = RoundedCornerShape(Radius.SM),
+                    colors = pocoFieldColors()
                 )
 
                 Text(
@@ -328,21 +335,42 @@ private fun PcConnectionDialog(
         confirmButton = {
             TextButton(onClick = {
                 val port = portText.toIntOrNull()
+                val targetHost = host.trim()
+                val targetPort = port ?: 8425
+                val needPair = enabled && (
+                    initial.pcBridgeToken.isBlank() ||
+                    initial.pcBridgeHost != targetHost ||
+                    initial.pcBridgePort != targetPort
+                )
+                val digits = pairCode.filter { it.isDigit() }
                 when {
-                    enabled && host.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.ip_is_required_when_enabling")
+                    enabled && targetHost.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.ip_is_required_when_enabling")
                     enabled && (port == null || port !in 1..65535) ->
                         errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.port_must_be_between_1_and_65535")
-                    else -> {
-                        val newSettings = initial.copy(
+                    needPair && digits.length != 6 ->
+                        errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.pair_code_required")
+                    else -> scope.launch {
+                        var token = initial.pcBridgeToken
+                        if (needPair) {
+                            val result = net.xinkong.furagent.shared.util.DirectTransfer.pair(
+                                targetHost, targetPort + 1, digits
+                            )
+                            if (!result.first) {
+                                errorMsg = result.second
+                                return@launch
+                            }
+                            token = result.second
+                        }
+                        onSave(initial.copy(
                             pcBridgeEnabled = enabled,
-                            pcBridgeHost = host.trim(),
-                            pcBridgePort = port ?: 8425,
+                            pcBridgeHost = targetHost,
+                            pcBridgePort = targetPort,
+                            pcBridgeToken = token,
                             pcReceiveDir = receiveDir.trim().ifBlank { "/sdcard/FurAgent/downloads" }
-                        )
-                        onSave(newSettings)
+                        ))
                     }
                 }
-            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save"), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
+            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.save"), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
         },
         dismissButton = {
             Row {
@@ -374,19 +402,19 @@ private fun RowScope.HubTab(
         targetValue = if (selected)
             MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
         else Color.Transparent,
-        animationSpec = tween(140),
+        animationSpec = furSpec(Motion.QUICK_MS),
         label = "hubTabBg"
     )
     val fg by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.primary
         else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = tween(140),
+        animationSpec = furSpec(Motion.QUICK_MS),
         label = "hubTabFg"
     )
     Box(
         Modifier
             .widthIn(min = 84.dp)
-            .clip(RoundedCornerShape(AppRadius.SM))
+            .clip(RoundedCornerShape(Radius.SM))
             .background(bg)
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp),
@@ -458,7 +486,7 @@ private fun PcBrowserTab(
         // 手机端 Base64.decode 后只解出几 KB 碎片 → 写入失败或损坏。
         // 改走 HTTP /download 端点后无大小限制，也支持进度回调。
         scope.launch {
-            val prefs = context.getSharedPreferences("FurAgentPrefs", Context.MODE_PRIVATE)
+            val prefs = context.appPrefs()
             val settings = SettingsStore.load(prefs)
             val target = FileNaming.resolveReceiveFile(settings.pcReceiveDir, fileName)
             val (ok, msg) = PcBridgeClient.downloadFileToLocal(
@@ -502,18 +530,13 @@ private fun PcBrowserTab(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(AppRadius.SM),
+            shape = RoundedCornerShape(Radius.SM),
             textStyle = androidx.compose.ui.text.TextStyle(
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurface
             ),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-            )
+            colors = pocoFieldColors()
         )
 
         Spacer(Modifier.height(8.dp))
@@ -522,7 +545,7 @@ private fun PcBrowserTab(
         if (downloadingPath != null) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                shape = RoundedCornerShape(AppRadius.SM),
+                shape = RoundedCornerShape(Radius.SM),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
@@ -601,7 +624,7 @@ private fun PcBrowserTab(
                         Spacer(Modifier.height(16.dp))
                         Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
                         Spacer(Modifier.height(16.dp))
-                        Button(onClick = { load(currentPath) }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.retry")) }
+                        Button(shape = androidx.compose.foundation.shape.RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = { load(currentPath) }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.retry")) }
                     }
                 }
                 else -> {
@@ -613,7 +636,7 @@ private fun PcBrowserTab(
                             val downloading = downloadingPath == entry.path
                             Surface(
                                 color = Color.Transparent,
-                                shape = RoundedCornerShape(AppRadius.SM_PLUS),
+                                shape = RoundedCornerShape(Radius.SM_PLUS),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
@@ -718,19 +741,23 @@ private data class PcEntry(
     val sizeText: String
 )
 
+/** 服务端 list_dir 末尾的 [MM-dd HH:mm] 是展示时间，不属于文件名——必须剥掉再做路径。 */
+private fun stripPcTimeSuffix(raw: String): String =
+    raw.replace(Regex("""\s*\[\d{2}-\d{2}\s+\d{2}:\d{2}\]\s*$"""), "").trim()
+
 private fun parsePcEntries(raw: String): List<PcEntry> {
     val out = mutableListOf<PcEntry>()
     var dir = ""
     raw.lines().forEach { line ->
         val t = line.trim()
         when {
-            t.startsWith("目录：") -> dir = t.removePrefix("目录：").trim()
+            t.startsWith("目录：") -> dir = stripPcTimeSuffix(t.removePrefix("目录：").trim())
             t.startsWith("[目录]") -> {
-                val name = t.removePrefix("[目录]").trim()
+                val name = stripPcTimeSuffix(t.removePrefix("[目录]").trim())
                 if (name.isNotBlank()) out.add(PcEntry(name, joinPcPath(dir, name), true, ""))
             }
             t.startsWith("[文件]") -> {
-                val rest = t.removePrefix("[文件]").trim()
+                val rest = stripPcTimeSuffix(t.removePrefix("[文件]").trim())
                 val m = Regex("""^(.+?)\s*\(([^)]+)\)$""").find(rest)
                 val name = m?.groupValues?.get(1)?.trim() ?: rest
                 val size = m?.groupValues?.get(2)?.trim() ?: ""
@@ -738,7 +765,8 @@ private fun parsePcEntries(raw: String): List<PcEntry> {
             }
         }
     }
-    return out
+    return out.sortedWith(compareByDescending<PcEntry> { it.isDirectory }
+        .thenBy { it.name.lowercase() })
 }
 
 private fun joinPcPath(dir: String, name: String): String {
@@ -875,7 +903,7 @@ private fun PcDevicesTab(
 
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
-            shape = RoundedCornerShape(AppRadius.DIALOG),
+            shape = RoundedCornerShape(Radius.DIALOG),
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_pc_manually")) },
             text = {
@@ -887,13 +915,8 @@ private fun PcDevicesTab(
                         placeholder = { Text("AA:BB:CC:DD:EE:FF") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(AppRadius.SM),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                        )
+                        shape = RoundedCornerShape(Radius.SM),
+                        colors = pocoFieldColors()
                     )
                     OutlinedTextField(
                         value = nameInput,
@@ -901,13 +924,8 @@ private fun PcDevicesTab(
                         label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.name_optional")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(AppRadius.SM),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                        )
+                        shape = RoundedCornerShape(Radius.SM),
+                        colors = pocoFieldColors()
                     )
                     OutlinedTextField(
                         value = hostInput,
@@ -916,13 +934,8 @@ private fun PcDevicesTab(
                         placeholder = { Text("192.168.1.100") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(AppRadius.SM),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                        )
+                        shape = RoundedCornerShape(Radius.SM),
+                        colors = pocoFieldColors()
                     )
                     errorMsg?.let {
                         Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
@@ -950,7 +963,7 @@ private fun PcDevicesTab(
                     showAddDialog = false
                     onRefresh()
                     onInfo("已添加：${KnownPcStore.formatMac(macInput)}")
-                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add"), color = MaterialTheme.colorScheme.primary) }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.add"), color = MaterialTheme.colorScheme.primary) }
             },
             dismissButton = {
                 TextButton(onClick = { showAddDialog = false }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
@@ -961,7 +974,7 @@ private fun PcDevicesTab(
     pendingDelete?.let { pc ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            shape = RoundedCornerShape(AppRadius.DIALOG),
+            shape = RoundedCornerShape(Radius.DIALOG),
             title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_device")) },
             text = {
                 Text(
@@ -975,7 +988,7 @@ private fun PcDevicesTab(
                     pendingDelete = null
                     onRefresh()
                 }) {
-                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error)
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("common.delete"), color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
@@ -992,35 +1005,16 @@ private fun NotificationSyncCard(context: Context) {
     val isConnected = connected == PcBridgeClient.Status.CONNECTED
 
     PocoCard {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    net.xinkong.furagent.shared.i18n.Localization.t("ui.send_phone_notification"),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    when {
-                        !isConnected -> net.xinkong.furagent.shared.i18n.Localization.t("ui.not_connected_to_a_pc_connect_first_to_sync_after_enabling")
-                        enabled -> net.xinkong.furagent.shared.i18n.Localization.t("ui.enabled_messages_received_on_the_phone_sync_to_the_pc")
-                        else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.when_enabled_a_notification_pops_up_on_the_pc_when_the_phone")
-                    },
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Switch(
-                checked = enabled,
-                onCheckedChange = { NotificationSyncSettings.setPhoneToPc(context, it) },
-                colors = pocoSwitchColors()
-            )
-        }
+        PocoSwitchRow(
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.send_phone_notification"),
+            subtitle = when {
+                !isConnected -> net.xinkong.furagent.shared.i18n.Localization.t("ui.not_connected_to_a_pc_connect_first_to_sync_after_enabling")
+                enabled -> net.xinkong.furagent.shared.i18n.Localization.t("ui.enabled_messages_received_on_the_phone_sync_to_the_pc")
+                else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.when_enabled_a_notification_pops_up_on_the_pc_when_the_phone")
+            },
+            checked = enabled,
+            onChange = { NotificationSyncSettings.setPhoneToPc(context, it) }
+        )
     }
 }
 
@@ -1067,7 +1061,7 @@ private fun PcDeviceCard(
                     if (online) {
                         Spacer(Modifier.width(6.dp))
                         Box(
-                            Modifier.clip(RoundedCornerShape(AppRadius.MICRO))
+                            Modifier.clip(RoundedCornerShape(Radius.MICRO))
                                 .background(SuccessColor().copy(alpha = 0x20 / 255f))
                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                         ) {
@@ -1112,7 +1106,7 @@ private fun PcDeviceCard(
             } else if (!online) {
                 FilledTonalButton(
                     onClick = onWake,
-                    shape = RoundedCornerShape(AppRadius.SM_PLUS),
+                    shape = RoundedCornerShape(Radius.SM_PLUS),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Icon(Icons.Default.PowerSettingsNew, null, modifier = Modifier.size(14.dp))
@@ -1123,7 +1117,7 @@ private fun PcDeviceCard(
 
             IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
                 Icon(
-                    Icons.Default.Delete, net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"),
+                    Icons.Default.Delete, net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(16.dp)
                 )
@@ -1141,7 +1135,7 @@ private fun DirectTransferTab(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val prefs = remember { context.getSharedPreferences("FurAgentPrefs", Context.MODE_PRIVATE) }
+    val prefs = remember { context.appPrefs() }
 
     var devices by remember { mutableStateOf(DirectDeviceStore.list(context)) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -1157,7 +1151,7 @@ private fun DirectTransferTab(
     val localToken = net.xinkong.furagent.bridge.AndroidHttpFileServer.getToken()
     val localShortCode = net.xinkong.furagent.bridge.AndroidHttpFileServer.getShortCode()
     val localConnStr = if (localIp != null && localPort > 0 && localToken.isNotBlank()) {
-        DirectDeviceStore.buildConnectionString(localIp, localPort, localToken)
+        DirectDeviceCodec.buildConnectionString(localIp, localPort, localToken)
     } else ""
 
     val picker = rememberLauncherForActivityResult(
@@ -1279,7 +1273,7 @@ private fun DirectTransferTab(
                                         onInfo("复制失败：${e.message}")
                                     }
                                 },
-                                shape = RoundedCornerShape(AppRadius.SM)
+                                shape = RoundedCornerShape(Radius.SM)
                             ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_short_code")) }
                         }
 
@@ -1297,7 +1291,7 @@ private fun DirectTransferTab(
                         )
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            shape = RoundedCornerShape(AppRadius.SM_PLUS),
+                            shape = RoundedCornerShape(Radius.SM_PLUS),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -1322,12 +1316,12 @@ private fun DirectTransferTab(
                                         onInfo("复制失败：${e.message}")
                                     }
                                 },
-                                shape = RoundedCornerShape(AppRadius.SM)
+                                shape = RoundedCornerShape(Radius.SM)
                             ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_connection_string")) }
 
                             OutlinedButton(
                                 onClick = { showRefreshTokenConfirm = true },
-                                shape = RoundedCornerShape(AppRadius.SM),
+                                shape = RoundedCornerShape(Radius.SM),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     contentColor = MaterialTheme.colorScheme.error
                                 ),
@@ -1425,7 +1419,7 @@ private fun DirectTransferTab(
 
         AlertDialog(
             onDismissRequest = { if (!pairing) showAddDialog = false },
-            shape = RoundedCornerShape(AppRadius.DIALOG),
+            shape = RoundedCornerShape(Radius.DIALOG),
             title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_direct_device")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1444,15 +1438,10 @@ private fun DirectTransferTab(
                         singleLine = false,
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(AppRadius.SM),
+                        shape = RoundedCornerShape(Radius.SM),
                         isError = errMsg != null,
                         supportingText = errMsg?.let { { Text(it) } },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                        )
+                        colors = pocoFieldColors()
                     )
                     OutlinedTextField(
                         value = nameInput,
@@ -1461,13 +1450,8 @@ private fun DirectTransferTab(
                         placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.living_room_phone")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(AppRadius.SM),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                        )
+                        shape = RoundedCornerShape(Radius.SM),
+                        colors = pocoFieldColors()
                     )
                     if (pairing) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1530,7 +1514,7 @@ private fun DirectTransferTab(
                                 onInfo("已添加：${device.name}（通过短码配对）")
                             }
                         } else {
-                            val device = DirectDeviceStore.parseConnectionString(raw, nameInput)
+                            val device = DirectDeviceCodec.parseConnectionString(raw, nameInput)
                             if (device == null) {
                                 errMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.invalid_connection_string_format")
                                 return@TextButton
@@ -1543,7 +1527,7 @@ private fun DirectTransferTab(
                     }
                 ) {
                     Text(
-                        if (pairing) net.xinkong.furagent.shared.i18n.Localization.t("ui.pairing") else net.xinkong.furagent.shared.i18n.Localization.t("ui.add"),
+                        if (pairing) net.xinkong.furagent.shared.i18n.Localization.t("ui.pairing") else net.xinkong.furagent.shared.i18n.Localization.t("common.add"),
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -1563,7 +1547,7 @@ private fun DirectTransferTab(
         var remoteName by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { pendingDownloadDevice = null },
-            shape = RoundedCornerShape(AppRadius.DIALOG),
+            shape = RoundedCornerShape(Radius.DIALOG),
             title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.download_from_p_p1", device.name)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1579,13 +1563,8 @@ private fun DirectTransferTab(
                         placeholder = { Text("report.pdf") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(AppRadius.SM),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                        )
+                        shape = RoundedCornerShape(Radius.SM),
+                        colors = pocoFieldColors()
                     )
                 }
             },
@@ -1627,7 +1606,7 @@ private fun DirectTransferTab(
         val device = devices.firstOrNull { it.id == id }
         AlertDialog(
             onDismissRequest = { pendingDeleteId = null },
-            shape = RoundedCornerShape(AppRadius.DIALOG),
+            shape = RoundedCornerShape(Radius.DIALOG),
             title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_direct_device")) },
             text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.remove_p_from_this_device_only_affects_local_records_p1", device?.name ?: id)) },
             confirmButton = {
@@ -1635,7 +1614,7 @@ private fun DirectTransferTab(
                     DirectDeviceStore.remove(context, id)
                     devices = DirectDeviceStore.list(context)
                     pendingDeleteId = null
-                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error) }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.delete"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteId = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
@@ -1647,7 +1626,7 @@ private fun DirectTransferTab(
     if (showRefreshTokenConfirm) {
         AlertDialog(
             onDismissRequest = { showRefreshTokenConfirm = false },
-            shape = RoundedCornerShape(AppRadius.DIALOG),
+            shape = RoundedCornerShape(Radius.DIALOG),
             title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.refresh_token_2")) },
             text = {
                 Text(
@@ -1663,7 +1642,7 @@ private fun DirectTransferTab(
                     showRefreshTokenConfirm = false
                     val newShort = net.xinkong.furagent.bridge.AndroidHttpFileServer.refreshToken()
                     onInfo("token 已刷新，新短码：$newShort")
-                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.refresh"), color = MaterialTheme.colorScheme.error) }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.refresh"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { showRefreshTokenConfirm = false }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
@@ -1709,7 +1688,7 @@ private fun DirectDeviceCard(
                 )
                 IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
                     Icon(
-                        Icons.Default.Delete, net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"),
+                        Icons.Default.Delete, net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(16.dp)
                     )
@@ -1725,7 +1704,7 @@ private fun DirectDeviceCard(
                 TextButton(onClick = onPing) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.detect")) }
                 Button(
                     onClick = onUpload,
-                    shape = RoundedCornerShape(AppRadius.SM_PLUS),
+                    shape = RoundedCornerShape(Radius.SM_PLUS),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                 ) {
                     Icon(Icons.Default.Upload, null, modifier = Modifier.size(14.dp))
@@ -1734,7 +1713,7 @@ private fun DirectDeviceCard(
                 }
                 OutlinedButton(
                     onClick = onDownload,
-                    shape = RoundedCornerShape(AppRadius.SM_PLUS),
+                    shape = RoundedCornerShape(Radius.SM_PLUS),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                 ) {
                     Icon(Icons.Default.Download, null, modifier = Modifier.size(14.dp))

@@ -8,7 +8,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
@@ -34,8 +33,8 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import net.xinkong.furagent.desktop.data.DesktopSessionStore
-import net.xinkong.furagent.desktop.ui.theme.Radius
 import net.xinkong.furagent.shared.icons.Icons
+import net.xinkong.furagent.shared.ui.Radius
 import net.xinkong.furagent.shared.util.DateFormats
 import java.util.*
 import kotlin.time.Duration.Companion.milliseconds
@@ -90,7 +89,9 @@ fun SearchPage(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            dismissOnClickOutside = true
+            // P2 #5：搜索面板含输入框，属编辑/输入类，必须显式关闭，避免误触丢输入。
+            dismissOnClickOutside = false,
+            dismissOnBackPress = false
         )
     ) {
         Box(
@@ -100,7 +101,7 @@ fun SearchPage(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onDismiss
+                    onClick = {}
                 ),
             contentAlignment = Alignment.TopCenter
         ) {
@@ -218,7 +219,7 @@ fun SearchPage(
                                 )
                             }
                         } else {
-                            LazyColumn(Modifier.fillMaxSize()) {
+                            ScrollableLazyColumn(Modifier.fillMaxSize()) {
                                 items(
                                     results.size,
                                     key = { i -> "${results[i].sessionId}_${results[i].messageId}_$i" }

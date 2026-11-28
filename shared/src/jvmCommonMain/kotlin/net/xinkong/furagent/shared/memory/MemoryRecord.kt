@@ -49,6 +49,12 @@ data class MemoryRecord(
     val injectMode: String = MemoryPolicy.MODE_ALWAYS,
     /** 来源会话关联。普通记忆为空串；会话摘要填对应 sessionId，用于幂等覆盖。 */
     val sessionId: String = "",
+    /**
+     * 分组作用域。空串=全局（所有分组可见）；非空=仅归属该分组的会话可见。
+     * 与 enabled/lifecycle 正交：这是「在哪可见」，不是「是否可用」。
+     * 旧记录缺字段时按空串处理，自动成为全局记忆——老数据零迁移。
+     */
+    val groupId: String = "",
     /** 摘要或详细程度信息（JSON 字符串）。普通记忆为空串。 */
     val summaryDetail: String = "",
     /** 事实生命周期状态。缺省 active。不设 disabled——用户停用由 enabled 表达。 */
@@ -100,6 +106,7 @@ data class MemoryRecord(
                     o.getBoolean(MemoryFormat.FIELD_ENABLED) else true,
                 injectMode = normalizeInjectMode(rawMode, content, sid),
                 sessionId = sid,
+                groupId = o.optString(MemoryFormat.FIELD_GROUP_ID, "").trim(),
                 summaryDetail = o.optString(MemoryFormat.FIELD_SUMMARY_DETAIL, ""),
                 lifecycle = normalizeLifecycle(rawLifecycle),
                 supersededBy = o.optString(MemoryFormat.FIELD_SUPERSEDED_BY, ""),
@@ -108,8 +115,7 @@ data class MemoryRecord(
 
         /** 注入模式归一化：空或非法值走兼容归类，合法值原样保留。 */
         fun normalizeInjectMode(raw: String?, content: String, sessionId: String): String {
-            val value = raw?.trim()?.lowercase().orEmpty()
-            return when (value) {
+            return when (val value = raw?.trim()?.lowercase().orEmpty()) {
                 MemoryPolicy.MODE_ALWAYS, MemoryPolicy.MODE_QUERY -> value
                 "" -> MemoryPolicy.autoMode(content, sessionId)
                 else -> MemoryPolicy.MODE_ALWAYS // 未知枚举值：安全默认，不丢失记忆
@@ -147,6 +153,7 @@ data class MemoryRecord(
             put(MemoryFormat.FIELD_ENABLED, r.enabled)
             put(MemoryFormat.FIELD_INJECT_MODE, r.injectMode)
             if (r.sessionId.isNotBlank()) put(MemoryFormat.FIELD_SESSION_ID, r.sessionId)
+            if (r.groupId.isNotBlank()) put(MemoryFormat.FIELD_GROUP_ID, r.groupId)
             if (r.summaryDetail.isNotBlank()) put(MemoryFormat.FIELD_SUMMARY_DETAIL, r.summaryDetail)
             // lifecycle 缺省 active 时不写盘，保持与旧数据格式兼容
             if (r.lifecycle != LIFECYCLE_ACTIVE) put(MemoryFormat.FIELD_LIFECYCLE, r.lifecycle)

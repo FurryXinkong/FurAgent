@@ -1,5 +1,6 @@
 package net.xinkong.furagent.desktop.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,6 +9,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -25,8 +27,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.xinkong.furagent.desktop.data.HistoryStore
 import net.xinkong.furagent.desktop.tools.DesktopTools
-import net.xinkong.furagent.desktop.ui.theme.Radius
-import net.xinkong.furagent.desktop.ui.theme.Spacing
+import net.xinkong.furagent.shared.ui.LocalReducedMotion
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.Spacing
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.tools.BackupHelper
 import net.xinkong.furagent.shared.tools.TrashHelper
@@ -45,6 +49,7 @@ import java.util.*
  * 右 = 磁盘当前文件内容；前缀/后缀裁剪 + 中段 LCS 对齐，行号各自独立。
  * 大文件超阈值时中段退化为「先左块后右块」，保证不卡。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HistoryPage() {
     val backupDir = remember {
@@ -74,9 +79,9 @@ fun HistoryPage() {
         else entries.filter { it.sessionId == currentSessionId }
     }
     val filtered = remember(scoped, searchText, dateFrom, dateTo) {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd")
         var list = if (searchText.isBlank()) scoped
         else scoped.filter { it.path.contains(searchText, ignoreCase = true) }
-        val sdf = SimpleDateFormat("yyyy-MM-dd")
         val fromTs = if (dateFrom.isBlank()) null
         else try { sdf.parse(dateFrom)?.time } catch (_: Exception) { null }
         val toTs = if (dateTo.isBlank()) null
@@ -103,7 +108,7 @@ fun HistoryPage() {
     Column(Modifier.fillMaxSize()) {
         PageTitleBar(
             title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_history"),
-            subtitle = if (filtered.isEmpty()) net.xinkong.furagent.shared.i18n.Localization.t("ui.no_records_yet_2")
+            subtitle = if (filtered.isEmpty()) net.xinkong.furagent.shared.i18n.Localization.t("ui.no_records_yet")
             else "${filtered.size} 次修改 · $fileCount 个文件 · +$addTotal / -$delTotal",
             actions = {
                 if (undoTarget != null) {
@@ -140,7 +145,7 @@ fun HistoryPage() {
                     .padding(2.dp)
             ) {
                 ScopeChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.this_session"), !scopeAll) { scopeAll = false; selectedIdx = 0 }
-                ScopeChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.all"), scopeAll) { scopeAll = true; selectedIdx = 0 }
+                ScopeChip(net.xinkong.furagent.shared.i18n.Localization.t("common.all"), scopeAll) { scopeAll = true; selectedIdx = 0 }
             }
             Spacer(Modifier.width(12.dp))
             Box(Modifier.width(320.dp)) {
@@ -189,8 +194,15 @@ fun HistoryPage() {
                     .background(CardColor())
                     .border(1.dp, BorderSubtle(), RoundedCornerShape(Radius.MD))
             ) {
-                // 时间线（IntelliJ 左上：动作 + 时间 两行式）
-                LazyColumn(Modifier.weight(1f)) {
+                // 文件聚合：锚定到选中时间，只列「该时间至今」修改过的文件（与左上角时间线互补，不重复）
+                val anchorFiltered = remember(filtered, anchorTs) {
+                    if (anchorTs < 0) filtered else filtered.filter { it.ts >= anchorTs }
+                }
+                val fileGroups = remember(anchorFiltered) {
+                    anchorFiltered.groupBy { it.path }.map { (path, list) -> path to list.size }
+                }
+                // 时间线与文件分组各自独立滚动，互不带动。
+                ScrollableLazyColumn(Modifier.weight(1f)) {
                     itemsIndexed(filtered, key = { _, e -> "${e.ts}|${e.path}" }) { idx, e ->
                         HistoryTimelineItem(
                             entry = e,
@@ -202,26 +214,20 @@ fun HistoryPage() {
                         )
                     }
                 }
-                GlassDivider(color = BorderSubtle())
-                // 文件聚合：锚定到选中时间，只列「该时间至今」修改过的文件（与左上角时间线互补，不重复）
-                val anchorFiltered = remember(filtered, anchorTs) {
-                    if (anchorTs < 0) filtered else filtered.filter { it.ts >= anchorTs }
+                ScrollableLazyColumn(Modifier.weight(1f)) {
+                stickyHeader(key = "file_groups_header") {
+                    Text(
+                        if (anchorTs < 0) "全部修改的文件 · ${fileGroups.size}"
+                        else "自 ${DateFormats.formatShortDateTime(anchorTs)} 起修改 · ${fileGroups.size} 个文件",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = TextMuted(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
                 }
-                val fileGroups = remember(anchorFiltered) {
-                    anchorFiltered.groupBy { it.path }.map { (path, list) -> path to list.size }
-                }
-                Text(
-                    if (anchorTs < 0) "全部修改的文件 · ${fileGroups.size}"
-                    else "自 ${DateFormats.formatShortDateTime(anchorTs)} 起修改 · ${fileGroups.size} 个文件",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = TextMuted(),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-                LazyColumn(Modifier.weight(0.7f)) {
-                    itemsIndexed(fileGroups, key = { _, group -> group.first }) { _, (path, count) ->
+                itemsIndexed(fileGroups, key = { _, group -> group.first }) { _, (path, count) ->
                         val fname = File(path).name
                         val hit = selected?.path == path
                         Row(
@@ -250,7 +256,7 @@ fun HistoryPage() {
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 "$count 次",
-                                fontSize = 10.5.sp,
+                                fontSize = net.xinkong.furagent.shared.ui.FurUi.CaptionText,
                                 fontFamily = FontFamily.Monospace,
                                 color = TextMuted()
                             )
@@ -296,118 +302,99 @@ fun HistoryPage() {
 
                     if (showRestoreConfirm) {
                         val laterCount = entries.count { it.path == selected.path && it.ts > selected.ts }
-                        AlertDialog(
-                            onDismissRequest = { showRestoreConfirm = false },
-                            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_restore_2")) },
-                            text = {
-                                Text(
-                                    "将把「${selected.path.substringAfterLast('/')}」恢复到「${
-                                        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(selected.ts))
-                                    }」这条修改发生之前的内容。\n" +
-                                    if (laterCount > 0)
-                                        "该文件在此之后还有 $laterCount 次修改，本次回档会覆盖它们（历史保留，可再回档）。\n\n回档前自动备份当前版本，可随时撤销。"
-                                    else
-                                        "\n回档前自动备份当前版本，可随时撤销。"
-                                )
-                            },
-                            confirmButton = {
-                                TextButton(onClick = {
-                                    showRestoreConfirm = false
-                                    scope.launch(Dispatchers.IO) {
-                                        status = net.xinkong.furagent.shared.i18n.Localization.t("ui.restoring")
-                                        val bytes = HistoryStore.readBackup(selected)
-                                        if (bytes == null) {
-                                            status = net.xinkong.furagent.shared.i18n.Localization.t("ui.restore_failed_backup_file_missing")
-                                            return@launch
-                                        }
-                                        try {
-                                            val target = File(selected.path)
-                                            val currentBytes = if (target.exists()) {
-                                                val b = target.readBytes()
-                                                undoTarget = selected.path to b
-                                                b
-                                            } else null
-                                            target.parentFile?.mkdirs()
-                                            target.writeBytes(bytes)
-                                            HistoryStore.recordEdit(
-                                                backupDir, selected.path, "restore",
-                                                currentBytes, bytes, "history_ui",
-                                                sessionId = DesktopTools.CurrentTaskSession.id
-                                            )
-                                            status = "已回档：${selected.path}（可点「撤销回档」恢复，历史已记录）"
-                                            refreshKey++
-                                        } catch (ex: Exception) {
-                                            status = "回档失败：${ex.message}"
-                                        }
+                        ConfirmDialog(
+                            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_restore_2"),
+                            message =
+                                "将把「${selected.path.substringAfterLast('/')}」恢复到「${
+                                    net.xinkong.furagent.shared.util.DateFormats.formatDateTime(selected.ts)
+                                }」这条修改发生之前的内容。\n" +
+                                if (laterCount > 0)
+                                    "该文件在此之后还有 $laterCount 次修改，本次回档会覆盖它们（历史保留，可再回档）。\n\n回档前自动备份当前版本，可随时撤销。"
+                                else
+                                    "\n回档前自动备份当前版本，可随时撤销。",
+                            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_restore_2"),
+                            danger = true,
+                            onConfirm = {
+                                showRestoreConfirm = false
+                                scope.launch(Dispatchers.IO) {
+                                    status = net.xinkong.furagent.shared.i18n.Localization.t("ui.restoring")
+                                    val bytes = HistoryStore.readBackup(selected)
+                                    if (bytes == null) {
+                                        status = net.xinkong.furagent.shared.i18n.Localization.t("ui.restore_failed_backup_file_missing")
+                                        return@launch
                                     }
-                                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_restore_2"), color = AccentColor(), fontWeight = FontWeight.SemiBold) }
+                                    try {
+                                        val target = File(selected.path)
+                                        val currentBytes = if (target.exists()) {
+                                            val b = target.readBytes()
+                                            undoTarget = selected.path to b
+                                            b
+                                        } else null
+                                        target.parentFile?.mkdirs()
+                                        target.writeBytes(bytes)
+                                        HistoryStore.recordEdit(
+                                            backupDir, selected.path, "restore",
+                                            currentBytes, bytes, "history_ui",
+                                            sessionId = DesktopTools.CurrentTaskSession.id
+                                        )
+                                        status = "已回档：${selected.path}（可点「撤销回档」恢复，历史已记录）"
+                                        refreshKey++
+                                    } catch (ex: Exception) {
+                                        status = "回档失败：${ex.message}"
+                                    }
+                                }
                             },
-                            dismissButton = {
-                                TextButton(onClick = { showRestoreConfirm = false }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary()) }
-                            },
-                            shape = RoundedCornerShape(Radius.DIALOG),
-                            containerColor = CardColor()
+                            onDismiss = { showRestoreConfirm = false }
                         )
                     }
                     if (showRestoreAllConfirm) {
                         val restoreFileCount = remember(selected, entries) {
                             entries.filter { it.ts > selected.ts }.map { it.path }.distinct().size
                         }
-                        val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
-                        AlertDialog(
-                            onDismissRequest = { showRestoreAllConfirm = false },
-                            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_full_restore")) },
-                            text = {
-                                Text(
-                                    "将把 $restoreFileCount 个文件回档到 ${
-                                        timeFmt.format(Date(selected.ts))
-                                    } 之前的状态。\n\n该条之后的所有修改记录保留不变（可再回档）。\n回档前自动备份当前版本。"
-                                )
-                            },
-                            confirmButton = {
-                                TextButton(onClick = {
-                                    showRestoreAllConfirm = false
-                                    scope.launch(Dispatchers.IO) {
-                                        status = net.xinkong.furagent.shared.i18n.Localization.t("ui.restoring_all")
-                                        val targetEntries = entries
-                                            .filter { it.ts > selected.ts }
-                                            .groupBy { it.path }
-                                            .mapNotNull { (_, list) -> list.minByOrNull { it.ts } }
-                                        var restored = 0
-                                        var deleted = 0
-                                        targetEntries.forEach { e ->
-                                            try {
-                                                val bytes = HistoryStore.readBackup(e)
-                                                val target = File(e.path)
-                                                val currentBytes = try {
-                                                    if (target.exists()) target.readBytes() else null
-                                                } catch (_: Exception) { null }
-                                                if (bytes != null) {
-                                                    target.parentFile?.mkdirs()
-                                                    target.writeBytes(bytes)
-                                                    restored++
-                                                } else {
-                                                    if (target.exists()) { target.delete(); deleted++ }
-                                                }
-                                                HistoryStore.recordEdit(
-                                                    backupDir, e.path, "restore",
-                                                    currentBytes, bytes, "history_ui_bulk",
-                                                    sessionId = DesktopTools.CurrentTaskSession.id
-                                                )
-                                            } catch (_: Exception) { }
-                                        }
-                                        status = "整体回档完成：恢复 $restored 个文件，删除 $deleted 个文件（历史已记录，可再回档）"
-                                        refreshKey++
+                        ConfirmDialog(
+                            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_full_restore"),
+                            message =
+                                "将把 $restoreFileCount 个文件回档到 ${
+                                    net.xinkong.furagent.shared.util.DateFormats.formatDateTime(selected.ts)
+                                } 之前的状态。\n\n该条之后的所有修改记录保留不变（可再回档）。\n回档前自动备份当前版本。",
+                            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_full_restore_2"),
+                            danger = true,
+                            onConfirm = {
+                                showRestoreAllConfirm = false
+                                scope.launch(Dispatchers.IO) {
+                                    status = net.xinkong.furagent.shared.i18n.Localization.t("ui.restoring_all")
+                                    val targetEntries = entries
+                                        .filter { it.ts > selected.ts }
+                                        .groupBy { it.path }
+                                        .mapNotNull { (_, list) -> list.minByOrNull { it.ts } }
+                                    var restored = 0
+                                    var deleted = 0
+                                    targetEntries.forEach { e ->
+                                        try {
+                                            val bytes = HistoryStore.readBackup(e)
+                                            val target = File(e.path)
+                                            val currentBytes = try {
+                                                if (target.exists()) target.readBytes() else null
+                                            } catch (_: Exception) { null }
+                                            if (bytes != null) {
+                                                target.parentFile?.mkdirs()
+                                                target.writeBytes(bytes)
+                                                restored++
+                                            } else {
+                                                if (target.exists()) { target.delete(); deleted++ }
+                                            }
+                                            HistoryStore.recordEdit(
+                                                backupDir, e.path, "restore",
+                                                currentBytes, bytes, "history_ui_bulk",
+                                                sessionId = DesktopTools.CurrentTaskSession.id
+                                            )
+                                        } catch (_: Exception) { }
                                     }
-                                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.confirm_full_restore_2"), color = AccentColor(), fontWeight = FontWeight.SemiBold) }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = { showRestoreAllConfirm = false }) {
-                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary())
+                                    status = "整体回档完成：恢复 $restored 个文件，删除 $deleted 个文件（历史已记录，可再回档）"
+                                    refreshKey++
                                 }
                             },
-                            shape = RoundedCornerShape(Radius.DIALOG),
-                            containerColor = CardColor()
+                            onDismiss = { showRestoreAllConfirm = false }
                         )
                     }
                 }
@@ -442,18 +429,7 @@ private fun ScopeChip(text: String, active: Boolean, onClick: () -> Unit) {
 }
 
 private fun openFileWithSystem(path: String) {
-    try {
-        val f = File(path)
-        if (!f.exists()) return
-        if (java.awt.Desktop.isDesktopSupported() &&
-            java.awt.Desktop.getDesktop().isSupported(java.awt.Desktop.Action.OPEN)
-        ) {
-            java.awt.Desktop.getDesktop().open(f)
-        } else {
-            ProcessBuilder("rundll32", "url.dll,FileProtocolHandler", f.absolutePath).start()
-        }
-    } catch (_: Exception) {
-    }
+    net.xinkong.furagent.desktop.system.DesktopFileLauncher.open(path)
 }
 
 /** 左栏时间线一条（IntelliJ 两行式：动作描述 + 时间）。 */
@@ -465,11 +441,15 @@ private fun HistoryTimelineItem(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val bg = when {
-        selected -> AccentColor().copy(alpha = 0.14f)
-        hovered -> CardHoverColor()
-        else -> androidx.compose.ui.graphics.Color.Transparent
-    }
+    val bg by animateColorAsState(
+        targetValue = when {
+            selected -> AccentColor().copy(alpha = 0.14f)
+            hovered -> CardHoverColor()
+            else -> androidx.compose.ui.graphics.Color.Transparent
+        },
+        animationSpec = Motion.timed(Motion.QUICK_MS, LocalReducedMotion.current),
+        label = "historyTimelineItemBg"
+    )
     val actionLabel = when (entry.action) {
         "write" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.write")
         "append" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.append")
@@ -586,105 +566,6 @@ private fun ToolAction(icon: androidx.compose.ui.graphics.vector.ImageVector, la
 
 // ============ 双栏 diff ============
 
-/** 对齐后的双栏行：old/new 各自独立行号，kind 决定着色。 */
-// 对齐行定义移入 shared/util/LcsDiff.Row
-private typealias SbsRow = net.xinkong.furagent.shared.util.LcsDiff.Row
-
-/**
- * 旧文本 vs 新文本 → 对齐行。
- * 前缀/后缀裁剪公共行，中段 LCS；乘积超阈值时中段退化为左块+右块。
- */
-private fun alignSideBySide(oldText: String, newText: String): List<SbsRow> {
-    val a = oldText.split('\n')
-    val b = newText.split('\n')
-    var pre = 0
-    while (pre < a.size && pre < b.size && a[pre] == b[pre]) pre++
-    var suf = 0
-    while (suf < a.size - pre && suf < b.size - pre && a[a.size - 1 - suf] == b[b.size - 1 - suf]) suf++
-    val midA = a.subList(pre, a.size - suf)
-    val midB = b.subList(pre, b.size - suf)
-    val out = ArrayList<SbsRow>(maxOf(a.size, b.size))
-    var oldNo = 1
-    var newNo = 1
-    for (i in 0 until pre) out.add(SbsRow(oldNo++, a[i], newNo++, b[i], '='))
-    val n = midA.size
-    val m = midB.size
-    if (n.toLong() * m > 4_000_000L) {
-        for (i in 0 until n) out.add(SbsRow(oldNo++, midA[i], null, null, '-'))
-        for (j in 0 until m) out.add(SbsRow(null, null, newNo++, midB[j], '+'))
-    } else if (n == 0) {
-        for (j in 0 until m) out.add(SbsRow(null, null, newNo++, midB[j], '+'))
-    } else if (m == 0) {
-        for (i in 0 until n) out.add(SbsRow(oldNo++, midA[i], null, null, '-'))
-    } else {
-        val dp = Array(n + 1) { IntArray(m + 1) }
-        for (i in n - 1 downTo 0) {
-            for (j in m - 1 downTo 0) {
-                dp[i][j] = if (midA[i] == midB[j]) dp[i + 1][j + 1] + 1
-                else maxOf(dp[i + 1][j], dp[i][j + 1])
-            }
-        }
-        var i = 0
-        var j = 0
-        while (i < n && j < m) {
-            when {
-                midA[i] == midB[j] -> {
-                    out.add(SbsRow(oldNo++, midA[i], newNo++, midB[j], '='))
-                    i++; j++
-                }
-                dp[i + 1][j] >= dp[i][j + 1] -> {
-                    out.add(SbsRow(oldNo++, midA[i], null, null, '-')); i++
-                }
-                else -> {
-                    out.add(SbsRow(null, null, newNo++, midB[j], '+')); j++
-                }
-            }
-        }
-        while (i < n) { out.add(SbsRow(oldNo++, midA[i], null, null, '-')); i++ }
-        while (j < m) { out.add(SbsRow(null, null, newNo++, midB[j], '+')); j++ }
-    }
-    for (k in 0 until suf) {
-        out.add(SbsRow(oldNo++, a[a.size - suf + k], newNo++, b[b.size - suf + k], '='))
-    }
-    return pairRows(out)
-}
-
-/** 把紧邻的 '-'块 与 '+'块 配对成 '!' 行（左红右绿同行），视觉对齐。 */
-private fun pairRows(rows: List<SbsRow>): List<SbsRow> {
-    if (rows.isEmpty()) return rows
-    val out = ArrayList<SbsRow>(rows.size)
-    var i = 0
-    while (i < rows.size) {
-        val r = rows[i]
-        if (r.kind == '-') {
-            val dels = ArrayList<SbsRow>()
-            while (i < rows.size && rows[i].kind == '-') { dels.add(rows[i]); i++ }
-            val adds = ArrayList<SbsRow>()
-            while (i < rows.size && rows[i].kind == '+') { adds.add(rows[i]); i++ }
-            if (adds.isEmpty()) { out.addAll(dels); continue }
-            val k = maxOf(dels.size, adds.size)
-            for (t in 0 until k) {
-                val d = dels.getOrNull(t)
-                val ad = adds.getOrNull(t)
-                out.add(
-                    when {
-                        d != null && ad != null -> SbsRow(d.oldNo, d.oldText, ad.newNo, ad.newText, '!')
-                        d != null -> d
-                        else -> ad!!
-                    }
-                )
-            }
-        } else if (r.kind == '+') {
-            val adds = ArrayList<SbsRow>()
-            while (i < rows.size && rows[i].kind == '+') { adds.add(rows[i]); i++ }
-            out.addAll(adds)
-        } else {
-            out.add(r); i++
-        }
-    }
-    return out
-}
-
 /** 双栏 diff 主体：列头（在 XX 之前 ←→ 当前）+ 变更导航 + 对齐行渲染。 */
 @Composable
 private fun SideBySideDiff(entry: BackupHelper.BackupEntry, modifier: Modifier = Modifier) {
@@ -788,14 +669,13 @@ private fun SideBySideDiff(entry: BackupHelper.BackupEntry, modifier: Modifier =
         }
 
         // 列头：「在 XX 之前」 ←→ 「当前」
-        val timeFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()) }
         Row(
             Modifier
                 .fillMaxWidth()
                 .background(CardStrongColor())
         ) {
             Text(
-                "在 ${timeFmt.format(Date(entry.ts))} 之前",
+                "在 ${net.xinkong.furagent.shared.util.DateFormats.formatDateTime(entry.ts)} 之前",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = TextSecondary(),
@@ -827,7 +707,7 @@ private fun SideBySideDiff(entry: BackupHelper.BackupEntry, modifier: Modifier =
         }
 
         // 对齐行（单列表 = 天然同步滚动）
-        LazyColumn(Modifier.fillMaxSize(), state = listState) {
+        ScrollableLazyColumn(Modifier.fillMaxSize(), state = listState) {
             items(rows.size) { i ->
                 val r = rows[i]
                 val leftBg = when (r.kind) {

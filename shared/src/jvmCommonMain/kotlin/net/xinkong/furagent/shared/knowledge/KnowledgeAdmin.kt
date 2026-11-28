@@ -4,10 +4,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import net.xinkong.furagent.shared.config.ConfigBundle
-import net.xinkong.furagent.shared.config.ConfigTools
-import net.xinkong.furagent.shared.playbook.ExperienceMiner
-import net.xinkong.furagent.shared.playbook.Playbook
-import net.xinkong.furagent.shared.util.DiaryStore
 import org.json.JSONObject
 import java.io.File
 
@@ -38,6 +34,13 @@ object KnowledgeAdmin {
         val embeddingUsable: Boolean,
         val profileChars: Int,
         val profileAt: Long
+    )
+
+    // UI 后台加载 overview 前的占位：overview() 首次会全量建索引，
+    // 不能留在 remember（UI 线程）里同步跑。占位让下游零改动地先组合。
+    val EMPTY_OVERVIEW: Overview = Overview(
+        chunks = 0, docs = 0, memory = 0, diary = 0, kb = 0, vectors = 0, dims = 0,
+        mode = "bm25", embeddingDesc = "", embeddingUsable = false, profileChars = 0, profileAt = 0L
     )
 
     fun overview(root: File): Overview {
@@ -256,91 +259,6 @@ object KnowledgeAdmin {
 
     // region 经验库（程序性记忆）
 
-    data class PathRow(
-        val id: String,
-        val intent: String,
-        val steps: Int,
-        val failures: Int,
-        val turns: Int,
-        val updatedAt: Long,
-        /** 连续一次跑通次数。 */
-        val successes: Int = 0,
-        /** 已稳到可以固化成工作流（零失败 + 零负分 + 连续达标）。 */
-        val stable: Boolean = false,
-        /** 已经固化过（workflows.json 里存在对应条目）。 */
-        val promoted: Boolean = false,
-    )
-
-    fun playbookEntries(root: File): List<PathRow> = try {
-        val promotedIds = try {
-            net.xinkong.furagent.shared.playbook.PathSkill.promotedIds(root)
-        } catch (_: Exception) {
-            emptySet()
-        }
-        net.xinkong.furagent.shared.playbook.Playbook.list(root)
-            .sortedByDescending { it.updatedAt }
-            .map {
-                PathRow(
-                    id = it.id,
-                    intent = it.intent,
-                    steps = it.steps.size,
-                    failures = it.failures,
-                    turns = it.turns,
-                    updatedAt = it.updatedAt,
-                    successes = it.successes,
-                    stable = it.isStable(),
-                    promoted = it.id.isNotBlank() &&
-                            net.xinkong.furagent.shared.playbook.PathSkill.workflowId(it) in promotedIds,
-                )
-            }
-    } catch (_: Exception) {
-        emptyList()
-    }
-
-    /** 手动触发「路径 → 工作流」固化。 */
-    fun promotePlaybook(root: File): String = try {
-        val added = net.xinkong.furagent.shared.playbook.PathSkill.promote(root)
-        if (added.isEmpty()) "没有可固化的路径（需连续 ${net.xinkong.furagent.shared.playbook.PathSkill.MIN_SUCCESS} 次一次跑通且从未被否定）"
-        else "已固化为工作流：" + added.joinToString("、") { it.name }
-    } catch (e: Exception) {
-        "固化失败：" + (e.message ?: e.javaClass.simpleName)
-    }
-
-    fun playbookDetail(root: File, id: String): String = try {
-        val e = net.xinkong.furagent.shared.playbook.Playbook.list(root)
-            .firstOrNull { it.id == id }
-        if (e == null) "路径不存在" else buildString {
-            appendLine("目标：" + e.intent)
-            appendLine(e.steps.size.toString() + " 步 · " + e.turns + " 轮 · 失败 " + e.failures + " 次")
-            appendLine(
-                "连续一次跑通 " + e.successes + " 次" +
-                        (if (e.penalty > 0) " · 被否定 " + e.penalty + " 次" else "") +
-                        (if (e.isStable()) " · 已稳定" else "")
-            )
-            e.steps.forEachIndexed { i, s ->
-                val mark = if (s.ok) "✓" else "✗ " + s.reason
-                val arg = if (s.digest.isBlank()) "" else "(" + s.digest + ")"
-                appendLine((i + 1).toString() + ". " + s.tool + arg + " " + mark)
-            }
-        }.trim()
-    } catch (e: Exception) {
-        "读取失败：" + (e.message ?: e.javaClass.simpleName)
-    }
-
-    fun removePlaybook(root: File, id: String): String = try {
-        if (net.xinkong.furagent.shared.playbook.Playbook.remove(root, id)) "已删除该路径"
-        else "没有找到该路径"
-    } catch (e: Exception) {
-        "删除失败：" + (e.message ?: e.javaClass.simpleName)
-    }
-
-    fun clearPlaybook(root: File): String = try {
-        net.xinkong.furagent.shared.playbook.Playbook.clear(root)
-        "已清空经验库"
-    } catch (e: Exception) {
-        "清空失败：" + (e.message ?: e.javaClass.simpleName)
-    }
-
     // endregion
 
     // region 记忆治理
@@ -429,78 +347,12 @@ object KnowledgeAdmin {
 
     data class BundleRow(val path: String, val name: String, val bytes: Long, val at: Long)
 
-    fun bundles(root: File, exportsDir: java.io.File? = null): List<BundleRow> = try {
+    fun bundles(root: File, exportsDir: File? = null): List<BundleRow> = try {
         ConfigBundle.listBundles(root, exportsDir).map {
             BundleRow(it.absolutePath, it.name, it.length(), it.lastModified())
         }
     } catch (_: Exception) {
         emptyList()
-    }
-
-    data class ExtraIntegration(
-        val docsBefore: Int,
-        val docsAfter: Int,
-        val docsMerged: Int,
-        val experienceBefore: Int,
-        val experienceAfter: Int,
-        val experiencesAdded: Int,
-        val backupPath: String = ""
-    )
-
-    /**
-     * Extend the one-click integration beyond memory:
-     * - merge exact-duplicate docs (keep the newest, never touch unique content);
-     * - mine reusable experience from recent diaries into the playbook;
-     * - back up docs/playbook before any write so the operation stays reversible.
-     */
-    fun integrateDocsAndExperience(root: File): ExtraIntegration {
-        val docsBefore = try { KnowledgeIndex.readDocs(root).size } catch (_: Exception) { 0 }
-        val experienceBefore = try { Playbook.list(root).size } catch (_: Exception) { 0 }
-        var backupPath = ""
-        try {
-            val dir = File(root, "config_backup/one_click_${System.currentTimeMillis()}")
-            dir.mkdirs()
-            listOf("kb/docs.json", "playbook.json").forEach { rel ->
-                val f = File(root, rel)
-                if (f.isFile) f.copyTo(File(dir, rel.replace('/', '_')), overwrite = true)
-            }
-            backupPath = dir.absolutePath
-        } catch (_: Exception) { }
-
-        var docsMerged = 0
-        try {
-            val docs = KnowledgeIndex.readDocs(root)
-            val keepIds = docs.groupBy {
-                it.title.trim().lowercase() + "\u0000" + it.text.trim().lowercase()
-            }.mapNotNull { group -> group.value.maxByOrNull { it.updatedAt }?.id }.toSet()
-            val dupIds = docs.filterNot { it.id in keepIds }.map { it.id }.toSet()
-            if (dupIds.isNotEmpty()) docsMerged = KnowledgeIndex.removeDocsByIds(root, dupIds)
-        } catch (_: Exception) { }
-
-        var added = 0
-        try {
-            DiaryStore.listDays(root, limit = 30).forEach { day ->
-                if (added >= 20) return@forEach
-                val text = DiaryStore.read(root, date = day.date, days = 1, maxChars = 20_000)
-                ExperienceMiner.mine(text, day.date).take(10).forEach { candidate ->
-                    if (added >= 20) return@forEach
-                    val recorded = Playbook.record(
-                        root,
-                        candidate.intent,
-                        ExperienceMiner.toSteps(candidate),
-                        turns = candidate.steps.size
-                    )
-                    if (recorded != null) added++
-                }
-            }
-        } catch (_: Exception) { }
-
-        val docsAfter = try { KnowledgeIndex.readDocs(root).size } catch (_: Exception) { docsBefore }
-        val experienceAfter = try { Playbook.list(root).size } catch (_: Exception) { experienceBefore }
-        return ExtraIntegration(
-            docsBefore, docsAfter, docsMerged,
-            experienceBefore, experienceAfter, added, backupPath
-        )
     }
 
     fun exportBundle(paths: ConfigBundle.Paths, device: String, sections: Set<String>): String = try {
@@ -522,24 +374,6 @@ object KnowledgeAdmin {
         ConfigBundle.import(paths, File(path), confirm, merge = true).render()
     } catch (e: Exception) {
         "导入失败：${e.message ?: e.javaClass.simpleName}"
-    }
-
-    /** 通过 config_sync 工具执行，保证面板与 AI 走同一条逻辑。 */
-    fun syncOp(
-        paths: ConfigBundle.Paths,
-        device: String,
-        op: String,
-        path: String = "",
-        confirm: Boolean = false
-    ): String {
-        val args = JSONObject().apply {
-            put("op", op)
-            if (path.isNotBlank()) put("path", path)
-            if (confirm) put("confirm", true)
-        }
-        val r = ConfigTools.execute("config_sync", args, paths, device)
-            ?: return "配置同步工具不可用"
-        return if (r.success) r.output else "失败：${r.output}"
     }
 
     // endregion

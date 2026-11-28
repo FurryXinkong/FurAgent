@@ -1,84 +1,100 @@
 package net.xinkong.furagent.shared
 
-import net.xinkong.furagent.shared.SecretCodec.MAX_NESTING
-import java.util.*
+import net.xinkong.furagent.shared.security.DeviceRootKey
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
- * API Key 混淆工具。
+ * API Key / secret 配置的设备绑定加密。
  *
- * 伪装：混淆后格式是 "sk-<base64>"，看起来就像一把正常的 API Key。
- * 强度：XOR + Base64，密钥内置。仅防肉眼，不防有心人。
+ * 格式：sk2:<base64( version | salt[16] | nonce[12] | AES-GCM( MAGIC + 明文 ) )>
+ *  - 密钥 = HMAC-SHA256(设备根密钥, salt)，每次加密使用新的随机 salt/nonce；
+ *  - GCM 同时提供机密性与完整性，篡改会直接解密失败；
+ *  - 历史 sk-<Base64(XOR)> 只在读取时迁移，写回自动升级为 sk2。
  *
- * 反混淆的可靠性：
- *   混淆前的原文前面加了 2 字节魔术标记 [0x01, 0x02]，
- *   反混淆时只有魔术标记匹配才认为是混淆数据，否则原样返回（兼容明文 sk-xxx）。
+ * [obfuscate] 幂等：输入若已是密文（含历史多层嵌套）先解到明文再只包一层；
+ * 密文存在但当前设备解不开时**原样返回**，绝不重复包壳——重复包壳会让密钥
+ * 越存越长、最终永远解不开，这正是 API Key 被"重复加密"的根因。
  *
- * 幂等性（重要）：
- *   obfuscate 会先把输入解到明文再只包一层；deobfuscate 会循环解开多层嵌套。
- *   这样即使上层误把混淆串当明文反复写入，也不会 51 → 459 越滚越长，
- *   已经坏掉的历史配置也能在读取时自动还原。
+ * 读取方必须用 [decryptOrNull]：封印串解不开时返回 null，避免把密文当明文
+ * 发给服务端（表现为 401 invalid api key）。
  */
 object SecretCodec {
-
-    private const val KEY = "heywhyulookme"
-    private const val PREFIX = "sk-"
+    private const val PREFIX = "sk2:"
+    private const val LEGACY_PREFIX = "sk-"
+    private const val VERSION: Byte = 2
     private val MAGIC = byteArrayOf(0x01, 0x02)
-    /** 历史坏数据最多允许嵌套多少层，循环解密时用它兜底防死循环。 */
+    private const val SALT_LEN = 16
+    private const val NONCE_LEN = 12
+    private const val TAG_BITS = 128
     private const val MAX_NESTING = 12
+    private const val LEGACY_KEY = "heywhyulookme"
+    private val random = SecureRandom()
 
-    /**
-     * 幂等混淆：输入若已经是混淆串（包括历史遗留的多层嵌套），
-     * 先还原成明文，再只加密一层。
-     *
-     * 这道归一化是「每保存一次配置就把值再包一层」的根本修复：
-     * 上层偶尔会把磁盘上的混淆串当成明文传回来（脚本元数据解析失败、
-     * UI 留空保留原值、AI 误写配置文件……），旧实现无条件再包一层，
-     * 值越滚越长，脚本最终拿到的始终是密文。
-     */
     fun obfuscate(plain: String): String {
         if (plain.isBlank()) return ""
-        // 先解到明文：对明文是 no-op，对密文（含多层）是还原。
-        val body = deobfuscate(plain).toByteArray(Charsets.UTF_8)
+        // 解不开的封印串原样保留：再包一层只会让嵌套越来越深，永远解不开。
+        val body = (decryptOrNull(plain) ?: return plain).toByteArray(Charsets.UTF_8)
         return try {
-            val key = KEY.toByteArray(Charsets.UTF_8)
+            val salt = ByteArray(SALT_LEN).also { random.nextBytes(it) }
+            val nonce = ByteArray(NONCE_LEN).also { random.nextBytes(it) }
             val data = ByteArray(MAGIC.size + body.size)
             System.arraycopy(MAGIC, 0, data, 0, MAGIC.size)
             System.arraycopy(body, 0, data, MAGIC.size, body.size)
-            val out = ByteArray(data.size)
-            for (i in data.indices) {
-                out[i] = (data[i].toInt() xor key[i % key.size].toInt()).toByte()
-            }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, dataKey(salt), GCMParameterSpec(TAG_BITS, nonce))
+            val encrypted = cipher.doFinal(data)
+            val out = ByteArray(1 + salt.size + nonce.size + encrypted.size)
+            out[0] = VERSION
+            System.arraycopy(salt, 0, out, 1, salt.size)
+            System.arraycopy(nonce, 0, out, 1 + salt.size, nonce.size)
+            System.arraycopy(encrypted, 0, out, 1 + salt.size + nonce.size, encrypted.size)
             PREFIX + Base64.getEncoder().encodeToString(out)
         } catch (_: Exception) {
             ""
         }
     }
 
-    /** 只解一层；不是本工具产出的混淆串则原样返回（对明文幂等）。 */
     private fun deobfuscateOnce(encoded: String): String {
         if (encoded.isBlank()) return encoded
-        if (!encoded.startsWith(PREFIX)) return encoded
-        return try {
-            val payload = encoded.removePrefix(PREFIX)
-            val data = Base64.getDecoder().decode(payload)
-            if (data.size < MAGIC.size) return encoded
-            val key = KEY.toByteArray(Charsets.UTF_8)
-            val out = ByteArray(data.size)
-            for (i in data.indices) {
-                out[i] = (data[i].toInt() xor key[i % key.size].toInt()).toByte()
+        if (encoded.startsWith(PREFIX)) {
+            return try {
+                val data = Base64.getDecoder().decode(encoded.removePrefix(PREFIX))
+                if (data.size < 1 + SALT_LEN + NONCE_LEN + TAG_BITS / 8 + MAGIC.size || data[0] != VERSION) {
+                    return encoded
+                }
+                val salt = data.copyOfRange(1, 1 + SALT_LEN)
+                val nonce = data.copyOfRange(1 + SALT_LEN, 1 + SALT_LEN + NONCE_LEN)
+                val encrypted = data.copyOfRange(1 + SALT_LEN + NONCE_LEN, data.size)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, dataKey(salt), GCMParameterSpec(TAG_BITS, nonce))
+                val out = cipher.doFinal(encrypted)
+                if (out.size < MAGIC.size || out[0] != MAGIC[0] || out[1] != MAGIC[1]) return encoded
+                String(out, MAGIC.size, out.size - MAGIC.size, Charsets.UTF_8)
+            } catch (_: Exception) {
+                encoded
             }
-            if (out[0] != MAGIC[0] || out[1] != MAGIC[1]) return encoded
-            String(out, MAGIC.size, out.size - MAGIC.size, Charsets.UTF_8)
-        } catch (_: Exception) {
-            encoded
         }
+        if (encoded.startsWith(LEGACY_PREFIX)) {
+            return try {
+                val data = Base64.getDecoder().decode(encoded.removePrefix(LEGACY_PREFIX))
+                val key = LEGACY_KEY.toByteArray(Charsets.UTF_8)
+                if (data.size < MAGIC.size) return encoded
+                val out = ByteArray(data.size)
+                for (i in data.indices) out[i] = (data[i].toInt() xor key[i % key.size].toInt()).toByte()
+                if (out[0] != MAGIC[0] || out[1] != MAGIC[1]) return encoded
+                String(out, MAGIC.size, out.size - MAGIC.size, Charsets.UTF_8)
+            } catch (_: Exception) {
+                encoded
+            }
+        }
+        return encoded
     }
 
-    /**
-     * 解密到明文。循环解开历史遗留的多层嵌套（最多 [MAX_NESTING] 层），
-     * 因此已经坏掉的 sk-<多层混淆> 配置无需手动清空即可自动恢复。
-     * 普通明文解不动，原样返回，所以对所有配置值统一调用都是安全的。
-     */
     fun deobfuscate(encoded: String): String {
         if (encoded.isBlank()) return ""
         var cur = encoded
@@ -90,6 +106,35 @@ object SecretCodec {
         return cur
     }
 
-    /** 是否是本工具产出的混淆串（诊断 / 日志用）。 */
-    fun isObfuscated(s: String): Boolean = deobfuscateOnce(s) != s
+    /**
+     * 是否是一段封印串。
+     *  - sk2: 前缀无条件算封印（新版格式，真实明文 Key 不会以它开头）；
+     *  - sk- 与真实 API Key 前缀相同，只有当 legacy XOR 解码成功、magic 匹配时才算封印。
+     */
+    fun isSealed(s: String): Boolean =
+        s.startsWith(PREFIX) || (s.startsWith(LEGACY_PREFIX) && deobfuscateOnce(s) != s)
+
+    /** 是封印串，但当前设备密钥解不开（设备密钥漂移 / 数据损坏）。 */
+    fun isUndecryptable(s: String): Boolean = s.startsWith(PREFIX) && decryptOrNull(s) == null
+
+    /**
+     * 解密成明文。
+     *  - 非封印串（明文）原样返回，保持幂等；
+     *  - 封印串能解开 → 返回明文；
+     *  - 封印串解不开 → 返回 null，调用方必须置空并提示用户重新输入。
+     */
+    fun decryptOrNull(encoded: String): String? {
+        if (encoded.isBlank()) return ""
+        if (!isSealed(encoded)) return encoded
+        val decoded = deobfuscate(encoded)
+        return if (isSealed(decoded)) null else decoded
+    }
+
+    fun isObfuscated(s: String): Boolean = isSealed(s)
+
+    private fun dataKey(salt: ByteArray): SecretKeySpec {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(DeviceRootKey.current(), "HmacSHA256"))
+        return SecretKeySpec(mac.doFinal(salt), "AES")
+    }
 }

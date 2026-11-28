@@ -1,6 +1,16 @@
 package net.xinkong.furagent.desktop.ui
 
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.shared.ui.furAnimateItem
+import net.xinkong.furagent.desktop.system.DesktopFileLauncher
+
+import net.xinkong.furagent.desktop.system.DesktopPlatform
+
 import androidx.compose.animation.*
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -37,8 +47,10 @@ import net.xinkong.furagent.desktop.bridge.DesktopNotificationManager
 import net.xinkong.furagent.desktop.data.getAllKnownFolders
 import net.xinkong.furagent.desktop.tools.DesktopTools
 import net.xinkong.furagent.desktop.tools.PhoneTools
-import net.xinkong.furagent.desktop.ui.theme.Radius
-import net.xinkong.furagent.desktop.ui.theme.Spacing
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.Spacing
+import net.xinkong.furagent.shared.ui.KnowledgeNavItem
+import net.xinkong.furagent.shared.ui.KnowledgeNavGroupTitle
 import net.xinkong.furagent.shared.EndpointId
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.util.formatFileSize
@@ -151,7 +163,7 @@ fun StatusPage() {
                 else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.start_failed")
             }
             val sub = if (restartCountdown > 0)
-                "距离自动重启：$restartCountdown 秒"
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.restart_countdown", restartCountdown)
             else net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_restart_stopped")
             Triple(msg, ErrorColor(), sub)
         }
@@ -167,7 +179,6 @@ fun StatusPage() {
     var sortMode by remember { mutableStateOf("name") }
     var sortAsc by remember { mutableStateOf(true) }
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var contextMenuFor by remember { mutableStateOf<String?>(null) }
     var renamingEntry by remember { mutableStateOf<LocalFileEntry?>(null) }
     var deletingEntry by remember { mutableStateOf<LocalFileEntry?>(null) }
     // 内置带行号文本阅读器：文本文件不再一律丢给系统默认程序打开
@@ -232,16 +243,8 @@ fun StatusPage() {
             textViewerPath = entry.path
             return
         }
-        try {
-            val os = System.getProperty("os.name").lowercase()
-            val cmd = when {
-                os.contains("win") -> arrayOf("rundll32", "url.dll,FileProtocolHandler", entry.path)
-                os.contains("mac") -> arrayOf("open", entry.path)
-                else -> arrayOf("xdg-open", entry.path)
-            }
-            ProcessBuilder(*cmd).start()
-        } catch (e: Exception) {
-            ToastBus.error("打开文件失败：${e.message ?: "未知错误"}")
+        DesktopFileLauncher.open(entry.path).onFailure {
+            ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.open_file_failed", it.message ?: ""))
         }
     }
 
@@ -252,7 +255,7 @@ fun StatusPage() {
             return
         }
         scope.launch {
-            ToastBus.info("正在发送 ${file.name}…")
+            ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.sending_file", file.name))
             val result = PhoneTools.uploadFileToClient(clientId, file, "")
             if (result.first) ToastBus.info(result.second)
             else ToastBus.error(result.second)
@@ -265,7 +268,7 @@ fun StatusPage() {
             subtitle = net.xinkong.furagent.shared.i18n.Localization.t("status.subtitle")
         )
 
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().weight(1f)) {
             LazyColumn(
                 Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
@@ -348,6 +351,18 @@ fun StatusPage() {
                                         color = AccentColor()
                                     )
                                 }
+                                Column {
+                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.pair_code"), fontSize = 11.sp, color = TextMuted())
+                                    Spacer(Modifier.height(4.dp))
+                                    val code = net.xinkong.furagent.desktop.bridge.HttpFileServer.getPairCode()
+                                    Text(
+                                        if (code.length == 6) code else "------",
+                                        fontSize = 16.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Medium,
+                                        color = AccentColor()
+                                    )
+                                }
                             }
                         }
                     }
@@ -392,11 +407,7 @@ fun StatusPage() {
                 } else {
                     items(clients, key = { it.id }) { c ->
                         Box(
-                            Modifier.animateItem(
-                                fadeInSpec = tween(220),
-                                placementSpec = tween(260),
-                                fadeOutSpec = tween(160)
-                            )
+                            furAnimateItem()
                         ) {
                             DeviceCard(
                                 client = c,
@@ -404,7 +415,17 @@ fun StatusPage() {
                                 onToggleExpand = {
                                     expandedDeviceId = if (expandedDeviceId == c.id) null else c.id
                                 },
-                                onInfo = { msg -> ToastBus.info(msg) }
+                                onInfo = { msg -> ToastBus.info(msg) },
+                                onMirror = if (c.endpoint == EndpointId.PHONE) { profile ->
+                                    scope.launch {
+                                        val r = net.xinkong.furagent.desktop.tools.ScrcpyTools.mirrorByClient(c.id, profile = profile)
+                                        if (r.success) {
+                                            ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.mirror_started", r.output.take(80)))
+                                        } else {
+                                            ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.mirror_failed", r.output.take(80)))
+                                        }
+                                    }
+                                } else null
                             )
                         }
                     }
@@ -427,13 +448,13 @@ fun StatusPage() {
                         AnimatedVisibility(
                             visible = localFilesExpanded,
                             enter = expandVertically(
-                                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                                animationSpec = furSpec(Motion.SLOW_MS),
                                 expandFrom = Alignment.Top
-                            ) + fadeIn(tween(200)),
+                            ) + fadeIn(furSpec(Motion.NORMAL_MS)),
                             exit = shrinkVertically(
-                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                animationSpec = furSpec(Motion.NORMAL_MS),
                                 shrinkTowards = Alignment.Top
-                            ) + fadeOut(tween(150))
+                            ) + fadeOut(furSpec(Motion.QUICK_MS))
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
@@ -476,19 +497,18 @@ fun StatusPage() {
                                         SecondaryButton(text = when (sortMode) {
                                             "size" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.by_size"); "time" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.by_time"); else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.by_name")
                                         } + if (sortAsc) " ↑" else " ↓") { sortOpen = true }
-                                        DropdownMenu(
+                                        CompactContextMenu(
                                             expanded = sortOpen,
-                                            onDismissRequest = { sortOpen = false },
-                                            containerColor = CardColor()
+                                            onDismiss = { sortOpen = false }
                                         ) {
                                             listOf("name" to net.xinkong.furagent.shared.i18n.Localization.t("ui.by_name"), "size" to net.xinkong.furagent.shared.i18n.Localization.t("ui.by_size"), "time" to net.xinkong.furagent.shared.i18n.Localization.t("ui.by_time")).forEach { (k, l) ->
-                                                DropdownMenuItem(
-                                                    text = { Text(l, fontSize = 13.sp, color = TextPrimary()) },
-                                                    onClick = {
-                                                        if (sortMode == k) sortAsc = !sortAsc else { sortMode = k; sortAsc = true }
-                                                        sortOpen = false
-                                                    }
-                                                )
+                                                Item(
+                                                    label = l,
+                                                    selected = sortMode == k
+                                                ) {
+                                                    if (sortMode == k) sortAsc = !sortAsc else { sortMode = k; sortAsc = true }
+                                                    sortOpen = false
+                                                }
                                             }
                                         }
                                     }
@@ -500,14 +520,14 @@ fun StatusPage() {
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
-                                            "已选中 ${selectedPaths.size} 项",
+                                            net.xinkong.furagent.shared.i18n.Localization.t("ui.selected_count", selectedPaths.size),
                                             fontSize = 12.sp,
                                             color = AccentColor(),
                                             modifier = Modifier.weight(1f)
                                         )
                                         SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_path")) {
                                             SafeClipboard.setText(selectedPaths.joinToString("\n"))
-                                            ToastBus.info("已复制 ${selectedPaths.size} 条路径")
+                                            ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.copied_paths", selectedPaths.size))
                                         }
                                         DangerButton(text = net.xinkong.furagent.shared.i18n.Localization.t("common.delete")) {
                                             val paths = selectedPaths.toList()
@@ -573,12 +593,11 @@ fun StatusPage() {
                                             verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
                                             items(entries, key = { it.path }) { entry ->
+                                                val fileMenu = rememberContextMenuState()
                                                 Box(
-                                                    Modifier.animateItem(
-                                                        fadeInSpec = tween(180),
-                                                        placementSpec = tween(220),
-                                                        fadeOutSpec = tween(140)
-                                                    )
+                                                    furAnimateItem()
+                                                        .then(fileMenu.rightClick(entry.path))
+                                                        .then(fileMenu.anchor())
                                                 ) {
                                                     val selected = entry.path in selectedPaths
                                                     LocalFileRow(
@@ -590,71 +609,74 @@ fun StatusPage() {
                                                         },
                                                         onOpen = {
                                                             if (entry.isDirectory) currentPath = entry.path else openFile(entry)
-                                                        },
-                                                        onRightClick = { contextMenuFor = entry.path }
+                                                        }
                                                     )
                                                 }
 
-                                                if (contextMenuFor == entry.path) {
-                                                    var menuOpen by remember { mutableStateOf(true) }
-                                                    DropdownMenu(
-                                                        expanded = menuOpen,
-                                                        onDismissRequest = { menuOpen = false; contextMenuFor = null },
-                                                        containerColor = CardColor()
+                                                CompactContextMenu(
+                                                    expanded = fileMenu.expanded,
+                                                    onDismiss = { fileMenu.dismiss() },
+                                                    offset = fileMenu.position.offset
+                                                ) {
+                                                    Item(
+                                                        label = net.xinkong.furagent.shared.i18n.Localization.t("ui.open"),
+                                                        icon = Icons.Default.Description
                                                     ) {
-                                                        DropdownMenuItem(
-                                                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.open"), fontSize = 13.sp) },
-                                                            onClick = {
-                                                                menuOpen = false; contextMenuFor = null
-                                                                if (entry.isDirectory) currentPath = entry.path else openFile(entry)
-                                                            }
-                                                        )
-                                                        if (!entry.isDirectory) {
-                                                            DropdownMenuItem(
-                                                                text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.send_to_device"), fontSize = 13.sp, color = AccentColor()) },
-                                                                onClick = {
-                                                                    menuOpen = false; contextMenuFor = null
-                                                                    pendingSendPath = entry.path
-                                                                }
-                                                            )
+                                                        fileMenu.dismiss()
+                                                        if (entry.isDirectory) currentPath = entry.path else openFile(entry)
+                                                    }
+                                                    if (!entry.isDirectory) {
+                                                        Item(
+                                                            label = net.xinkong.furagent.shared.i18n.Localization.t("ui.send_to_device"),
+                                                            icon = Icons.Default.Share,
+                                                            selected = true
+                                                        ) {
+                                                            fileMenu.dismiss()
+                                                            pendingSendPath = entry.path
                                                         }
-                                                        DropdownMenuItem(
-                                                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_path"), fontSize = 13.sp) },
-                                                            onClick = {
-                                                                menuOpen = false; contextMenuFor = null
-                                                                SafeClipboard.setText(entry.path)
-                                                                ToastBus.info("已复制：${entry.path}")
-                                                            }
-                                                        )
-                                                        if (entry.isDirectory) {
-                                                            DropdownMenuItem(
-                                                                text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.open_terminal_here"), fontSize = 13.sp) },
-                                                                onClick = {
-                                                                    menuOpen = false; contextMenuFor = null
-                                                                    try {
-                                                                        val os = System.getProperty("os.name").lowercase()
-                                                                        val cmd = when {
-                                                                            os.contains("win") -> arrayOf("cmd.exe", "/c", "start", "cmd.exe", "/k", "cd", "/d", entry.path)
-                                                                            os.contains("mac") -> arrayOf("open", "-a", "Terminal", entry.path)
-                                                                            else -> arrayOf("x-terminal-emulator", "--working-directory", entry.path)
-                                                                        }
-                                                                        ProcessBuilder(*cmd).start()
-                                                                    } catch (e: Exception) {
-                                                                        ToastBus.error("打开终端失败：${e.message}")
-                                                                    }
+                                                    }
+                                                    Item(
+                                                        label = net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_path"),
+                                                        icon = Icons.Default.ContentCopy
+                                                    ) {
+                                                        fileMenu.dismiss()
+                                                        SafeClipboard.setText(entry.path)
+                                                        ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.copied_to_clipboard", entry.path))
+                                                    }
+                                                    if (entry.isDirectory) {
+                                                        Item(
+                                                            label = net.xinkong.furagent.shared.i18n.Localization.t("ui.open_terminal_here"),
+                                                            icon = Icons.Default.Terminal
+                                                        ) {
+                                                            fileMenu.dismiss()
+                                                            try {
+                                                                val os = DesktopPlatform.nameLower
+                                                                val cmd = when {
+                                                                    os.contains("win") -> arrayOf("cmd.exe", "/c", "start", "cmd.exe", "/k", "cd", "/d", entry.path)
+                                                                    os.contains("mac") -> arrayOf("open", "-a", "Terminal", entry.path)
+                                                                    else -> arrayOf("x-terminal-emulator", "--working-directory", entry.path)
                                                                 }
-                                                            )
+                                                                ProcessBuilder(*cmd).start()
+                                                            } catch (e: Exception) {
+                                                                ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.open_terminal_failed", e.message ?: ""))
+                                                            }
                                                         }
-                                                        DropdownMenuItem(
-                                                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.rename"), fontSize = 13.sp) },
-                                                            onClick = { menuOpen = false; contextMenuFor = null; renamingEntry = entry }
-                                                        )
-                                                        DropdownMenuItem(
-                                                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), fontSize = 13.sp, color = ErrorColor()) },
-                                                            onClick = { menuOpen = false; contextMenuFor = null; deletingEntry = entry }
-                                                        )
+                                                    }
+                                                    Item(
+                                                        label = net.xinkong.furagent.shared.i18n.Localization.t("ui.rename"),
+                                                        icon = Icons.Default.Edit
+                                                    ) {
+                                                        fileMenu.dismiss(); renamingEntry = entry
+                                                    }
+                                                    Item(
+                                                        label = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
+                                                        icon = Icons.Default.Delete,
+                                                        danger = true
+                                                    ) {
+                                                        fileMenu.dismiss(); deletingEntry = entry
                                                     }
                                                 }
+
                                             }
                                         }
                                     }
@@ -678,10 +700,10 @@ fun StatusPage() {
                     val oldFile = File(entry.path)
                     val newFile = File(oldFile.parentFile, newName)
                     if (newFile.exists()) {
-                        ToastBus.warn("目标已存在：$newName")
+                        ToastBus.warn(net.xinkong.furagent.shared.i18n.Localization.t("ui.target_exists", newName))
                     } else {
                         val ok = oldFile.renameTo(newFile)
-                        if (ok) ToastBus.info("已重命名为 $newName")
+                        if (ok) ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.renamed_to", newName))
                         else ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.rename_failed"))
                     }
                 } catch (e: Exception) {
@@ -717,7 +739,7 @@ fun StatusPage() {
     pendingSendPath?.let { path ->
         val file = File(path)
         Box {
-            DropdownMenu(
+            net.xinkong.furagent.shared.ui.CompactDropdownMenu(
                 expanded = true,
                 onDismissRequest = { pendingSendPath = null }
             ) {
@@ -731,7 +753,7 @@ fun StatusPage() {
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
                 } else {
                     clients.forEach { c ->
-                        DropdownMenuItem(
+                        net.xinkong.furagent.shared.ui.CompactDropdownMenuItem(
                             text = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
@@ -800,7 +822,7 @@ fun InputDialog(
         },
         confirmButton = {
             TextButton(onClick = { if (text.isNotBlank()) onConfirm(text.trim()) }) {
-                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.ok"))
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("common.confirm"))
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) } }
@@ -882,7 +904,7 @@ private fun LocalFilesHeader(expanded: Boolean, fileCount: Int?, onToggle: () ->
     val hovered by interaction.collectIsHoveredAsState()
     val bg by animateColorAsState(
         if (hovered) CardHoverColor() else CardColor(),
-        tween(140), label = "localFilesHeaderBg"
+        furSpec(Motion.QUICK_MS), label = "localFilesHeaderBg"
     )
 
     Box(
@@ -918,7 +940,7 @@ private fun LocalFilesHeader(expanded: Boolean, fileCount: Int?, onToggle: () ->
             }
             val rotation by animateFloatAsState(
                 targetValue = if (expanded) 180f else 0f,
-                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                animationSpec = furSpec(Motion.NORMAL_MS),
                 label = "localFilesArrow"
             )
             Icon(
@@ -941,7 +963,6 @@ private fun LocalFileRow(
     selected: Boolean,
     onSelect: () -> Unit,
     onOpen: () -> Unit,
-    onRightClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -951,7 +972,7 @@ private fun LocalFileRow(
             hovered -> CardHoverColor()
             else -> Color.Transparent
         },
-        animationSpec = tween(120),
+        animationSpec = furSpec(Motion.QUICK_MS),
         label = "localFileRowBg"
     )
 
@@ -968,10 +989,6 @@ private fun LocalFileRow(
                         val event = awaitPointerEvent()
                         if (event.type == PointerEventType.Press) {
                             val isRight = try { event.buttons.isSecondaryPressed } catch (_: Throwable) { false }
-                            if (isRight) {
-                                onRightClick()
-                                continue
-                            }
                             val now = System.currentTimeMillis()
                             val last = lastClickTimes[entry.path] ?: 0L
                             if (now - last < 380) {

@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,10 +22,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import net.xinkong.furagent.shared.CompactionPolicy
 import net.xinkong.furagent.shared.ContextTraceStore
 import net.xinkong.furagent.shared.ContextUsage
+import net.xinkong.furagent.shared.ContextUsageStore
 import net.xinkong.furagent.shared.formatPercent
 import net.xinkong.furagent.shared.formatTokenCount
+import net.xinkong.furagent.shared.ui.components.FurClickableSurface
 
 /**
  * 上下文用量面板（参考 WorkBuddy 的「上下文用量」弹层）。
@@ -44,6 +49,8 @@ fun ContextUsagePanelContent(
     usage: ContextUsage,
     budgetK: Int,
     onBudgetChange: (Int) -> Unit,
+    compactRatioPercent: Int,
+    onCompactRatioChange: (Int) -> Unit,
     onCompactNow: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -53,11 +60,13 @@ fun ContextUsagePanelContent(
         Part(net.xinkong.furagent.shared.i18n.Localization.t("ui.tools_sub_agents"), usage.toolsTokens, C_TOOLS),
         Part(net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_messages"), usage.messagesTokens, C_MESSAGES),
         Part(net.xinkong.furagent.shared.i18n.Localization.t("ui.connectors_mcp"), usage.connectorTokens, C_CONNECTOR),
-        Part(net.xinkong.furagent.shared.i18n.Localization.t("ui.skills"), usage.skillTokens, C_SKILL)
+        Part(net.xinkong.furagent.shared.i18n.Localization.t("ui.custom_scripts"), usage.skillTokens, C_SKILL)
     )
     val track = MaterialTheme.colorScheme.surfaceVariant
     val onSurface = MaterialTheme.colorScheme.onSurface
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    // 整块面板只订阅一次 trace：折叠明细区与「最近压缩摘要」共用，避免重复重组。
+    val trace by ContextTraceStore.state.collectAsState()
 
     Column(
         modifier = modifier
@@ -165,8 +174,11 @@ fun ContextUsagePanelContent(
         // 这里统一展示有效预算：0 时按默认窗口显示，拖动后写入具体值。
         val effectiveK = if (budgetK > 0) budgetK else 128
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val level = net.xinkong.furagent.shared.i18n.Localization.t(
+                ContextUsage.levelKey(usage.ratio, compactRatioPercent / 100f)
+            )
             Text(
-                net.xinkong.furagent.shared.i18n.Localization.t("ui.ctx_budget_context", effectiveK, usage.level),
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.ctx_budget_context", effectiveK, level),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = onSurface
@@ -180,6 +192,28 @@ fun ContextUsagePanelContent(
         )
         Text(
             net.xinkong.furagent.shared.i18n.Localization.t("ui.drag_to_adjust_the_context_token_limit_the_closer_to_the_lim"),
+            fontSize = 11.sp,
+            color = muted
+        )
+
+        // 压缩触发比例：用户真正能设定的压缩时机（50%~95%）。
+        Spacer(Modifier.height(12.dp))
+        Text(
+            net.xinkong.furagent.shared.i18n.Localization.t(
+                "ui.ctx_compact_ratio", compactRatioPercent
+            ),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = onSurface
+        )
+        Slider(
+            value = compactRatioPercent.toFloat().coerceIn(50f, 95f),
+            onValueChange = { onCompactRatioChange(it.toInt()) },
+            valueRange = 50f..95f,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.ctx_compact_ratio_hint"),
             fontSize = 11.sp,
             color = muted
         )
@@ -208,7 +242,6 @@ fun ContextUsagePanelContent(
         // 之前面板只有估算分段，用户看到「已用 60%」却不知道是哪来的；
         // 这里把本轮注入了哪些段、丢弃了什么、用了哪些工具、服务端实际报了多少
         // token 全部展开。trace 由双端 Agent 埋点，经 ContextTraceStore 推送。
-        val trace by ContextTraceStore.state.collectAsState()
         Spacer(Modifier.height(14.dp))
         Box(
             Modifier.fillMaxWidth().height(1.dp)
@@ -288,66 +321,56 @@ fun ContextUsagePanelContent(
                 Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.ctx_dropped", d), fontSize = 11.sp, color = C_MESSAGES)
             }
         }
-        // 最近一次压缩的完整记录：能看到「压成了什么」，而不是只知道「压过了」。
-        // 这是判断有没有把关键事实压丢的唯一入口，所以默认折叠、点开看全文。
-        trace.compaction?.let { c ->
-            Spacer(Modifier.height(8.dp))
-            var expanded by remember(c.atMillis) { mutableStateOf(false) }
-            Row(
-                Modifier.fillMaxWidth().clickable { expanded = !expanded },
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    net.xinkong.furagent.shared.i18n.Localization.t("ui.ctx_recent_compaction", c.sourceLabel, c.triggerLabel, c.savedChars),
-                    fontSize = 11.sp,
-                    color = C_TOOLS
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand_summary"),
-                    fontSize = 11.sp,
-                    color = muted
-                )
-            }
-            if (expanded) {
-                Text(
-                    c.summary.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.only_a_placeholder_was_generated_this_time_no_summary_body") },
-                    fontSize = 10.sp,
-                    color = muted,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp, start = 4.dp, end = 4.dp)
-                        .heightIn(max = 200.dp)
-                )
-            }
-        }
         }
         Spacer(Modifier.height(10.dp))
+        val compacting by ContextUsageStore.compacting.collectAsState()
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (usage.compacted) {
-                Text(
-                    net.xinkong.furagent.shared.i18n.Localization.t("ui.ctx_auto_compacted", formatTokenCount(usage.compactedChars)),
-                    fontSize = 11.sp,
-                    color = C_TOOLS
-                )
-                Spacer(Modifier.weight(1f))
-            } else {
-                Spacer(Modifier.weight(1f))
-            }
+            Spacer(Modifier.weight(1f))
             Box(
                 Modifier
                     .background(
                         MaterialTheme.colorScheme.primaryContainer,
                         RoundedCornerShape(8.dp)
                     )
-                    .clickable { onCompactNow() }
+                    .clickable(enabled = !compacting) { onCompactNow() }
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 Text(
-                    net.xinkong.furagent.shared.i18n.Localization.t("ui.compact_now"),
+                    if (compacting)
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.compacting_context")
+                    else
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.compact_now"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+        }
+
+        // 压缩的显性结果：默认视图直接展示最近一次压缩的摘要正文，
+        // 不再要求用户连点「展开 → 最近压缩 → 展开摘要」三层才能看到。
+        // 摘要是判断"关键事实有没有被压丢"的唯一依据，必须一眼可见。
+        trace.compaction?.let { c ->
+            if (c.summary.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    net.xinkong.furagent.shared.i18n.Localization.t(
+                        "ui.ctx_recent_compaction", c.sourceLabel, c.triggerLabel, c.savedChars
+                    ),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = C_TOOLS
+                )
+                Text(
+                    c.summary,
+                    fontSize = 10.sp,
+                    color = muted,
+                    lineHeight = 14.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 3.dp)
+                        .heightIn(max = 120.dp)
+                        .verticalScroll(rememberScrollState())
                 )
             }
         }
@@ -358,39 +381,47 @@ fun ContextUsagePanelContent(
 @Composable
 fun ContextUsageChip(
     ratio: Float,
+    compactRatio: Float = CompactionPolicy.DEFAULT_RATIO,
     expanded: Boolean,
     onToggle: () -> Unit,
+    onDismiss: () -> Unit,
     panel: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val color = when {
-        ratio >= 0.85f -> Color(0xFFE5484D)
-        ratio >= 0.65f -> C_MESSAGES
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    // 与面板共用同一档位判定：用户把压缩阈值调到 50% 时，胶囊同步变红。
+    val color = when (ContextUsage.levelKey(ratio, compactRatio)) {
+        "ui.ctx_level_near_compaction" -> Color(0xFFE5484D)
+        "ui.ctx_level_ample" -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> C_MESSAGES
     }
     Box(modifier) {
-        Box(
-            modifier = Modifier
-                .background(
-                    MaterialTheme.colorScheme.surfaceVariant,
-                    RoundedCornerShape(14.dp)
-                )
-                .border(1.dp, color.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-                .clickable(onClick = onToggle)
-                .padding(horizontal = 9.dp, vertical = 5.dp),
-            contentAlignment = Alignment.Center
+        // 命中区 ≥48dp（WCAG 2.5.8）+ 裁剪圆角 + 自绘 hover，视觉胶囊居中（诉求 #4）。
+        FurClickableSurface(
+            shape = RoundedCornerShape(14.dp),
+            onClick = onToggle,
+            hoverColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            pressedColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            baseColor = MaterialTheme.colorScheme.surfaceVariant,
+            minHitSize = 48.dp
         ) {
-            Text(
-                formatPercent(ratio),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                color = color
-            )
+            Box(
+                modifier = Modifier
+                    .border(1.dp, color.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    formatPercent(ratio),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = color
+                )
+            }
         }
         // 就近小浮层：和「深度思考」一样锚在输入区，点外部即收起，不遮罩整屏。
-        DropdownMenu(
+        CompactDropdownMenu(
             expanded = expanded,
-            onDismissRequest = onToggle,
+            onDismissRequest = onDismiss,
             modifier = Modifier.widthIn(min = 300.dp, max = 380.dp)
         ) { panel() }
     }

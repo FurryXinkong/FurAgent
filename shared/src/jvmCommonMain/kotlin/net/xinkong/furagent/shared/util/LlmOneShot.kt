@@ -45,6 +45,9 @@ data class OneShotConfig(
 
 object LlmOneShot {
 
+    /** 最近一次调用失败原因：后台任务据此写准诊断提示。并发调用以最后一次为准。 */
+    @Volatile var lastError: String? = null
+
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -64,12 +67,17 @@ object LlmOneShot {
         system: String,
         user: String
     ): String? {
-        if (!cfg.usable) return null
+        lastError = null
+        if (!cfg.usable) {
+            lastError = "model config incomplete: baseUrl / apiKey / model is blank"
+            return null
+        }
         return try {
             runBlockingCall(cfg, system, user)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
+            lastError = "request failed: ${e.message ?: e::class.simpleName}"
             null
         }
     }
@@ -127,7 +135,7 @@ object LlmOneShot {
         // 且这些前置阶段在 repeat 循环之前、没有任何 onThinking，表现为"AI 死了/变瞎子"。
         val call = client.newCall(request)
         val resp = withContext(Dispatchers.IO) {
-            suspendCancellableCoroutine<Response> { cont ->
+            suspendCancellableCoroutine { cont ->
                 cont.invokeOnCancellation { call.cancel() }
                 try {
                     val r = call.execute()
@@ -138,17 +146,28 @@ object LlmOneShot {
             }
         }
         return resp.use { r ->
-            if (!r.isSuccessful) return null
-            val text = withContext(Dispatchers.IO) { r.body.string() }
-            val content = if (isAnthropic) {
-                AnthropicCompat.parseNonStreamResponse(text).first
+            if (!r.isSuccessful) {
+                val err = withContext(Dispatchers.IO) { runCatching { r.body.string() }.getOrDefault("") }
+                lastError = "HTTP ${r.code}: ${err.take(300)}"
+                null
             } else {
-                val msg = JSONObject(text).optJSONArray("choices")
-                    ?.optJSONObject(0)?.optJSONObject("message")
-                val c = msg?.optString("content", "").orEmpty()
-                if (c.isBlank()) msg?.optString("reasoning_content", "").orEmpty() else c
+                val text = withContext(Dispatchers.IO) { r.body.string() }
+                val content = try {
+                    if (isAnthropic) {
+                        AnthropicCompat.parseNonStreamResponse(text).first
+                    } else {
+                        val msg = JSONObject(text).optJSONArray("choices")
+                            ?.optJSONObject(0)?.optJSONObject("message")
+                        val c = msg?.optString("content", "").orEmpty()
+                        c.ifBlank { msg?.optString("reasoning_content", "").orEmpty() }
+                    }
+                } catch (t: Throwable) {
+                    lastError = "bad JSON response: ${t.message ?: t::class.simpleName}; body=${text.take(200)}"
+                    ""
+                }
+                if (content.isBlank()) lastError = "model returned empty content"
+                content.trim().ifBlank { null }
             }
-            content.trim().ifBlank { null }
         }
     }
 }

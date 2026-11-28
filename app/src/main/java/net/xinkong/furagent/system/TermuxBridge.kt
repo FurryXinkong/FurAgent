@@ -379,6 +379,11 @@ object TermuxBridge {
             // 只有连接层失败（服务端刚好退出 / 端口变了）才退回 RUN_COMMAND。
             // 命令本身失败（非 0 退出码、stderr 有内容）必须原样返回，
             // 否则一个 rm 失败会被当成通道故障重试，等于执行两次。
+            // -2 = 403 token 不匹配，是确定性配置错误，不是瞬时通道故障：
+            // 直接返回，不做 invalidate、也不落广播重跑（否则每条命令执行两次）。
+            if (r.code == -2) {
+                return Result(r.code, r.stdout, r.stderr, r.error, r.timedOut)
+            }
             if (r.code < 0 && r.error.isNotBlank() && !r.timedOut) {
                 TermuxHttp.invalidate()
                 invalidateProbe()
@@ -862,7 +867,7 @@ object TermuxBridge {
         }
 
         // 以端口上线为唯一判据
-        kotlinx.coroutines.delay(1_500L)
+        delay(1_500L.milliseconds)
         val online = TermuxHttp.available(context, force = true)
         return if (online) {
             RunAsBootstrapResult(true, "已通过 run-as(uid $uid) 自动拉起 Termux 本地 HTTP 服务，全程无需手动。")
@@ -887,7 +892,7 @@ object TermuxBridge {
         withContext(kotlinx.coroutines.Dispatchers.IO) {
             ShizukuHelper.executeCommand(cmd, timeoutSeconds = 30)
         }
-        kotlinx.coroutines.delay(1_500L)
+        delay(1_500L.milliseconds)
         if (!TermuxHttp.available(context, force = true)) {
             return RunAsBootstrapResult(false, "shell 起服务后 HTTP 未上线")
         }

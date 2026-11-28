@@ -25,7 +25,10 @@ object ShellGuard {
         Regex("""find\b.*\s-exec\b.*\bsh\s+-c"""),
         // 丢弃文件内容
         Regex("""(^|[\s&|;(])mv\b.*\s/dev/null(\s|$)"""),
-        Regex("""(^|[\s&|;(])cp\b\s+/dev/null\b""")
+        Regex("""(^|[\s&|;(])cp\b\s+/dev/null\b"""),
+        // git 不可恢复操作：clean -fd 删除未跟踪文件，reset --hard 丢弃工作区改动。
+        Regex("""(^|[\s&|;(])git\s+clean\b"""),
+        Regex("""(^|[\s&|;(])git\s+reset\s+--hard\b""")
     )
 
     /** 返回命中的危险正则 pattern；安全返回 null。 */

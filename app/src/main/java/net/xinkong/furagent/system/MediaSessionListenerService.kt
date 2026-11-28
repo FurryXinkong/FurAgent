@@ -1,5 +1,7 @@
 package net.xinkong.furagent.system
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -65,7 +67,7 @@ class MediaSessionListenerService : NotificationListenerService() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "MEDIA",
-                "同步活跃通知失败：${e.javaClass.simpleName}: ${e.message}"
+                "同步活跃通知失败：${e.describe}"
             )
         }
     }
@@ -83,7 +85,7 @@ class MediaSessionListenerService : NotificationListenerService() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "MEDIA",
-                "处理通知失败：${e.javaClass.simpleName}: ${e.message}"
+                "处理通知失败：${e.describe}"
             )
         }
     }
@@ -96,7 +98,7 @@ class MediaSessionListenerService : NotificationListenerService() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "MEDIA",
-                "移除通知失败：${e.javaClass.simpleName}: ${e.message}"
+                "移除通知失败：${e.describe}"
             )
         }
     }
@@ -169,7 +171,7 @@ class MediaSessionListenerService : NotificationListenerService() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "NOTIFY",
-                "转发通知到电脑失败：${e.javaClass.simpleName}: ${e.message}"
+                "转发通知到电脑失败：${e.describe}"
             )
         }
     }

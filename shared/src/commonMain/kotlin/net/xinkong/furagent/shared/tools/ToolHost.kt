@@ -96,12 +96,11 @@ interface ToolHost {
     /**
      * 从文件末尾反向读最后 [tailLines] 行，同时返回总行数。
      *
-     * 默认实现退回「数行数 + 从头读」，子类可覆盖成真正的反向读。
      * 返回 null 表示读取失败。
      */
     suspend fun readTailLines(path: String, tailLines: Int): Pair<Int, List<TextLine>>? {
         // 默认实现读两遍文件（textLineCount + readTextLines），对超大文件性能不可接受。
-        // 两端 Host 都必须用 ToolCodeNav.readTailLines 覆盖。
+        // 由 JvmFileToolHost 统一委托 ToolCodeNav.readTailLines。
         // 显式抛异常，避免未来新 Host 忘覆盖而静默退化。
         throw NotImplementedError(
             "ToolHost.readTailLines 必须由宿主实现（默认实现会读两遍文件）。" +

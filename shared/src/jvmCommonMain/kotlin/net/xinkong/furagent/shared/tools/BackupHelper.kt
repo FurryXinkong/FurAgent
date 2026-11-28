@@ -1,5 +1,7 @@
 package net.xinkong.furagent.shared.tools
 
+import net.xinkong.furagent.shared.util.describe
+
 import org.json.JSONObject
 import java.io.File
 
@@ -91,7 +93,7 @@ object BackupHelper {
         } catch (e: Exception) {
             // 文件内容已写入但历史记录失败，用户会以为可回档实际无法回档。
             // 记日志便于排查（不阻断写入本身）。
-            ToolLogger.log("BackupHelper", "备份历史记录写入失败：$originalPath（${e.javaClass.simpleName}: ${e.message}）")
+            ToolLogger.log("BackupHelper", "备份历史记录写入失败：$originalPath（${e.describe}）")
             null
         }
     }

@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.system
 
+import net.xinkong.furagent.shared.util.describe
+
 import java.awt.SystemTray
 import java.awt.TrayIcon
 
@@ -84,7 +86,7 @@ object DesktopNotifier {
             } catch (e: Exception) {
                 DesktopLogger.warn(
                     "Notify",
-                    "初始化系统通知失败（降级为日志）：${e.javaClass.simpleName}: ${e.message}"
+                    "初始化系统通知失败（降级为日志）：${e.describe}"
                 )
                 available = false
             }
@@ -131,7 +133,7 @@ object DesktopNotifier {
         } catch (e: Exception) {
             DesktopLogger.warn(
                 "Notify",
-                "发送系统通知失败：${e.javaClass.simpleName}: ${e.message}"
+                "发送系统通知失败：${e.describe}"
             )
         }
     }

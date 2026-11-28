@@ -1,5 +1,8 @@
 package net.xinkong.furagent.ui.pages
 
+import net.xinkong.furagent.system.ExternalLinks
+import net.xinkong.furagent.ui.Button
+
 import android.Manifest
 import android.content.ComponentName
 import android.content.Context
@@ -42,7 +45,7 @@ import net.xinkong.furagent.system.MediaSessionListenerService
 import net.xinkong.furagent.system.ScreenAccessibilityService
 import net.xinkong.furagent.system.ShizukuHelper
 import net.xinkong.furagent.system.notifyToastLong
-import net.xinkong.furagent.ui.theme.AppRadius
+import net.xinkong.furagent.shared.ui.Radius
 import kotlin.time.Duration.Companion.milliseconds
 
 // 权限引导
@@ -307,7 +310,7 @@ private fun buildSteps(context: Context): List<OnboardingStep> {
                                 // 本应用不打包、不转分发，只跳官方渠道。
                                 val web = Intent(
                                     Intent.ACTION_VIEW,
-                                    "https://github.com/RikkaApps/Shizuku/releases/latest".toUri()
+                                    ExternalLinks.SHIZUKU_RELEASES.toUri()
                                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 ctx.startActivity(web)
                             } catch (_: Exception) { }
@@ -383,7 +386,7 @@ fun OnboardingPermissionsFlow(onFinished: () -> Unit) {
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(AppRadius.DIALOG),
+                shape = RoundedCornerShape(Radius.DIALOG),
                 border = BorderStroke(
                     1.dp,
                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
@@ -480,7 +483,7 @@ fun OnboardingPermissionsFlow(onFinished: () -> Unit) {
                                 }
                             },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(AppRadius.SM)
+                            shape = RoundedCornerShape(Radius.SM)
                         ) {
                             Text(
                                 when (step.type) {
@@ -513,7 +516,7 @@ fun OnboardingGuideDialog(onFinished: () -> Unit) {
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(AppRadius.DIALOG),
+                shape = RoundedCornerShape(Radius.DIALOG),
                 border = BorderStroke(
                     1.dp,
                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
@@ -580,7 +583,7 @@ fun OnboardingGuideDialog(onFinished: () -> Unit) {
                     ) {
                         Button(
                             onClick = onFinished,
-                            shape = RoundedCornerShape(AppRadius.SM)
+                            shape = RoundedCornerShape(Radius.SM)
                         ) {
                             Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.get_started"), fontWeight = FontWeight.SemiBold)
                         }

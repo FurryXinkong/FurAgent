@@ -1,5 +1,7 @@
 package net.xinkong.furagent
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -26,7 +28,7 @@ class TaskReceiver : BroadcastReceiver() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "[定时任务] 转发到执行服务失败：${e.javaClass.simpleName}: ${e.message}"
+                "[定时任务] 转发到执行服务失败：${e.describe}"
             )
         }
     }

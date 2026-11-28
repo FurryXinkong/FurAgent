@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>FurAgent 浏览器桥接 · 管理</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: "Microsoft YaHei", system-ui, sans-serif;
+      --bg: #f5f6f7;
+      --surface: #ffffff;
+      --border: #e4e6ea;
+      --accent-soft: #e9eaed;
+      --text: #1a1d21;
+      --text-2: #6b7280;
+      --text-3: #9ca3af;
+      --danger: #b42318;
+      --radius: 10px;
+      --t: 120ms cubic-bezier(.2,.8,.2,1);
+    }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+           background: var(--bg); color: var(--text); }
+    .card { width: 520px; max-width: calc(100vw - 40px); background: var(--surface);
+            border: 1px solid var(--border); border-radius: var(--radius); padding: 24px; }
+    h1 { font-size: 16px; font-weight: 600; margin: 0 0 10px; }
+    h2 { font-size: 13px; font-weight: 600; margin: 18px 0 8px; }
+    p { font-size: 13px; color: var(--text-2); line-height: 1.6; margin: 0 0 12px; }
+    code { background: var(--accent-soft); border-radius: 4px; padding: 2px 5px;
+           font-size: 12px; color: var(--text); }
+    .session { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 8px 0;
+               font-size: 13px; overflow: hidden; }
+    button { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px;
+             background: var(--surface); color: var(--danger); font-size: 12px; font-weight: 500;
+             cursor: pointer; float: right; transition: background var(--t), border-color var(--t); }
+    button:hover { background: var(--accent-soft); border-color: var(--text-3); }
+    .empty { color: var(--text-3); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>FurAgent 浏览器桥接</h1>
+    <p>这个扩展让 FurAgent 驱动你当前浏览器里已登录的标签页。连接时浏览器会显示调试提示条，点「取消」即可随时断开。</p>
+    <p>在 FurAgent 里使用 <code>browser(op=extension_tools)</code> 查看工具，再用 <code>browser(op=extension_call, tool=..., mcp_args=...)</code> 操作。Edge 传 <code>channel="msedge"</code>。</p>
+    <h2>当前连接</h2>
+    <div id="sessions" class="empty">加载中…</div>
+  </div>
+  <script src="manage.js"></script>
+</body>
+</html>

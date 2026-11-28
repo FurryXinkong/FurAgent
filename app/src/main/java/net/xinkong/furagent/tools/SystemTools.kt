@@ -14,7 +14,11 @@ import kotlinx.coroutines.*
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.core.ConfirmationBroker
 import net.xinkong.furagent.data.*
+import net.xinkong.furagent.shared.data.Workflow
+import net.xinkong.furagent.shared.data.WorkflowStep
+import net.xinkong.furagent.shared.startup.StartupToolsCore
 import net.xinkong.furagent.shared.util.*
+import net.xinkong.furagent.startup.AndroidStartupRunner
 import net.xinkong.furagent.system.MediaSessionListenerService
 import net.xinkong.furagent.system.NotificationHelper
 import net.xinkong.furagent.system.PermissionRequestBroker
@@ -26,13 +30,10 @@ import kotlin.time.Duration.Companion.milliseconds
 
 object SystemTools {
 
-    private val RE_RANGE = Regex("""^(\d+)\.\.(\d+)$""")
-    private val RE_LENGTH = Regex("^length(>=|<=|==|=|>|<)(\\d+)$")
-    private val RE_NUM_OP = Regex("^(>=|<=|==|=|>|<)(-?\\d+(?:\\.\\d+)?)$")
 
     val TOOLS = setOf(
         "app", "device", "calendar", "schedule", "workflow", "memory", "diary", "kb", "kb_search", "config_sync", "mcp_manage", "web",
-        "set_alarm", "execute_shell", "get_location", "add_contact", "notifications", "termux"
+        "set_alarm", "execute_shell", "get_location", "add_contact", "notifications", "termux", "startup_item"
     )
 
     private fun requireShizuku(): String? {
@@ -48,8 +49,9 @@ object SystemTools {
         "device" -> doDevice(args, context)
         "calendar" -> doCalendar(args, context)
         "schedule" -> doSchedule(args, context, settings)
+        "startup_item" -> doStartupItem(args, context)
         "workflow" -> doWorkflow(args, context, settings)
-        "memory" -> doMemory(args, context)
+        "memory" -> doMemory(args, context, net.xinkong.furagent.tools.ToolRegistry.currentGroupId())
         "diary" -> doDiary(args, context)
         "kb", "kb_search" -> doKb(name, args, context)
         "config_sync" -> doConfigSync(args, context)
@@ -110,7 +112,7 @@ object SystemTools {
             if (entries.size > shown.size) sb.append("\n...（还有 ${entries.size - shown.size} 个未显示，可加大 limit 或传 keyword 过滤）")
             sb.toString()
         } catch (e: Exception) {
-            AgentLogger.log("ERR", "获取应用列表失败：${e.javaClass.simpleName}: ${e.message}")
+            AgentLogger.log("ERR", "获取应用列表失败：${e.describe}")
             "获取应用列表失败：${e.message}"
         }
     }
@@ -180,7 +182,7 @@ object SystemTools {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "ERR",
-                    "获取运行中应用失败：${e.javaClass.simpleName}: ${e.message}"
+                    "获取运行中应用失败：${e.describe}"
                 )
                 "获取失败：${e.message}"
             }
@@ -210,7 +212,7 @@ object SystemTools {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "发送通知失败：${e.javaClass.simpleName}: ${e.message}"
+                "发送通知失败：${e.describe}"
             )
             "发送通知失败：${e.message}"
         }
@@ -239,7 +241,7 @@ object SystemTools {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "ERR",
-                    "剪贴板操作 $op 失败：${e.javaClass.simpleName}: ${e.message}"
+                    "剪贴板操作 $op 失败：${e.describe}"
                 )
                 "剪贴板操作失败：${e.message}"
             }
@@ -302,7 +304,7 @@ object SystemTools {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "读取设备状态失败：${e.javaClass.simpleName}: ${e.message}"
+                "读取设备状态失败：${e.describe}"
             )
             "读取设备状态失败：${e.message}"
         }
@@ -315,9 +317,35 @@ object SystemTools {
         sb.append("Android：${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})\n")
         sb.append("ABI：${android.os.Build.SUPPORTED_ABIS.joinToString(", ")}\n")
         sb.append("指纹：${android.os.Build.FINGERPRINT}\n")
+        var screenWidth = 0
+        var screenHeight = 0
         try {
             val dm = context.resources.displayMetrics
-            sb.append("屏幕：${dm.widthPixels}x${dm.heightPixels} @ ${dm.densityDpi}dpi\n")
+            screenWidth = dm.widthPixels
+            screenHeight = dm.heightPixels
+            sb.append("屏幕：${screenWidth}x${screenHeight} @ ${dm.densityDpi}dpi\n")
+        } catch (_: Exception) { }
+        try {
+            val dmgr = context.getSystemService(android.content.Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+            val display = dmgr.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+            if (display != null) {
+                // Some ROMs report no supported modes while the panel is off; keep the active mode as a fallback.
+                val modes = display.supportedModes.toList().ifEmpty { listOfNotNull(display.mode) }
+                val rates = modes.map { Math.round(it.refreshRate) }.filter { it in 1..240 }.distinct().sorted()
+                val modeLines = modes.map { "${it.physicalWidth}x${it.physicalHeight}@${Math.round(it.refreshRate)}" }.distinct()
+                if (rates.isNotEmpty()) sb.append("刷新率：${rates.joinToString(",")}\n")
+                if (modeLines.isNotEmpty()) sb.append("支持分辨率：${modeLines.joinToString(",")}\n")
+                // Stable machine-readable protocol line; the desktop side parses this instead of localized prose.
+                val caps = org.json.JSONObject().apply {
+                    put("width", if (screenWidth > 0) screenWidth else (modes.firstOrNull()?.physicalWidth ?: 0))
+                    put("height", if (screenHeight > 0) screenHeight else (modes.firstOrNull()?.physicalHeight ?: 0))
+                    put("refreshRates", org.json.JSONArray().apply { rates.forEach { put(it) } })
+                    put("resolutions", org.json.JSONArray().apply {
+                        modeLines.map { it.substringBefore("@") }.distinct().forEach { put(it) }
+                    })
+                }
+                sb.append("CAPS_JSON:$caps\n")
+            }
         } catch (_: Exception) { }
         try {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
@@ -397,7 +425,7 @@ object SystemTools {
             AgentLogger.log("ERR", "打开日历缺少权限：${e.message}")
             "失败：缺少权限，请到系统设置授予 FurAgent 访问日历权限"
         } catch (e: Exception) {
-            AgentLogger.log("ERR", "打开日历失败：${e.javaClass.simpleName}: ${e.message}")
+            AgentLogger.log("ERR", "打开日历失败：${e.describe}")
             "失败：${e.message}"
         }
     }
@@ -506,7 +534,7 @@ object SystemTools {
                 } catch (e2: Exception) {
                     AgentLogger.log(
                         "ERR",
-                        "打开日历权限设置失败：${e2.javaClass.simpleName}: ${e2.message}"
+                        "打开日历权限设置失败：${e2.describe}"
                     )
                 }
             }
@@ -515,10 +543,19 @@ object SystemTools {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "读取日历失败：${e.javaClass.simpleName}: ${e.message}"
+                "读取日历失败：${e.describe}"
             )
             "读取日历失败：${e.message}"
         }
+    }
+
+    // 启动项（逻辑全在 shared StartupToolsCore）
+    private suspend fun doStartupItem(args: JSONObject, context: Context): String {
+        StartupToolsCore.runNow = { _, item ->
+            val r = AndroidStartupRunner.runNow(item)
+            r.ok to r.output
+        }
+        return StartupToolsCore.execute(AndroidPaths.dataDir(context), args)
     }
 
     // schedule
@@ -734,8 +771,7 @@ object SystemTools {
         val name = args.optString("name", "").trim()
         if (name.isBlank()) return "失败：未提供 name"
         val description = args.optString("description", "").trim()
-        val paramsRaw = args.optString("params", "").trim()
-        val params = paramsRaw.split(',').map { it.trim() }.filter { it.isNotBlank() }
+        val params = parseParamNames(args)
         val stepsJson = args.optString("steps_json", "").trim()
         if (stepsJson.isBlank()) return "失败：未提供 steps_json"
         val stepsArr = try { JSONArray(stepsJson) } catch (e: Exception) {
@@ -748,6 +784,28 @@ object SystemTools {
         WorkflowStore.save(context, Workflow(id, name, description, params, steps))
         return if (existing != null) "已更新工作流「$name」，共 ${steps.size} 步"
         else "已创建工作流「$name」，共 ${steps.size} 步"
+    }
+
+    /**
+     * 解析 workflow 的参数名列表。
+     *
+     * schema 声明 params 为 object，早期实现用 optString 读取，AI 传 {"k":"v"} 时
+     * 会得到空串或被花括号污染的字符串，参数名丢失，run 时报「缺少必需参数」。
+     * 这里兼容三种形态：JSON object / JSON object 字符串 / 逗号分隔字符串。
+     */
+    private fun parseParamNames(args: JSONObject): List<String> {
+        val raw = args.opt("params") ?: return emptyList()
+        return when (raw) {
+            is JSONObject -> raw.keys().asSequence().toList()
+            is String -> {
+                val s = raw.trim()
+                if (s.startsWith("{")) {
+                    try { JSONObject(s).keys().asSequence().toList() }
+                    catch (_: Exception) { s.split(',').map { it.trim().trim('"') }.filter { it.isNotBlank() } }
+                } else s.split(',').map { it.trim().trim('"') }.filter { it.isNotBlank() }
+            }
+            else -> emptyList()
+        }
     }
 
     private fun parseWorkflowSteps(arr: JSONArray): List<WorkflowStep> {
@@ -832,19 +890,7 @@ object SystemTools {
             return
         }
         // 脆弱解构清理 显式字段访问，不依赖 WorkflowStep 字段位置顺序。
-        for (step in steps) {
-            val stepType = step.stepType
-            val toolName = step.toolName
-            val argsTemplate = step.argsTemplate
-            val conditionExpr = step.conditionExpr
-            val trueBranch = step.trueBranch
-            val falseBranch = step.falseBranch
-            val loopVar = step.loopVar
-            val loopItems = step.loopItems
-            val loopBody = step.loopBody
-            val delaySeconds = step.delaySeconds
-            val name = step.varName
-            val varValue = step.varValue
+        for ((stepType, toolName, argsTemplate, conditionExpr, trueBranch, falseBranch, loopVar, loopItems, loopBody, delaySeconds, name, varValue) in steps) {
             val prefix = "  ".repeat(depth)
             when (stepType) {
                 "call" -> {
@@ -861,7 +907,7 @@ object SystemTools {
                         }
                         AgentLogger.log(
                             "ERR",
-                            "工作流步骤 $toolName 异常：${e.javaClass.simpleName}: ${e.message}"
+                            "工作流步骤 $toolName 异常：${e.describe}"
                         )
                         "异常：${e.message}"
                     }
@@ -980,7 +1026,9 @@ object SystemTools {
     }
 
     // memory
-    private fun doMemory(args: JSONObject, context: Context): String {
+    private fun doMemory(
+        args: JSONObject, context: Context, currentGroupId: String = ""
+    ): String {
         val op = args.optString("op", "").lowercase()
         return when (op) {
             "save" -> {
@@ -991,10 +1039,34 @@ object SystemTools {
                 val observedStr = args.optString("observed_at", "").trim()
                 // 严格校验：非法日期（如 2024-02-30）宁可丢弃也不伪造精度。
                 val observedAt = if (observedStr.isEmpty()) ""
-                                 else net.xinkong.furagent.shared.util.DateFormats.normalizeObservedAt(observedStr) ?: ""
-                val m = MemoryStore.add(context, content, mode, observedAt)
+                                 else DateFormats.normalizeObservedAt(observedStr) ?: ""
+                val id = args.optString("memory_id", "").trim()
                 val policy = net.xinkong.furagent.shared.memory.MemoryPolicy
-                "已记住：${m.content}（${policy.label(m.injectMode)}）"
+                if (id.isNotBlank()) {
+                    // 带 id 就是覆盖，绝不新建——否则用户「改这条」会得到重复条目。
+                    if (!MemoryStore.updateById(context, id, content, mode, observedAt))
+                        return "失败：没有找到 id 为 $id 的记忆（用 memory(op=list) 查正确 id）"
+                    val updated = MemoryStore.list(context).first { it.id == id }
+                    "已更新记忆 ${id.take(8)}（${policy.label(updated.injectMode)}）：${updated.content}"
+                } else {
+                    // scope=global 存为全局（所有分组可见）；默认存当前组（组私有）。
+                    val scope = args.optString("scope", "").trim().lowercase()
+                    val saveGroupId = if (scope == "global") "" else currentGroupId
+                    val m = MemoryStore.add(context, content, mode, observedAt, saveGroupId)
+                    val where = if (saveGroupId.isEmpty()) "全局" else "本分组"
+                    "已记住（$where）：${m.content}（${policy.label(m.injectMode)}）"
+                }
+            }
+            "review" -> {
+                val id = args.optString("memory_id", "").trim()
+                val verdict = args.optString("verdict", "").trim().lowercase()
+                if (id.isBlank()) return "失败：需要 memory_id（注入文本里的 [id]）"
+                if (verdict !in setOf("stale", "current")) return "失败：verdict 只能是 stale 或 current"
+                val rec = net.xinkong.furagent.shared.memory.MemoryRecord
+                val lifecycle = if (verdict == "stale") rec.LIFECYCLE_DISPUTED else rec.LIFECYCLE_ACTIVE
+                if (!MemoryStore.setLifecycle(context, id, lifecycle)) return "失败：没有找到 id 为 $id 的记忆"
+                if (verdict == "stale") "已标记 $id 过时：退出后续注入，内容保留、可恢复。"
+                else "已恢复 $id 为当前事实：后续会重新注入。"
             }
             "set_mode" -> {
                 val id = args.optString("memory_id", "").trim()
@@ -1016,11 +1088,9 @@ object SystemTools {
                 // 只返回已启用的记忆：用户在记忆页关掉的条目，AI 不该看到。
                 // 之前直接调 MemoryStore.list()/search() 没过滤 enabled，
                 // 导致「关掉」的记忆照样被 AI 读出来，等于开关失效。
-                val verification = net.xinkong.furagent.shared.memory.MemoryVerification.read(context.filesDir)
                 val list = (if (query.isBlank()) MemoryStore.list(context)
-                else MemoryStore.search(context, query)).filter {
-                    it.enabled && net.xinkong.furagent.shared.memory.MemoryVerification.isCurrentFact(verification[it.id])
-                }
+                else MemoryStore.search(context, query)).filter { it.enabled }
+                    .filter { net.xinkong.furagent.shared.data.GroupScope.isVisible(it.groupId, currentGroupId) }
                 if (list.isEmpty()) "暂无相关记忆"
                 else {
                     // 与桌面端 MemoryTools 对齐：最多显示 30 条并提示剩余，
@@ -1029,7 +1099,7 @@ object SystemTools {
                     // 与桌面端对齐：每条带 ID + 时间，让 AI 能指名记忆、判断时效。
                     list.take(30).forEach { m ->
                         sb.append("- ${m.content}\n")
-                        sb.append("   ${net.xinkong.furagent.shared.util.DateFormats.memoryRef(m.id, m.createdAt, m.observedAt)}\n")
+                        sb.append("   ${DateFormats.memoryRef(m.id, m.createdAt, m.observedAt)}\n")
                     }
                     if (list.size > 30) {
                         sb.append("\n（还有 ${list.size - 30} 条未显示，可缩小 query 范围）\n")
@@ -1038,16 +1108,14 @@ object SystemTools {
                 }
             }
             "list" -> {
-                val verification = net.xinkong.furagent.shared.memory.MemoryVerification.read(context.filesDir)
-                val list = MemoryStore.list(context).filter {
-                    it.enabled && net.xinkong.furagent.shared.memory.MemoryVerification.isCurrentFact(verification[it.id])
-                }
+                val list = MemoryStore.list(context).filter { it.enabled }
+                    .filter { net.xinkong.furagent.shared.data.GroupScope.isVisible(it.groupId, currentGroupId) }
                 if (list.isEmpty()) "暂无记忆"
                 else {
                     val sb = StringBuilder("共 ${list.size} 条记忆：\n\n")
                     list.forEachIndexed { i, m ->
                         sb.append("${i + 1}. ${m.content}\n")
-                        sb.append("   ${net.xinkong.furagent.shared.util.DateFormats.memoryRef(m.id, m.createdAt, m.observedAt)}\n\n")
+                        sb.append("   ${DateFormats.memoryRef(m.id, m.createdAt, m.observedAt)}\n\n")
                     }
                     sb.toString()
                 }
@@ -1057,14 +1125,18 @@ object SystemTools {
                 val keyword = args.optString("keyword", "").trim()
                 val list = MemoryStore.list(context)
                 // keyword 删除按批量处理（与 kb op=remove 语义一致）。
+                // 只能删当前组可见的记忆，防止跨组误删。
+                val visible = list.filter { net.xinkong.furagent.shared.data.GroupScope.isVisible(it.groupId, currentGroupId) }
                 val targets = when {
-                    id.isNotBlank() -> list.firstOrNull { it.id == id }?.let { listOf(it) } ?: emptyList()
-                    keyword.isNotBlank() -> list.filter { it.content.contains(keyword, ignoreCase = true) }
+                    id.isNotBlank() -> visible.firstOrNull { it.id == id }?.let { listOf(it) } ?: emptyList()
+                    keyword.isNotBlank() -> visible.filter { it.content.contains(keyword, ignoreCase = true) }
                     else -> emptyList()
                 }
                 if (targets.isEmpty()) return "失败：未找到匹配的记忆（可用 op=list 查看 ID）"
                 targets.forEach { MemoryStore.remove(context, it.id) }
-                "已删除 ${targets.size} 条记忆：\n" + targets.joinToString("\n") { "- ${it.content}" }
+                // 在线端即时广播删除；离线则由墓碑在下次同步补删。
+                val sync = RemoteTools.broadcastMemoryDelete(targets.map { it.id })
+                "已删除 ${targets.size} 条记忆$sync：\n" + targets.joinToString("\n") { "- ${it.content}" }
             }
             else -> "失败：op 只能是 save / set_mode / recall / list / delete"
         }
@@ -1108,10 +1180,10 @@ object SystemTools {
                     keyword = keyword.ifBlank { null },
                     days = days
                 )
-                if (text.isBlank()) {
+                text.ifBlank {
                     if (date.isNotBlank()) "失败：$date 没有日记记录"
                     else "暂无日记记录"
-                } else text
+                }
             }
             "list" -> {
                 val limit = args.optInt("limit", 30)
@@ -1136,7 +1208,8 @@ object SystemTools {
         val embCfg = net.xinkong.furagent.shared.knowledge.EmbeddingConfigStore
             .load(context.filesDir)
         val r = net.xinkong.furagent.shared.knowledge.KnowledgeTools.executeWithHybrid(
-            name, args, context.filesDir, embCfg
+            name, args, context.filesDir, embCfg,
+            groupId = net.xinkong.furagent.tools.ToolRegistry.currentGroupId()
         ) ?: return "失败：未知知识库工具 $name"
         return if (r.success) r.output
         else if (r.output.startsWith("失败")) r.output
@@ -1166,30 +1239,8 @@ object SystemTools {
         else "失败：${r.output}"
     }
 
-    // web
-    private suspend fun doWeb(args: JSONObject): String {
-        val op = args.optString("op", "").lowercase()
-        return when (op) {
-            "search" -> {
-                val query = args.optString("query", "").trim()
-                val page = args.optInt("page", 1).coerceAtLeast(1)
-                val engine = args.optString("engine", "").trim()
-                WebSearchEngine.search(query, page, engine)
-            }
-            "fetch" -> {
-                val url = args.optString("url", "").trim()
-                // 与桌面端 WebTools 对齐，默认 8000
-                val maxLength = args.optInt("max_length", 8000).coerceIn(500, 2_000_000)
-                val selector = args.optString("selector", "").trim()
-                WebSearchEngine.fetchContent(url, maxLength, selector)
-            }
-            "research" -> {
-                val topic = args.optString("query", "").trim()
-                DeepResearch.run(topic)
-            }
-            else -> "失败：op 只能是 search / fetch / research"
-        }
-    }
+    // web：执行体在 shared，双端不再各写一份
+    private suspend fun doWeb(args: JSONObject): String = WebToolExecutor.execute(args)
 
     // notifications
     private fun doNotifications(args: JSONObject, context: Context): String {
@@ -1264,7 +1315,7 @@ object SystemTools {
             if (!approved) return "User rejected the command execution"
         }
         return withContext(Dispatchers.IO) {
-            val ctx = kotlinx.coroutines.currentCoroutineContext()
+            val ctx = currentCoroutineContext()
             AgentLogger.log("SHELL", "开始执行：${command.take(200)}")
             val result = try {
                 ShizukuHelper.executeCommand(
@@ -1274,7 +1325,7 @@ object SystemTools {
                         AgentLogger.log("SHELL", line.take(500))
                     }
                 )
-            } catch (e: kotlinx.coroutines.CancellationException) {
+            } catch (e: CancellationException) {
                 AgentLogger.log("SHELL", "协程被取消")
                 "已取消"
             }
@@ -1294,7 +1345,7 @@ object SystemTools {
     // 两条执行通道的护栏必须完全一致，不能各写一份。
     internal fun detectDestructiveShell(command: String): String? {
         // 规则统一放在共享 ShellGuard（可单测）。
-        val hit = net.xinkong.furagent.shared.util.ShellGuard.destructivePattern(command)
+        val hit = ShellGuard.destructivePattern(command)
             ?: return null
         return "失败：已拦截，命令包含删除操作（$hit）。\n" +
                 "AI 不得直接删除文件。如需删除，请改用 file_op（op=delete），" +
@@ -1323,7 +1374,7 @@ object SystemTools {
                 } catch (e: Exception) {
                     AgentLogger.log(
                         "ERR",
-                        "打开定位权限设置失败：${e.javaClass.simpleName}: ${e.message}"
+                        "打开定位权限设置失败：${e.describe}"
                     )
                 }
             }
@@ -1372,14 +1423,14 @@ object SystemTools {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "ERR",
-                    "反向地理编码失败：${e.javaClass.simpleName}: ${e.message}"
+                    "反向地理编码失败：${e.describe}"
                 )
             }
             sb.toString()
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "获取位置失败：${e.javaClass.simpleName}: ${e.message}"
+                "获取位置失败：${e.describe}"
             )
             "获取位置失败：${e.message}"
         }
@@ -1406,7 +1457,7 @@ object SystemTools {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "打开新建联系人失败：${e.javaClass.simpleName}: ${e.message}"
+                "打开新建联系人失败：${e.describe}"
             )
             "打开失败：${e.message}"
         }

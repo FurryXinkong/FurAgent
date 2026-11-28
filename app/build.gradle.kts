@@ -135,8 +135,19 @@ val syncI18nAssets by tasks.registering(Copy::class) {
     include("*.json")
     into(layout.projectDirectory.dir("src/main/assets/i18n"))
 }
+// Python 条件脚本 API：单一真源在 shared，Chaquopy 自动把 src/main/python 加进 sys.path。
+val syncPythonApiAssets by tasks.registering(Copy::class) {
+    from(rootProject.file("shared/src/jvmCommonMain/resources/python"))
+    include("*.py")
+    into(layout.projectDirectory.dir("src/main/python"))
+}
 tasks.matching { it.name == "preBuild" }.configureEach {
     dependsOn(syncI18nAssets)
+    dependsOn(syncPythonApiAssets)
+}
+// Chaquopy 的 merge 任务直接消费 src/main/python，必须显式声明依赖。
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("PythonSources") }.configureEach {
+    dependsOn(syncPythonApiAssets)
 }
 
 dependencies {

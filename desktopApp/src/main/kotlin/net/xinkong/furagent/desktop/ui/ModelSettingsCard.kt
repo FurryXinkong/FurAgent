@@ -1,4 +1,7 @@
 package net.xinkong.furagent.desktop.ui
+import net.xinkong.furagent.shared.ui.SharedReasoningSlider
+import net.xinkong.furagent.shared.ui.CompactDropdownMenu
+import net.xinkong.furagent.shared.ui.CompactDropdownMenuItem
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,7 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import net.xinkong.furagent.desktop.ui.theme.Radius
+import net.xinkong.furagent.shared.ui.Radius
 import net.xinkong.furagent.shared.ThinkingLevel
 import net.xinkong.furagent.shared.icons.Icons
 import kotlin.math.roundToInt
@@ -98,7 +101,7 @@ fun ModelSettingsButton(
         }
 
         // ── 弹出面板 ────────────────────────────────
-        DropdownMenu(
+        CompactDropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
             containerColor = CardColor()
@@ -190,13 +193,13 @@ private fun ModelPickerRow(
             )
         }
 
-        DropdownMenu(
+        CompactDropdownMenu(
             expanded = subOpen,
             onDismissRequest = { subOpen = false },
             containerColor = CardColor()
         ) {
             profiles.forEach { (id, name) ->
-                DropdownMenuItem(
+                CompactDropdownMenuItem(
                     text = {
                         Text(
                             name,
@@ -235,26 +238,22 @@ private fun ModelPickerRow(
 private fun ReasoningSlider(
     level: ThinkingLevel,
     onChange: (ThinkingLevel) -> Unit
-) {
-    val levels = ThinkingLevel.uiOrder()
-    val lastIndex = (levels.size - 1).coerceAtLeast(1)
-    val currentIndex = levels.indexOf(level).coerceIn(0, lastIndex).toFloat()
-
-    // animated = true：档位切换时填充宽度平滑过渡
-    GradientSlider(
-        value = currentIndex,
-        onValueChange = { v ->
-            val idx = v.roundToInt().coerceIn(0, lastIndex)
-            if (levels[idx] != level) onChange(levels[idx])
-        },
-        valueRange = 0f..lastIndex.toFloat(),
-        steps = (levels.size - 2).coerceAtLeast(0),
-        trackHeight = 8.dp,
-        thumbSize = 18.dp,
-        animated = true,
-        modifier = Modifier.padding(horizontal = 4.dp)
-    )
-}
+) = SharedReasoningSlider(
+    level = level,
+    onChange = onChange,
+    gradientSlider = { value: Float, onValueChange: (Float) -> Unit, valueRange: ClosedFloatingPointRange<Float>, steps: Int, trackHeight: androidx.compose.ui.unit.Dp, thumbSize: androidx.compose.ui.unit.Dp, animated: Boolean, modifier: Modifier ->
+        GradientSlider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            steps = steps,
+            trackHeight = trackHeight,
+            thumbSize = thumbSize,
+            animated = animated,
+            modifier = modifier
+        )
+    }
+)
 
 // ── 无涟漪点击（避免 Material 默认涟漪破坏渐变观感） ──────
 

@@ -27,11 +27,15 @@ object ToolLogger {
             try {
                 h(tag, message)
                 return
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e // 不能吞取消信号，否则协程取消不生效
             } catch (_: Throwable) { }
         }
         // 兜底
         try {
             println("[$tag] $message")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Throwable) { }
     }
 }

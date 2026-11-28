@@ -138,7 +138,7 @@ object ImageGenEngine {
                 )
             }
         } catch (e: Exception) {
-            Result(false, "生图失败：${e.javaClass.simpleName}: ${e.message}")
+            Result(false, "生图失败：${e.describe}")
         }
     }
 }

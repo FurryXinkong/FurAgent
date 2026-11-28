@@ -7,6 +7,9 @@ import net.xinkong.furagent.desktop.core.DesktopConfirmation
 import net.xinkong.furagent.desktop.data.HistoryStore
 import net.xinkong.furagent.shared.tools.ToolResult
 import net.xinkong.furagent.shared.util.DateFormats
+import net.xinkong.furagent.shared.util.intIn
+import net.xinkong.furagent.shared.util.str
+import net.xinkong.furagent.shared.util.strOr
 import org.json.JSONObject
 import java.io.File
 import java.util.*
@@ -36,13 +39,13 @@ object HistoryTools {
         ToolDef(
             name = "history",
             displayName = "修改历史",
-            description = "查看/回档文件修改历史（内置 git）。每次 AI 写入或编辑文件都会留下一条带 patch 的记录。" +
+            description = "View/restore file modification history (built-in git). Every AI write or edit leaves a record with a patch." +
                     "op=list 列出时间线（可选 path 过滤、limit 限制条数）；" +
                     "op=diff 查看某条记录的 unified patch（用 index 或 path 指定）；" +
                     "op=restore 把文件回档到某条记录之前的状态（会弹确认，index 必填）。" +
                     "index 是 list 返回的序号（0 = 最近一次）。" +
                     "scope 控制范围：session（默认）= 只看当前会话；all = 所有会话。",
-            paramsSchema = """{"type":"object","properties":{"op":{"type":"string","enum":["list","diff","restore"]},"scope":{"type":"string","enum":["session","all"],"description":"session（默认）= 只看当前会话；all = 所有会话"},"path":{"type":"string"},"index":{"type":"integer"},"limit":{"type":"integer"}},"required":["op"]}"""
+            paramsSchema = """{"type":"object","properties":{"op":{"type":"string","enum":["list","diff","restore"]},"scope":{"type":"string","enum":["session","all"],"description":"session (default) = current session only; all = all sessions"},"path":{"type":"string"},"index":{"type":"integer"},"limit":{"type":"integer"}},"required":["op"]}"""
         )
     )
 
@@ -50,11 +53,11 @@ object HistoryTools {
 
     suspend fun execute(args: JSONObject, backupDir: File?): ToolResult {
         if (backupDir == null) return ToolResult.fail("备份目录不可用（未开启写前备份？）")
-        val op = args.optString("op", "list").trim().ifBlank { "list" }
-        val pathFilter = args.optString("path", "").trim()
-        val limit = args.optInt("limit", 30).coerceIn(1, 200)
+        val op = args.strOr("op", "list").ifBlank { "list" }
+        val pathFilter = args.str("path")
+        val limit = args.intIn("limit", 30, 1, 200)
         // 会话隔离 scope=session 只看当前会话（含子代理），scope=all 看全部
-        val scope = args.optString("scope", "session").trim().ifBlank { "session" }
+        val scope = args.strOr("scope", "session").ifBlank { "session" }
         // 从协程上下文读 sessionId，不再读已删除的全局 var
         val currentSession = net.xinkong.furagent.desktop.core.currentSessionId()
 
@@ -116,9 +119,7 @@ object HistoryTools {
                 val entry = filtered.getOrNull(idx)
                     ?: return ToolResult.fail("找不到序号 $idx 的记录")
                 val restoreBytes = HistoryStore.readBackup(entry)
-                if (restoreBytes == null) {
-                    return ToolResult.fail("该记录没有备份内容（新建文件无法回档到「不存在」状态）")
-                }
+                    ?: return ToolResult.fail("该记录没有备份内容（新建文件无法回档到「不存在」状态）")
                 // 语义说明 回档 = 把文件恢复到「这条记录发生之前」的状态，
                 // 不是重放 patch，也不是顺序回滚。只影响这一个文件。
                 // 如果该文件之后还有 N 条记录，回档会覆盖掉那 N 次修改。

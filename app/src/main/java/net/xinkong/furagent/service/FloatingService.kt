@@ -1,5 +1,7 @@
 package net.xinkong.furagent.service
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.app.*
 import android.content.Context
 import android.content.Intent
@@ -24,6 +26,7 @@ import net.xinkong.furagent.MainActivity
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.core.AgentRunner
 import net.xinkong.furagent.shared.data.ChatMessage
+import net.xinkong.furagent.shared.util.formatDuration
 import net.xinkong.furagent.system.DownloadProgressBus
 import net.xinkong.furagent.system.notifyToast
 
@@ -201,7 +204,7 @@ class FloatingService : Service() {
                 } catch (e: Exception) {
                     AgentLogger.log(
                         "SYS",
-                        "设置悬浮球可见性失败：${e.javaClass.simpleName}: ${e.message}"
+                        "设置悬浮球可见性失败：${e.describe}"
                     )
                 }
                 // 球隐藏时面板也隐藏
@@ -236,7 +239,7 @@ class FloatingService : Service() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "移除悬浮球失败（可忽略）：${e.javaClass.simpleName}: ${e.message}"
+                "移除悬浮球失败（可忽略）：${e.describe}"
             )
         }
         try {
@@ -278,7 +281,7 @@ class FloatingService : Service() {
             layoutParams = ViewGroup.LayoutParams(size, size)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFF6E7CFA.toInt())
+                setColor(0xFF1C1C1E.toInt())
                 setStroke(dp(2), 0x66FFFFFF)
             }
             elevation = dp(8).toFloat()
@@ -335,7 +338,7 @@ class FloatingService : Service() {
                     } catch (e: Exception) {
                         AgentLogger.log(
                             "SYS",
-                            "拖动悬浮球更新布局失败：${e.javaClass.simpleName}: ${e.message}"
+                            "拖动悬浮球更新布局失败：${e.describe}"
                         )
                     }
                     updateBubblePosition()
@@ -416,7 +419,7 @@ class FloatingService : Service() {
             val dot = View(this).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(0xFF6E7CFA.toInt())
+                    setColor(0xFF1C1C1E.toInt())
                 }
                 layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
                     rightMargin = dp(6)
@@ -747,9 +750,9 @@ class FloatingService : Service() {
         }
 
         // 标题：当前在干什么 + 已跑多久（判断"卡住"还是"在跑"）
-        val elapsedSec = if (snap.startedAt > 0)
-            (System.currentTimeMillis() - snap.startedAt) / 1000 else 0L
-        val elapsedText = if (elapsedSec > 0) " · ${elapsedSec}s" else ""
+        val elapsedMs = if (snap.startedAt > 0)
+            (System.currentTimeMillis() - snap.startedAt).coerceAtLeast(0L) else 0L
+        val elapsedText = if (elapsedMs > 0) " · ${formatDuration(elapsedMs)}" else ""
         val header = when {
             snap.currentToolName.isNotBlank() -> "→ ${snap.currentToolName}$elapsedText"
             snap.streaming.isNotBlank() -> "生成中…$elapsedText"
@@ -771,7 +774,7 @@ class FloatingService : Service() {
             when {
                 snap.error.isNotBlank() -> 0xFFFF5A5A.toInt()
                 snap.currentToolName.isNotBlank() -> 0xFFFFC65C.toInt()
-                else -> 0xFF6E7CFA.toInt()
+                else -> 0xFF1C1C1E.toInt()
             }
         )
 
@@ -883,7 +886,7 @@ class FloatingService : Service() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "创建悬浮服务通知渠道失败：${e.javaClass.simpleName}: ${e.message}"
+                "创建悬浮服务通知渠道失败：${e.describe}"
             )
         }
     }

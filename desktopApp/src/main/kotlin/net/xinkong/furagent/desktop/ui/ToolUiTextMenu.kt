@@ -1,5 +1,6 @@
-@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 package net.xinkong.furagent.desktop.ui
+import net.xinkong.furagent.shared.ui.CompactDropdownMenu
+import net.xinkong.furagent.shared.ui.CompactDropdownMenuItem
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
@@ -21,7 +22,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import net.xinkong.furagent.desktop.data.DesktopMessage
+import net.xinkong.furagent.shared.data.ChatMessage
 import net.xinkong.furagent.shared.i18n.Localization
 
 /**
@@ -50,8 +51,8 @@ internal fun NoNativeTextMenu(content: @Composable () -> Unit) {
  */
 @Composable
 internal fun CopyableWorkItem(
-    msg: DesktopMessage,
-    onCopy: (DesktopMessage) -> Unit,
+    msg: ChatMessage,
+    onCopy: (ChatMessage) -> Unit,
     content: @Composable () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -61,27 +62,36 @@ internal fun CopyableWorkItem(
             Modifier.pointerInput(msg.id) {
                 awaitPointerEventScope {
                     while (true) {
+                        // Initial: open our menu before children see the right-click.
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
                             menuOffset = event.changes.firstOrNull()?.position ?: Offset.Zero
                             menuOpen = true
                             event.changes.forEach { it.consume() }
                         }
+                        // Main: consume again so SelectionContainer's native text menu
+                        // (white "Copy" popup) never receives the same right-click.
+                        val main = awaitPointerEvent(PointerEventPass.Main)
+                        if (main.type == PointerEventType.Press && main.buttons.isSecondaryPressed) {
+                            main.changes.forEach { it.consume() }
+                        }
                     }
                 }
             }
         ) { content() }
+        if (menuOpen) {
         Box(Modifier.offset { IntOffset(menuOffset.x.toInt(), menuOffset.y.toInt()) }.size(1.dp)) {
-            DropdownMenu(
+            CompactDropdownMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
                 containerColor = CardColor()
             ) {
-                DropdownMenuItem(
-                    text = { Text(Localization.t("ui.copy"), fontSize = 12.sp, color = TextPrimary()) },
+                CompactDropdownMenuItem(
+                    text = { Text(Localization.t("common.copy"), fontSize = 12.sp, color = TextPrimary()) },
                     onClick = { menuOpen = false; onCopy(msg) }
                 )
             }
+        }
         }
     }
 }

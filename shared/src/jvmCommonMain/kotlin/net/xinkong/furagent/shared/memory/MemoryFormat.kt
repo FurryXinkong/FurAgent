@@ -23,6 +23,8 @@ object MemoryFormat {
     const val FIELD_ENABLED = "enabled"
     const val FIELD_INJECT_MODE = "injectMode"
     const val FIELD_SESSION_ID = "sessionId"
+    /** 分组作用域。空串/缺失=全局（所有分组可见），非空=仅该分组可见。 */
+    const val FIELD_GROUP_ID = "groupId"
     const val FIELD_SUMMARY_DETAIL = "summaryDetail"
     const val FIELD_LIFECYCLE = "lifecycle"
     const val FIELD_SUPERSEDED_BY = "supersededBy"
@@ -32,13 +34,13 @@ object MemoryFormat {
     /** 契约字段全集（含治理兼容字段）。 */
     val ALL_FIELDS = setOf(
         FIELD_ID, FIELD_CONTENT, FIELD_CREATED_AT, FIELD_OBSERVED_AT, FIELD_ENABLED,
-        FIELD_INJECT_MODE, FIELD_SESSION_ID, FIELD_SUMMARY_DETAIL, FIELD_LIFECYCLE,
-        FIELD_SUPERSEDED_BY, FIELD_SUPERSEDED_AT,
+        FIELD_INJECT_MODE, FIELD_SESSION_ID, FIELD_GROUP_ID, FIELD_SUMMARY_DETAIL,
+        FIELD_LIFECYCLE, FIELD_SUPERSEDED_BY, FIELD_SUPERSEDED_AT,
     )
 
     // ---- 版本 ----
     /** 当前格式版本。v3 起含 enabled/injectMode/sessionId/summaryDetail。 */
-    const val CURRENT_VERSION = 3
+    const val CURRENT_VERSION = 4
     /** 最早可识别版本。v1 只有 id/content/createdAt。 */
     const val MIN_VERSION = 1
     /** 备份包里标记格式版本的键。 */
@@ -48,6 +50,7 @@ object MemoryFormat {
     // v1: id / content / createdAt
     // v2: + enabled（用户许可）
     // v3: + injectMode / sessionId / summaryDetail（注入策略与来源关联）
+    // v4: + groupId（分组作用域；缺失按全局处理，无需迁移旧数据）
     // 未来 v4 可能引入 lifecycle 显式落盘与替代关系表——但按阶段 1 授权，
     // lifecycle / supersededBy 目前只作为契约字段存在，不批量迁移既有文件。
     private val VERSION_FIELDS: Map<Int, Set<String>> = mapOf(
@@ -56,6 +59,10 @@ object MemoryFormat {
         3 to setOf(
             FIELD_ID, FIELD_CONTENT, FIELD_CREATED_AT, FIELD_ENABLED,
             FIELD_INJECT_MODE, FIELD_SESSION_ID, FIELD_SUMMARY_DETAIL,
+        ),
+        4 to setOf(
+            FIELD_ID, FIELD_CONTENT, FIELD_CREATED_AT, FIELD_ENABLED,
+            FIELD_INJECT_MODE, FIELD_SESSION_ID, FIELD_GROUP_ID, FIELD_SUMMARY_DETAIL,
         ),
     )
 

@@ -10,7 +10,7 @@ import java.util.*
  * 连接串格式：
  *   host:port:token           完整连接串，直接可用
  *   host:port:token:name      name 可选，只作为显示名
- *   host:port:code            code 是短码（4~8 位），需要先调 /pair 换 token
+ *   host:port:code            code 是短码（4~12 位），需要先调 /pair 换 token
  *   host:code                 省略端口（默认 8426），同上
  *
  * 也支持粘贴浏览器 URL：http://host:port/?token=xxx
@@ -153,7 +153,7 @@ object DirectDeviceCodec {
     }
 
     private fun isShortCodeString(s: String): Boolean {
-        if (s.length !in 4..8) return false
+        if (s.length !in 4..12) return false
         return s.all { it.isLetterOrDigit() }
     }
 
@@ -184,14 +184,14 @@ object DirectDeviceCodec {
             2 -> {
                 val host = parts[0]
                 val code = parts[1]
-                if (host.isBlank() || code.length !in 4..8) null
+                if (host.isBlank() || code.length !in 4..12) null
                 else Triple(host, DEFAULT_PORT, code.uppercase())
             }
             3 -> {
                 val host = parts[0]
                 val port = parts[1].toIntOrNull() ?: return null
                 val code = parts[2]
-                if (host.isBlank() || port <= 0 || code.length !in 4..8) null
+                if (host.isBlank() || port <= 0 || code.length !in 4..12) null
                 else Triple(host, port, code.uppercase())
             }
             else -> null
@@ -232,13 +232,13 @@ object DirectDeviceJsonCodec {
                     )
                 } catch (e: Exception) {
                     skipped++
-                    onError("device[$i] 解析失败，已跳过：${e.javaClass.simpleName}: ${e.message}")
+                    onError("device[$i] 解析失败，已跳过：${e.describe}")
                 }
             }
             if (skipped > 0) onError("已跳过 $skipped 个异常设备，保留 ${out.size} 个")
             out.sortedByDescending { it.lastSeenAt }
         } catch (e: Exception) {
-            onError("读取直连设备失败：${e.javaClass.simpleName}: ${e.message}")
+            onError("读取直连设备失败：${e.describe}")
             null
         }
     }

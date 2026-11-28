@@ -1,5 +1,7 @@
 package net.xinkong.furagent.shared.tools
 
+import net.xinkong.furagent.shared.util.describe
+
 import net.xinkong.furagent.shared.util.DateFormats
 import org.json.JSONObject
 import java.io.File
@@ -139,7 +141,7 @@ object TrashHelper {
         } catch (e: Exception) {
             // manifest 写失败不影响删除本身，但记录丢失会让用户无法按原路径恢复。
             // 不再静默吞掉，至少留日志可排查（恢复能力已受损）。
-            ToolLogger.log("TrashHelper", "回收站记录写入失败：$originalPath（${e.javaClass.simpleName}: ${e.message}）")
+            ToolLogger.log("TrashHelper", "回收站记录写入失败：$originalPath（${e.describe}）")
         }
     }
 }

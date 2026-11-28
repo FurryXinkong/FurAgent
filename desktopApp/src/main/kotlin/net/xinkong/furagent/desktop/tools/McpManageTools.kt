@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.tools
 
+import net.xinkong.furagent.shared.util.str
+import net.xinkong.furagent.shared.util.strOr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -7,11 +9,12 @@ import kotlinx.coroutines.ensureActive
 import net.xinkong.furagent.desktop.core.mcp.McpClient
 import net.xinkong.furagent.desktop.core.mcp.McpManager
 import net.xinkong.furagent.desktop.data.McpConfigStore
-import net.xinkong.furagent.desktop.data.McpServerConfig
+import net.xinkong.furagent.shared.util.McpServerConfig
 import net.xinkong.furagent.desktop.data.desktopSummary
 import net.xinkong.furagent.shared.tools.ToolResult
 import net.xinkong.furagent.shared.util.JsonFile
 import net.xinkong.furagent.shared.util.McpManageContract
+import net.xinkong.furagent.shared.util.ProtocolText
 import org.json.JSONObject
 import java.util.*
 import kotlin.time.Duration.Companion.milliseconds
@@ -42,15 +45,15 @@ object McpManageTools {
     val NAMES: Set<String> = TOOLS.map { it.name }.toSet()
 
     private fun keyOf(args: JSONObject): String =
-        args.optString("id", "").trim().ifBlank { args.optString("name", "").trim() }
+        args.str("id").ifBlank { args.str("name") }
 
     private fun stateText(id: String): String {
-        val c = McpManager.clientList.value.firstOrNull { it.id == id } ?: return "未连接"
+        val c = McpManager.clientList.value.firstOrNull { it.id == id } ?: return ProtocolText.NOT_CONNECTED
         return when (val s = c.state.value) {
-            is McpClient.State.Ready -> "就绪（${c.tools.value.size} 个工具）"
-            is McpClient.State.Error -> "错误：${s.msg}"
-            is McpClient.State.Connecting -> "连接中"
-            else -> "未连接"
+            is McpClient.State.Ready -> "${ProtocolText.READY} (${c.tools.value.size}${ProtocolText.TOOLS_SUFFIX}"
+            is McpClient.State.Error -> "${ProtocolText.ERROR}${s.msg}"
+            is McpClient.State.Connecting -> ProtocolText.CONNECTING
+            else -> ProtocolText.NOT_CONNECTED
         }
     }
 
@@ -58,10 +61,10 @@ object McpManageTools {
         McpManageContract.find(McpConfigStore.list(), key)
 
     private fun discoveredTools(id: String): String {
-        val c = McpManager.clientList.value.firstOrNull { it.id == id } ?: return "未连接，先 op=test"
-        if (c.state.value !is McpClient.State.Ready) return "未就绪，先 op=test"
+        val c = McpManager.clientList.value.firstOrNull { it.id == id } ?: return "${ProtocolText.NOT_CONNECTED}; ${ProtocolText.RUN_OP_TEST_VERIFY}"
+        if (c.state.value !is McpClient.State.Ready) return "${ProtocolText.NOT_READY}; ${ProtocolText.RUN_OP_TEST_VERIFY}"
         val t = c.tools.value
-        return if (t.isEmpty()) "（无）" else t.joinToString(", ") { it.name }
+        return if (t.isEmpty()) ProtocolText.NONE else t.joinToString(", ") { it.name }
     }
 
     suspend fun execute(name: String, args: JSONObject): ToolResult? {
@@ -72,95 +75,95 @@ object McpManageTools {
             if (e is CancellationException) {
                 currentCoroutineContext().ensureActive()
             }
-            ToolResult.fail("MCP 管理失败：${e.message ?: e.javaClass.simpleName}")
+            ToolResult.fail("${ProtocolText.FAILED}${ProtocolText.MCP_SERVER} management: ${e.message ?: e.javaClass.simpleName}")
         }
     }
 
     private suspend fun run(args: JSONObject): String {
-        val op = args.optString("op", "").trim().lowercase()
+        val op = args.str("op").lowercase()
         val all = { McpConfigStore.list() }
         return when (op) {
             "list" -> {
                 val list = all()
-                if (list.isEmpty()) return "当前没有接入任何 MCP 服务器。可用 op=add 接入。"
+                if (list.isEmpty()) return ProtocolText.NO_MCP_SERVERS
                 buildString {
-                    appendLine("已接入 ${list.size} 个 MCP 服务器：")
+                    appendLine("${list.size} ${ProtocolText.MCP_SERVERS_CONNECTED}")
                     list.forEach { cfg ->
-                        appendLine("- ${cfg.name} | id=${cfg.id} | ${cfg.transport} | ${cfg.desktopSummary()} | enabled=${cfg.enabled} | 状态=${stateText(cfg.id)}")
+                        appendLine("- ${cfg.name} | id=${cfg.id} | ${cfg.transport} | ${cfg.desktopSummary()} | enabled=${cfg.enabled} | ${ProtocolText.STATUS} ${stateText(cfg.id)}")
                     }
                 }.trim()
             }
             "add" -> {
                 val cfg = McpServerConfig(
-                    id = args.optString("id", "").trim().ifBlank { UUID.randomUUID().toString() },
-                    name = args.optString("name", "").trim(),
-                    transport = args.optString("transport", "http").trim().lowercase(),
-                    command = args.optString("command", "").trim(),
+                    id = args.str("id").ifBlank { UUID.randomUUID().toString() },
+                    name = args.str("name"),
+                    transport = args.strOr("transport", "http").lowercase(),
+                    command = args.str("command"),
                     args = JsonFile.jsonArrayToStringList(args.optJSONArray("args")),
                     env = JsonFile.jsonObjectToStringMap(args.optJSONObject("env") ?: JSONObject()),
-                    url = args.optString("url", "").trim(),
+                    url = args.str("url"),
                     headers = JsonFile.jsonObjectToStringMap(args.optJSONObject("headers") ?: JSONObject()),
                     enabled = args.optBoolean("enabled", true)
                 )
-                McpManageContract.validate(cfg, android = false)?.let { return "失败：$it" }
+                McpManageContract.validate(cfg, android = false)?.let { return "${ProtocolText.FAILED}$it" }
                 McpConfigStore.add(cfg)
                 if (cfg.enabled) McpManager.startServer(cfg)
-                "已接入 MCP 服务器 ${cfg.name}（id=${cfg.id}，${cfg.transport} ${cfg.desktopSummary()}）。建议先 op=test 验证连接，再用 tool_search / tool_load 加载 mcp__ 前缀工具。"
+                "${ProtocolText.CONNECTED_MCP_SERVER} ${cfg.name} (id=${cfg.id}, ${cfg.transport} ${cfg.desktopSummary()}). ${ProtocolText.RUN_OP_TEST_VERIFY}, then ${ProtocolText.LOAD_MCP_TOOLS}"
             }
             "get" -> {
                 val key = keyOf(args)
-                if (key.isBlank()) return "失败：get 需要 id 或 name"
-                val cfg = findCfg(key) ?: return "失败：找不到 MCP 服务器「$key」（先用 op=list 查看）"
+                if (key.isBlank()) return "${ProtocolText.FAILED}get ${ProtocolText.OP_REQUIRES_ID}"
+                val cfg = findCfg(key) ?: return "${ProtocolText.FAILED}${ProtocolText.MCP_SERVER} \"$key\" ${ProtocolText.SERVER_NOT_FOUND} (${ProtocolText.USE_OP_LIST_CHECK})"
                 buildString {
                     appendLine(McpManageContract.renderConfig(cfg))
-                    appendLine("- 连接状态: ${stateText(cfg.id)}")
-                    append("已发现工具: ${discoveredTools(cfg.id)}")
+                    appendLine("- ${ProtocolText.STATUS} ${stateText(cfg.id)}")
+                    append("${ProtocolText.DISCOVERED_TOOLS} ${discoveredTools(cfg.id)}")
                 }
             }
             "update" -> {
                 val key = keyOf(args)
-                if (key.isBlank()) return "失败：update 需要 id 或 name"
-                val old = findCfg(key) ?: return "失败：找不到 MCP 服务器「$key」（先用 op=list 查看）"
+                if (key.isBlank()) return "${ProtocolText.FAILED}update ${ProtocolText.OP_REQUIRES_ID}"
+                val old = findCfg(key) ?: return "${ProtocolText.FAILED}${ProtocolText.MCP_SERVER} \"$key\" ${ProtocolText.SERVER_NOT_FOUND} (${ProtocolText.USE_OP_LIST_CHECK})"
                 val next = McpManageContract.applyUpdate(old, args)
-                McpManageContract.validate(next, android = false)?.let { return "失败：$it" }
+                McpManageContract.validate(next, android = false)?.let { return "${ProtocolText.FAILED}$it" }
                 McpConfigStore.update(next)
                 val reconnect = McpManageContract.connectionChanged(old, next) || old.enabled != next.enabled
                 when {
                     !next.enabled -> McpManager.stopServer(old.id)
                     reconnect -> McpManager.startServer(next)
                 }
-                "已更新 MCP 服务器 ${next.name}（id=${next.id}）。字段变化已保存；${if (reconnect) "已重连" else "无需重连"}。用 op=list_tools 查看已发现工具。"
+                "${ProtocolText.UPDATED_MCP_SERVER} ${next.name} (id=${next.id}). ${ProtocolText.CHANGES_SAVED} ${if (reconnect) ProtocolText.RECONNECTED else ProtocolText.NO_RECONNECT}. ${ProtocolText.USE_LIST_TOOLS}"
             }
             "remove" -> {
                 val key = keyOf(args)
-                if (key.isBlank()) return "失败：remove 需要 id 或 name"
+                if (key.isBlank()) return "${ProtocolText.FAILED}remove ${ProtocolText.OP_REQUIRES_ID}"
                 val cfg = all().firstOrNull { it.id == key || it.name.equals(key, ignoreCase = true) }
-                    ?: return "失败：找不到 MCP 服务器「$key」（先用 op=list 查看）"
+                    ?: return "${ProtocolText.FAILED}${ProtocolText.MCP_SERVER} \"$key\" ${ProtocolText.SERVER_NOT_FOUND} (${ProtocolText.USE_OP_LIST_CHECK})"
                 McpManager.stopServer(cfg.id)
                 McpConfigStore.delete(cfg.id)
-                "已删除 MCP 服务器 ${cfg.name}（id=${cfg.id}），其工具已下线。"
+                "${ProtocolText.REMOVED_MCP_SERVER} ${cfg.name} (id=${cfg.id}); ${ProtocolText.TOOLS_OFFLINE}"
             }
             "test" -> {
                 val key = keyOf(args)
-                if (key.isBlank()) return "失败：test 需要 id 或 name"
+                if (key.isBlank()) return "${ProtocolText.FAILED}test ${ProtocolText.OP_REQUIRES_ID}"
                 val cfg = all().firstOrNull { it.id == key || it.name.equals(key, ignoreCase = true) }
-                    ?: return "失败：找不到 MCP 服务器「$key」（先用 op=list 查看）"
+                    ?: return "${ProtocolText.FAILED}${ProtocolText.MCP_SERVER} \"$key\" ${ProtocolText.SERVER_NOT_FOUND} (${ProtocolText.USE_OP_LIST_CHECK})"
                 McpManager.startServer(cfg)
-                var result = "超时：12 秒内未就绪，请检查 url/command / 网络 / 鉴权（id=${cfg.id}）"
+                var result = "${ProtocolText.TIMEOUT} not ready within 12s; check url / command / network / auth (id=${cfg.id})"
                 for (i in 0 until 40) {
                     val c = McpManager.clientList.value.firstOrNull { it.id == cfg.id }
                     when (val s = c?.state?.value) {
                         is McpClient.State.Ready -> {
                             val tools = c.tools.value
                             result = if (tools.isEmpty()) {
-                                "连接成功，但该服务器未提供任何工具（id=${cfg.id}）"
+                                "${ProtocolText.CONNECTED}, ${ProtocolText.NO_TOOLS_PROVIDED} (id=${cfg.id})"
                             } else {
-                                "连接成功（${tools.size} 个工具）：" + tools.joinToString(", ") { it.name }
+                                "${ProtocolText.CONNECTED} (${tools.size}${ProtocolText.TOOLS_SUFFIX}: " + tools.joinToString(", ") { it.name }
                             }
                             break
                         }
                         is McpClient.State.Error -> {
-                            result = "连接失败：${s.msg}"
+                            result = "${ProtocolText.CONNECTION_FAILED}${s.msg}"
                             break
                         }
                         else -> delay(300.milliseconds)
@@ -170,22 +173,22 @@ object McpManageTools {
             }
             "enable", "disable" -> {
                 val key = keyOf(args)
-                if (key.isBlank()) return "失败：$op 需要 id 或 name"
+                if (key.isBlank()) return "${ProtocolText.FAILED}$op ${ProtocolText.OP_REQUIRES_ID}"
                 val cfg = all().firstOrNull { it.id == key || it.name.equals(key, ignoreCase = true) }
-                    ?: return "失败：找不到 MCP 服务器「$key」"
+                    ?: return "${ProtocolText.FAILED}${ProtocolText.MCP_SERVER} \"$key\" ${ProtocolText.SERVER_NOT_FOUND}"
                 val enabled = op == "enable"
                 val updated = cfg.copy(enabled = enabled)
                 McpConfigStore.add(updated)
                 if (enabled) McpManager.startServer(updated) else McpManager.stopServer(cfg.id)
-                "已${if (enabled) "启用" else "停用"} MCP 服务器 ${cfg.name}（id=${cfg.id}）"
+                "${if (enabled) ProtocolText.ENABLED_MCP_SERVER else ProtocolText.DISABLED_MCP_SERVER} ${cfg.name} (id=${cfg.id})"
             }
             "list_tools" -> {
                 val key = keyOf(args)
-                if (key.isBlank()) return "失败：list_tools 需要 id 或 name"
-                val cfg = findCfg(key) ?: return "失败：找不到 MCP 服务器「$key」（先用 op=list 查看）"
-                "MCP 服务器 ${cfg.name}（id=${cfg.id}）的已发现工具：${discoveredTools(cfg.id)}。若未就绪先 op=test；要调用这些工具，先用 tool_search / tool_load 加载 mcp__ 前缀工具。"
+                if (key.isBlank()) return "${ProtocolText.FAILED}list_tools ${ProtocolText.OP_REQUIRES_ID}"
+                val cfg = findCfg(key) ?: return "${ProtocolText.FAILED}${ProtocolText.MCP_SERVER} \"$key\" ${ProtocolText.SERVER_NOT_FOUND} (${ProtocolText.USE_OP_LIST_CHECK})"
+                "${ProtocolText.MCP_SERVER} ${cfg.name} (id=${cfg.id}) ${ProtocolText.DISCOVERED_TOOLS} ${discoveredTools(cfg.id)}. ${ProtocolText.IF_NOT_READY} ${ProtocolText.LOAD_MCP_TOOLS}"
             }
-            else -> "失败：未知 op「$op」，可用 ${McpManageContract.OPS_TEXT}"
+            else -> "${ProtocolText.FAILED}${ProtocolText.UNKNOWN_OP} \"$op\", ${ProtocolText.AVAILABLE} ${McpManageContract.OPS_TEXT}"
         }
     }
 }

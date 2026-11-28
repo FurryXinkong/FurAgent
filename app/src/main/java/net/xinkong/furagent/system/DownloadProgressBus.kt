@@ -17,9 +17,9 @@ object DownloadProgressBus {
     val active: StateFlow<List<DownloadSnapshot>> = _active.asStateFlow()
 
     fun begin(id: String, fileName: String) {
-        _active.value = _active.value + DownloadSnapshot(
-            id = id, fileName = fileName, downloaded = 0L, total = -1L, speedBps = 0L
-        )
+        _active.value += DownloadSnapshot(
+                    id = id, fileName = fileName, downloaded = 0L, total = -1L, speedBps = 0L
+                )
     }
 
     fun update(snapshot: DownloadSnapshot) {

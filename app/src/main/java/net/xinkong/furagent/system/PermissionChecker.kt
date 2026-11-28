@@ -1,5 +1,7 @@
 package net.xinkong.furagent.system
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.Manifest
 import android.app.AlarmManager
 import android.content.Context
@@ -194,7 +196,7 @@ object PermissionChecker {
                         safeStart(ctx, launch)
                     } else {
                         if (!openSettings(ctx, Intent.ACTION_VIEW, "market://details?id=moe.shizuku.privileged.api")) {
-                            openSettings(ctx, Intent.ACTION_VIEW, "https://shizuku.rikka.app/")
+                            openSettings(ctx, Intent.ACTION_VIEW, ExternalLinks.SHIZUKU_HOME)
                         }
                     }
                 }
@@ -213,7 +215,7 @@ object PermissionChecker {
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "启动设置页失败（${intent.action}）：${e.javaClass.simpleName}: ${e.message}"
+                "启动设置页失败（${intent.action}）：${e.describe}"
             )
             false
         }

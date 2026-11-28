@@ -64,8 +64,9 @@ object ShizukuHelper {
             AgentLogger.log("ERR", "Shizuku 权限请求失败：${e.message}")
             false
         } finally {
-            // 超时/异常路径下也要清掉，否则后续请求会一直等一个已死的 deferred
-            pendingPermissions.remove(key)
+            // 超时/异常路径下完成并清掉：只 remove 不 complete 会让并发等待者
+            // 各自空等满 60 秒。授权回调已先 remove+complete(true) 时这里 remove 返回 null。
+            pendingPermissions.remove(key)?.complete(false)
             try { Shizuku.removeRequestPermissionResultListener(listener) } catch (_: Exception) { }
         }
     }

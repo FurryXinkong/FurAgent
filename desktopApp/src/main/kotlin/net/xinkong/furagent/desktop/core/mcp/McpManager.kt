@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import net.xinkong.furagent.desktop.data.McpConfigStore
-import net.xinkong.furagent.desktop.data.McpServerConfig
+import net.xinkong.furagent.shared.util.McpServerConfig
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.shared.tools.ToolResult
 import net.xinkong.furagent.shared.util.McpToolNames
@@ -104,16 +104,15 @@ object McpManager {
 
     /**
      * 调用 MCP 工具。
-     * 工具名格式："mcp__<clientId8>__<toolName>"
-     *
-     * 旧实现用 `id.startsWith(shortId)` 匹配，两个 clientId 前 8 位相同时会串到错误的服务器。
-     * 改为精确匹配 `id.take(8) == shortId`。
+     * 工具名格式："mcp__<clientIdShort>__<toolName>"。
+     * 按解析出来的 shortId 实际长度做精确前缀匹配：新名字用 12 位，
+     * 历史配置里保存的 8 位名字仍然可用。
      */
     suspend fun callTool(prefixedName: String, args: JSONObject): ToolResult {
         val (shortId, toolName) = McpToolNames.parsePrefixedToolName(prefixedName)
-            ?: return ToolResult.fail("不是有效的 MCP 工具名：$prefixedName")
-        val client = clients.values.firstOrNull { it.id.take(8) == shortId }
-            ?: return ToolResult.fail("MCP 服务器不存在：$shortId")
+            ?: return ToolResult.fail("Not a valid MCP tool name: $prefixedName")
+        val client = clients.values.firstOrNull { it.id.take(shortId.length) == shortId }
+            ?: return ToolResult.fail("MCP server not found: $shortId")
         return client.callTool(toolName, args)
     }
 
@@ -122,9 +121,7 @@ object McpManager {
      */
     fun isMcpTool(name: String): Boolean = McpToolNames.isMcpTool(name)
 
-    /**
-     * 工具名前缀。使用 clientId 前 8 位。
-     */
+    /** 工具名前缀：clientId 前 [McpToolNames.SHORT_ID_LENGTH] 位。 */
     fun prefixedToolName(clientId: String, toolName: String): String =
         McpToolNames.prefixedToolName(clientId, toolName)
 }

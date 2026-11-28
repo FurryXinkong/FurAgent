@@ -2,22 +2,8 @@ package net.xinkong.furagent.data
 
 import net.xinkong.furagent.shared.ExpertPreset
 import net.xinkong.furagent.shared.ThinkingLevel
-import net.xinkong.furagent.shared.WorkMode
 
-/**
- * ChatMessage 抽到 shared/data/ChatMessage.kt。
- * 保留 typealias 让既有 import（ChatMessage）继续有效，
- * 同包内引用（AgentRunner / ChatUI / SessionStore 等）无需改动。
- * 下一批再清理 typealias，改成直接 import shared 的 ChatMessage。
- */
-typealias ChatMessage = net.xinkong.furagent.shared.data.ChatMessage
-// Kotlin 中 typealias 是包级声明，从原文件删除后同包内仍能解析。
-typealias Session = net.xinkong.furagent.shared.data.Session
-typealias SessionMeta = net.xinkong.furagent.shared.data.SessionMeta
-typealias Workflow = net.xinkong.furagent.shared.data.Workflow
-typealias WorkflowStep = net.xinkong.furagent.shared.data.WorkflowStep
-
-data class LogEntry(val timestamp: Long, val type: String, val content: String)
+data class LogEntry(val timestamp: Long, val type: String, val content: String, val level: String = "INFO")
 
 /**
  * Agent 事件。
@@ -36,7 +22,9 @@ data class AgentEvent(
      * 并行批次标记，仅 type == "tool_call" / "tool_result" 时携带。
      * 同一轮并行执行的多个工具共享同一个值；串行为空。
      */
-    val parallelGroup: String = ""
+    val parallelGroup: String = "",
+    /** 运行中注入的排队图片路径，仅 type == "queued_user" 时携带。 */
+    val imagePaths: List<String> = emptyList()
 )
 
 data class PendingConfirm(
@@ -73,12 +61,12 @@ data class ModelProfile(
      */
     val temperature: Double = 0.1,
     /**
-     * 存在惩罚（-2.0 ~ 2.0）。正值鼓励模型引入新话题，负值鼓励重复已有内容。
+     * 存在惩罚（-1.0 ~ 1.0）。正值鼓励模型引入新话题，负值鼓励重复已有内容。
      * 默认 0.0（不干预）。
      */
     val presencePenalty: Double = 0.0,
     /**
-     * 频率惩罚（-2.0 ~ 2.0）。正值抑制重复用词，负值鼓励重复。
+     * 频率惩罚（-1.0 ~ 1.0）。正值抑制重复用词，负值鼓励重复。
      * 默认 0.0（不干预）。
      */
     val frequencyPenalty: Double = 0.0,
@@ -93,7 +81,9 @@ data class ModelProfile(
      * 同一个服务商可能同时提供两种协议（如小米 MiMo），
      * 请求体、响应体、鉴权头完全不同，必须显式区分。
      */
-    val protocol: String = "openai"
+    val protocol: String = "openai",
+    /** 余额接口地址：非空则在每轮对话结束后查询并显示余额，留空则完全不查、不显示。 */
+    val balanceUrl: String = ""
 )
 
 private val DEFAULT_PROFILES: List<ModelProfile> = listOf(
@@ -139,13 +129,7 @@ data class AppSettings(
      * 工具时是否弹人工确认。默认关闭以保持现有自动化；
      * 桥接本身已有 token 认证，本开关是额外的显式授权层。
      */
-    val requireConfirmRemoteCall: Boolean = false,
-    /**
-     * 导出会话时默认是否包含工具调用与工具返回。
-     * 旧版每次弹「包含/不包含」二选一，零风险操作不该打断用户；
-     * 改为在设置里记住偏好，导出时直接用它，不再弹窗。
-     */
-    val exportIncludeToolCalls: Boolean = true,
+    val requireConfirmRemoteCall: Boolean = true,
     val enableMemory: Boolean = true,
     val profiles: List<ModelProfile> = DEFAULT_PROFILES,
     val currentProfileId: String = DEFAULT_PROFILES.first().id,
@@ -158,11 +142,11 @@ data class AppSettings(
      * 开启后按厂商加“启用思考”参数，强度按厂商能力降级。
      */
     val thinkingLevel: ThinkingLevel = ThinkingLevel.DEFAULT,
-    /** 工作模式：agent / plan / ask，见 shared.WorkMode。 */
-    val workMode: String = WorkMode.AUTO.id,
     /** 专家预设：general / coder / writer / analyst / researcher，见 shared.ExpertPreset。 */
     val expertPreset: String = ExpertPreset.GENERAL.id,
     val autoSpeakReplies: Boolean = false,
+    /** AI 每轮最终回复完成后弹系统通知（工作过程不弹）。 */
+    val notifyFinalReply: Boolean = false,
     val maxToolCallLoops: Int = 20,
     /**
      * 上下文预算 历史 token 上限（单位：千 token，0 = 不限制）。
@@ -173,12 +157,16 @@ data class AppSettings(
      * 既压住 token 消耗，又能让模型知道之前大概改了什么。
      */
     val contextTokenBudgetK: Int = 100,
+    /** 压缩触发比例（百分比 50~95），默认 85。 */
+    val compactRatioPercent: Int = 85,
     val notificationMode: String = "off",
     val notifyTools: Set<String> = emptySet(),
 
     val pcBridgeEnabled: Boolean = false,
     val pcBridgeHost: String = "",
     val pcBridgePort: Int = 8425,
+    /** 已配对电脑的 HTTP token；非空时连接静默通过，不再需要输入配对码。 */
+    val pcBridgeToken: String = "",
     val pcReceiveDir: String = "/sdcard/FurAgent/downloads",
 
     val imageCompress: Boolean = true,

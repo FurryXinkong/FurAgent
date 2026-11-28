@@ -137,7 +137,7 @@ object DownloadEngine {
             if (e is CancellationException) {
                 ensureActive()
             }
-            Result(false, "下载失败：${e.javaClass.simpleName}: ${e.message}")
+            Result(false, "下载失败：${e.describe}")
         }
     }
 
@@ -390,11 +390,13 @@ object DownloadEngine {
 
         // 合并分片
         try {
-            FileOutputStream(target, false).use { out ->
-                for (i in 0 until threads) {
-                    val pf = File(partDir, "part_$i")
-                    if (!pf.exists()) continue
-                    pf.inputStream().use { it.copyTo(out, 64 * 1024) }
+            withContext(Dispatchers.IO) {
+                FileOutputStream(target, false).use { out ->
+                    for (i in 0 until threads) {
+                        val pf = File(partDir, "part_$i")
+                        if (!pf.exists()) continue
+                        pf.inputStream().use { it.copyTo(out, 64 * 1024) }
+                    }
                 }
             }
         } catch (e: Exception) {

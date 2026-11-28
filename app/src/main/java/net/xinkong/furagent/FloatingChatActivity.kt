@@ -1,6 +1,14 @@
 @file:OptIn(kotlinx.coroutines.FlowPreview::class)
 package net.xinkong.furagent
 
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.data.appPrefs
+
+import net.xinkong.furagent.shared.util.describe
+import net.xinkong.furagent.shared.data.Session
+import net.xinkong.furagent.shared.data.ChatMessage
+
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -49,7 +57,7 @@ import net.xinkong.furagent.system.notifyToast
 import net.xinkong.furagent.ui.ChipSurface
 import net.xinkong.furagent.ui.ImageViewerDialog
 import net.xinkong.furagent.ui.WorkProcessItemList
-import net.xinkong.furagent.ui.theme.AppRadius
+import net.xinkong.furagent.shared.ui.Radius
 import net.xinkong.furagent.ui.theme.FurAgentTheme
 import java.util.*
 import kotlin.time.Duration.Companion.milliseconds
@@ -83,7 +91,7 @@ class FloatingChatActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val prefs = getSharedPreferences("FurAgentPrefs", MODE_PRIVATE)
+        val prefs = appPrefs()
         val theme = prefs.getString("theme_mode", "system") ?: "system"
 
         setContent {
@@ -97,13 +105,20 @@ class FloatingChatActivity : ComponentActivity() {
 @Composable
 private fun FloatingChatScreen(onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("FurAgentPrefs", Context.MODE_PRIVATE) }
+    val prefs = remember { context.appPrefs() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
     var userInput by remember {
         mutableStateOf(prefs.getString("floating_chat_draft", "") ?: "")
     }
     var settings by remember { mutableStateOf(SettingsStore.load(prefs)) }
+
+    // 主对话里 AI 通过 settings 工具改了设置时，悬浮窗也要跟着刷新。
+    LaunchedEffect(Unit) {
+        net.xinkong.furagent.core.SettingsRefreshBus.events.collect {
+            settings = SettingsStore.load(prefs)
+        }
+    }
     var visible by remember { mutableStateOf(false) }
     var viewingImage by remember { mutableStateOf<String?>(null) }
     var inputFocused by remember { mutableStateOf(false) }
@@ -164,7 +179,7 @@ private fun FloatingChatScreen(onDismiss: () -> Unit) {
                 }
                 AgentLogger.log(
                     "SYS",
-                    "悬浮对话滚动失败：${e.javaClass.simpleName}: ${e.message}"
+                    "悬浮对话滚动失败：${e.describe}"
                 )
             }
         }
@@ -201,7 +216,7 @@ private fun FloatingChatScreen(onDismiss: () -> Unit) {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "悬浮对话启动语音识别失败：${e.javaClass.simpleName}: ${e.message}"
+                "悬浮对话启动语音识别失败：${e.describe}"
             )
             notifyToast(context, "语音识别不可用：${e.message}")
         }
@@ -220,19 +235,8 @@ private fun FloatingChatScreen(onDismiss: () -> Unit) {
         }
 
         // 优先使用 MainActivity 当前会话
-        val sessionId = currentSessionId ?: run {
-            val newId = UUID.randomUUID().toString()
-            SessionStore.save(
-                context,
-                Session(
-                    id = newId, title = net.xinkong.furagent.shared.i18n.Localization.t("session.new_chat"),
-                    createdAt = System.currentTimeMillis(),
-                    updatedAt = System.currentTimeMillis(),
-                    messages = emptyList()
-                )
-            )
-            newId
-        }
+        val sessionId = currentSessionId ?: UUID.randomUUID().toString()
+        // 空会话不落盘：下面带着首条消息一起 save，不再先写一条空壳。
         val existing = SessionStore.load(context, sessionId)?.messages ?: emptyList()
         val createdAt = SessionStore.load(context, sessionId)?.createdAt
             ?: System.currentTimeMillis()
@@ -302,8 +306,8 @@ private fun FloatingChatScreen(onDismiss: () -> Unit) {
     ) {
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(tween(180)) + slideInVertically(tween(260)) { it / 4 },
-            exit = fadeOut(tween(160)) + slideOutVertically(tween(200)) { it / 4 },
+            enter = fadeIn(furSpec(Motion.NORMAL_MS)) + slideInVertically(furSpec(Motion.SLOW_MS)) { it / 4 },
+            exit = fadeOut(furSpec(Motion.QUICK_MS)) + slideOutVertically(furSpec(Motion.NORMAL_MS)) { it / 4 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -314,7 +318,7 @@ private fun FloatingChatScreen(onDismiss: () -> Unit) {
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(12.dp)
-                    .clip(RoundedCornerShape(AppRadius.XL))
+                    .clip(RoundedCornerShape(Radius.XL))
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.98f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -355,7 +359,7 @@ private fun FloatingChatScreen(onDismiss: () -> Unit) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 260.dp)
-                            .clip(RoundedCornerShape(AppRadius.MD_MINUS))
+                            .clip(RoundedCornerShape(Radius.SM))
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
                             .padding(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -379,13 +383,13 @@ private fun FloatingChatScreen(onDismiss: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp, max = 140.dp)
-                        .clip(RoundedCornerShape(AppRadius.MD))
+                        .clip(RoundedCornerShape(Radius.MD))
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                         .border(
                             width = 1.dp,
                             color = if (inputFocused) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.outlineVariant,
-                            shape = RoundedCornerShape(AppRadius.MD)
+                            shape = RoundedCornerShape(Radius.MD)
                         ),
                     contentAlignment = Alignment.TopStart
                 ) {
@@ -436,7 +440,7 @@ private fun FloatingChatScreen(onDismiss: () -> Unit) {
                         } catch (e: Exception) {
                             AgentLogger.log(
                                 "ERR",
-                                "打开主界面失败：${e.javaClass.simpleName}: ${e.message}"
+                                "打开主界面失败：${e.describe}"
                             )
                         }
                         onDismiss()

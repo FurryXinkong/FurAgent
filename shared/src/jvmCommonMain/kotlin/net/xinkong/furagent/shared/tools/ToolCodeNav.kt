@@ -1,5 +1,7 @@
 package net.xinkong.furagent.shared.tools
 
+import net.xinkong.furagent.shared.util.describe
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -241,8 +243,7 @@ object ToolCodeNav {
                                 // 原 `line.lowercase().contains(needle)` 每行分配新字符串。
                             // 50000 行 = 50000 次分配。改成 contains(ignoreCase=true)：
                             // 底层走 regionMatches，零分配。语义等价。
-                            val hit = if (pattern != null) pattern.containsMatchIn(line)
-                                else line.contains(keyword, ignoreCase = true)
+                            val hit = pattern?.containsMatchIn(line) ?: line.contains(keyword, ignoreCase = true)
                                 if (hit) {
                                     out.add(
                                         ContentMatch(
@@ -271,7 +272,7 @@ object ToolCodeNav {
                             }
                         }
                     } catch (e: Exception) {
-                        log("搜正文跳过文件：${f.absolutePath} - ${e.javaClass.simpleName}: ${e.message}")
+                        log("搜正文跳过文件：${f.absolutePath} - ${e.describe}")
                     }
                 }
 
@@ -279,7 +280,7 @@ object ToolCodeNav {
             if (out.size >= maxResults) log("已达 maxResults=$maxResults 上限，可能还有更多命中")
             out
         } catch (e: Exception) {
-            log("搜正文失败：$root（keyword=$keyword） - ${e.javaClass.simpleName}: ${e.message}")
+            log("搜正文失败：$root（keyword=$keyword） - ${e.describe}")
             emptyList()
         }
     }

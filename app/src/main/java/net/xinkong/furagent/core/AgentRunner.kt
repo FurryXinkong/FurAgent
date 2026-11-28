@@ -5,9 +5,13 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import net.xinkong.furagent.data.AppSettings
-import net.xinkong.furagent.data.ChatMessage
 import net.xinkong.furagent.data.ModelProfile
+import net.xinkong.furagent.data.appPrefs
 import net.xinkong.furagent.service.AgentService
+import net.xinkong.furagent.shared.data.ChatMessage
+import net.xinkong.furagent.shared.events.AgentCompletionEvent
+import net.xinkong.furagent.shared.events.AgentEventBus
+import net.xinkong.furagent.shared.util.describe
 import net.xinkong.furagent.system.NotificationHelper
 import net.xinkong.furagent.system.SpeechHelper
 import net.xinkong.furagent.tools.ToolRegistry
@@ -89,9 +93,7 @@ object AgentRunner {
                 .distinctUntilChanged()
                 .collect { (isRunning, toolName, _) ->
                     val ctx = appContext ?: return@collect
-                    val prefs = ctx.getSharedPreferences(
-                        "FurAgentPrefs", Context.MODE_PRIVATE
-                    )
+                    val prefs = ctx.appPrefs()
                     val mode = prefs.getString("notification_mode", "off") ?: "off"
 
                     if (mode != "live") {
@@ -130,7 +132,11 @@ object AgentRunner {
         settings: AppSettings,
         onFinish: (finalHistory: List<ChatMessage>) -> Unit = {},
         /* 会话专用提示词：注入系统提示词末尾，只作用于当前会话。 */
-        sessionPrompt: String = ""
+        sessionPrompt: String = "",
+        /** 中断续写前缀：非空表示续写上一轮被中断的半句话。 */
+        continuationPrefix: String = "",
+        /** 运行中排队消息：在工具循环间取队首注入，见 runAgentTurn。 */
+        takeQueuedUserMessage: (suspend () -> Pair<String, List<String>>?)? = null
     ): Boolean {
         if (currentJob?.isActive == true) {
             AgentLogger.log("SYS", "已有 Agent 任务在运行，忽略本次启动")
@@ -192,6 +198,26 @@ object AgentRunner {
                     }
                 }
             }
+            /**
+             * 把还没落库的流式正文存成一条 interrupted 助手消息。
+             * 手动停止由 MainActivity.interruptAgent 处理；这里覆盖 HTTP 429 / 网络错误 /
+             * SSE 解析异常——以前这些情况下半句话直接丢弃，用户只能从头再来。
+             */
+            fun capturePartialAsInterrupted() {
+                flushBufs() // flushBufs 内部已持 bufLock
+                val partial = _snapshot.value.streaming.trimEnd()
+                if (partial.isBlank()) return
+                val last = _snapshot.value.history.lastOrNull()
+                // 避免与已经落库的 assistant_text 重复
+                if (last != null && last.role == "assistant" && last.content == partial) return
+                _snapshot.value = _snapshot.value.copy(
+                    history = _snapshot.value.history + ChatMessage(
+                        role = "assistant", content = partial, type = "text", interrupted = true
+                    ),
+                    streaming = "",
+                )
+            }
+
             val flushJob = launch {
                 while (isActive) {
                     delay(32.milliseconds)
@@ -201,8 +227,15 @@ object AgentRunner {
             }
 
             try {
+                // 当前分组随会话一起注入协程上下文，工具/注入层按它做作用域过滤。
+                val currentGroupId = runCatching {
+                    net.xinkong.furagent.data.SessionStore.load(ctx, sessionId)?.groupId.orEmpty()
+                }.getOrDefault("")
+                val sessionSampling = runCatching {
+                    net.xinkong.furagent.data.SessionStore.load(ctx, sessionId)?.sampling
+                }.getOrNull()
                 withContext(
-                    ToolRegistry.SessionIdElement(sessionId)
+                    ToolRegistry.SessionIdElement(sessionId) + ToolRegistry.GroupIdElement(currentGroupId)
                 ) {
                 runAgentTurn(
                     profile = profile,
@@ -212,6 +245,9 @@ object AgentRunner {
                     settings = settings,
                     cancelGen = cancelGen,
                     sessionPrompt = sessionPrompt,
+                    sampling = sessionSampling,
+                    continuationPrefix = continuationPrefix,
+                    takeQueuedUserMessage = takeQueuedUserMessage,
                     onHistoryChanged = { newHistory ->
                         if (!isCurrent()) return@runAgentTurn
                         val oldSize = _snapshot.value.history.size
@@ -230,8 +266,9 @@ object AgentRunner {
                     },
                     onError = { err ->
                         if (!isCurrent()) return@runAgentTurn
-                        // 错误走独立字段：不清 thinking（thinking 由 onFinish 清），
-                        // 也不进 history（不进 AI 聊天气泡）
+                        // 错误本身走独立字段（不占 AI 气泡），但已输出的半句话要留下来，
+                        // 否则 429 之后用户只能眼看写了一半的代码消失、重新从头生成。
+                        capturePartialAsInterrupted()
                         _snapshot.value = _snapshot.value.copy(error = err)
                     },
                     onReasoning = { r ->
@@ -258,6 +295,15 @@ object AgentRunner {
                         if (!isCurrent()) return@finish
 
                         val finalHistory = _snapshot.value.history
+                        AgentEventBus.publish(AgentCompletionEvent.make(
+                            sessionId = sessionId,
+                            turnId = myToken.toString(),
+                            status = AgentCompletionEvent.STATUS_SUCCESS,
+                            finalText = finalHistory.lastOrNull { it.role == "assistant" && it.type == "text" }?.content.orEmpty(),
+                            toolCount = finalHistory.count { it.type == "tool_call" },
+                            startedAt = _snapshot.value.startedAt,
+                            platform = "mobile"
+                        ))
                         _snapshot.value = _snapshot.value.copy(
                             isRunning = false,
                             currentToolName = "",
@@ -284,9 +330,10 @@ object AgentRunner {
 
                             try {
                                 NotificationHelper.clearLiveActivity(ctx)
-                                // Live 通知撤掉后补一条持久完成通知：切到别的 App 也知道做完了，
-                                // 点通知回来看结果。只在 live 模式下发，避免与普通通知模式重复。
-                                if ((prefs.getString("notification_mode", "off") ?: "off") == "live") {
+                                // Live 通知撤掉后补一条持久完成通知。
+                                // 已开启统一的「最终回复弹窗」时由MainActivity弹，这里不再重复。
+                                if (!settings.notifyFinalReply &&
+                                    (prefs.getString("notification_mode", "off") ?: "off") == "live") {
                                     val lastReply = finalHistory.lastOrNull {
                                         it.role == "assistant" && it.type == "text"
                                     }?.content.orEmpty()
@@ -303,6 +350,15 @@ object AgentRunner {
             } catch (e: CancellationException) {
                 if (isCurrent()) {
                     AgentLogger.log("SYS", "Agent 任务被取消")
+                    AgentEventBus.publish(AgentCompletionEvent.make(
+                        sessionId = sessionId,
+                        turnId = myToken.toString(),
+                        status = AgentCompletionEvent.STATUS_CANCELLED,
+                        finalText = "",
+                        toolCount = _snapshot.value.history.count { it.type == "tool_call" },
+                        startedAt = _snapshot.value.startedAt,
+                        platform = "mobile"
+                    ))
                     _snapshot.value = _snapshot.value.copy(
                         isRunning = false, currentToolName = "", thinking = "", reasoning = "", streaming = ""
                     )
@@ -319,7 +375,18 @@ object AgentRunner {
                 throw e
             } catch (e: Exception) {
                 if (isCurrent()) {
-                    AgentLogger.log("ERR", "Agent 任务异常：${e.javaClass.simpleName}: ${e.message}")
+                    AgentLogger.log("ERR", "Agent 任务异常：${e.describe}")
+                    AgentEventBus.publish(AgentCompletionEvent.make(
+                        sessionId = sessionId,
+                        turnId = myToken.toString(),
+                        status = AgentCompletionEvent.STATUS_FAILED,
+                        finalText = "",
+                        error = e.describe,
+                        toolCount = _snapshot.value.history.count { it.type == "tool_call" },
+                        startedAt = _snapshot.value.startedAt,
+                        platform = "mobile"
+                    ))
+                    capturePartialAsInterrupted()
                     _snapshot.value = _snapshot.value.copy(
                         isRunning = false, currentToolName = "", thinking = "", streaming = ""
                     )
@@ -350,6 +417,21 @@ object AgentRunner {
         val ctx = context.applicationContext
         appContext = ctx
 
+        // 必须在 token 递增前发布：下面的协程取消路径里 isCurrent() 会变为 false，
+        // 因此在那里发取消事件会漏。这里先按当前快照补发一次。
+        if (currentJob?.isActive == true) {
+            val snap = _snapshot.value
+            AgentEventBus.publish(AgentCompletionEvent.make(
+                sessionId = snap.sessionId,
+                turnId = taskToken.toString(),
+                status = AgentCompletionEvent.STATUS_CANCELLED,
+                finalText = "",
+                toolCount = snap.history.count { it.type == "tool_call" },
+                startedAt = snap.startedAt,
+                platform = "mobile"
+            ))
+        }
+
         // token 递增，旧任务的所有回调立刻失效
         taskToken++
         AgentSession.cancelCurrentCall()
@@ -365,7 +447,7 @@ object AgentRunner {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "停止 TTS 失败：${e.javaClass.simpleName}: ${e.message}"
+                "停止 TTS 失败：${e.describe}"
             )
         }
         try {
@@ -373,7 +455,7 @@ object AgentRunner {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "清除实时通知失败：${e.javaClass.simpleName}: ${e.message}"
+                "清除实时通知失败：${e.describe}"
             )
         }
         try {
@@ -381,7 +463,7 @@ object AgentRunner {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "停止 AgentService 失败：${e.javaClass.simpleName}: ${e.message}"
+                "停止 AgentService 失败：${e.describe}"
             )
         }
     }
@@ -413,7 +495,7 @@ object AgentRunner {
         scope.launch {
             delay(150.milliseconds)
             if (myToken != taskToken) return@launch
-            SpeechHelper.speak(clean.take(500))
+            SpeechHelper.speakSmart(clean, maxChars = 500)
         }
     }
 
@@ -444,9 +526,7 @@ object AgentRunner {
 
         val newMsgs = newHistory.subList(safeStart, newHistory.size)
         // 脆弱解构清理 显式字段访问，不依赖 ChatMessage 字段位置顺序。
-        for (msg in newMsgs) {
-            val content = msg.content
-            val type = msg.type
+        for ((_, _, content, type) in newMsgs) {
             if (type != "tool_call") continue
             val display = content.substringBefore('\n').trim()
             if (display.isBlank()) continue

@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.tools
 
+import net.xinkong.furagent.shared.util.str
+import net.xinkong.furagent.shared.util.strOr
 import net.xinkong.furagent.desktop.data.ScheduleStore
 import net.xinkong.furagent.desktop.data.ScheduledTask
 import net.xinkong.furagent.shared.tools.ToolResult
@@ -21,9 +23,9 @@ object ScheduleTools {
         ToolDef(
             name = "schedule",
             displayName = "定时任务",
-            description = "定时任务管理（秒级轮询 / cron / 条件触发）。op=create 创建任务（action 支持 notify/run_tool/run_workflow/open_app/run_command/run_agent，可带 trigger_time / repeat_mode / interval_seconds / cron_expression / conditions 等）；op=list 列出所有任务；op=cancel 按 task_id 或 keyword 取消。run_tool 可调用任意桌面工具，包括 pc 相关的手机端调用。run_agent 让 AI 定时主动说话（prompt 必填，可带 session_id 把回复写回会话）。" +
+            description = "Scheduled task management (second-level polling / cron / condition triggers). op=create creates a task (action supports notify/run_tool/run_workflow/open_app/run_command/run_agent, with optional trigger_time / repeat_mode / interval_seconds / cron_expression / conditions, etc.); op=list lists all tasks; op=cancel cancels by task_id or keyword. run_tool can call any desktop tool, including PC-related phone-side calls. run_agent makes the AI speak proactively on schedule (prompt required; optional session_id writes the reply back to a session)." +
                     "条件触发类型：time_between / weekday_in / process_running / network_available / command_matches。",
-            paramsSchema = """{"type":"object","properties":{"op":{"type":"string","enum":["create","list","cancel"]},"action":{"type":"string"},"description":{"type":"string"},"trigger_time":{"type":"string"},"repeat_mode":{"type":"string"},"interval_seconds":{"type":"integer"},"cron_expression":{"type":"string"},"notification_title":{"type":"string"},"notification_content":{"type":"string"},"tool_name":{"type":"string"},"tool_args":{"type":"string"},"workflow_name":{"type":"string"},"app_path":{"type":"string"},"command":{"type":"string"},"prompt":{"type":"string"},"session_id":{"type":"string"},"conditions":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"},"operator":{"type":"string"},"value":{"type":"string"},"value2":{"type":"string"}}}},"condition_mode":{"type":"string"},"skip_if_not_met":{"type":"boolean"},"task_id":{"type":"string"},"keyword":{"type":"string"}},"required":["op"]}"""
+            paramsSchema = """{"type":"object","properties":{"op":{"type":"string","enum":["create","list","cancel"]},"action":{"type":"string"},"description":{"type":"string"},"trigger_time":{"type":"string"},"repeat_mode":{"type":"string","description":"once/weekly/interval/cron. weekly uses repeat_days"},"interval_seconds":{"type":"integer"},"cron_expression":{"type":"string"},"repeat_days":{"type":"string","description":"Weekly repeat days, comma-separated 0-6 (0=Sunday,1=Monday...6=Saturday), e.g. '1,3,5'. Only effective when repeat_mode=weekly"},"notification_title":{"type":"string"},"notification_content":{"type":"string"},"tool_name":{"type":"string"},"tool_args":{"type":"string"},"workflow_name":{"type":"string"},"app_path":{"type":"string"},"command":{"type":"string"},"prompt":{"type":"string"},"session_id":{"type":"string"},"conditions":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"},"operator":{"type":"string"},"value":{"type":"string"},"value2":{"type":"string"}}}},"condition_mode":{"type":"string"},"skip_if_not_met":{"type":"boolean"},"task_id":{"type":"string"},"keyword":{"type":"string"}},"required":["op"]}"""
         )
     )
 
@@ -38,7 +40,7 @@ object ScheduleTools {
      */
     fun execute(name: String, args: JSONObject, currentSessionId: String = ""): ToolResult? {
         if (name != "schedule") return null
-        val op = args.optString("op", "").lowercase()
+        val op = args.str("op").lowercase()
         return when (op) {
             "create" -> doCreate(args, currentSessionId)
             "list" -> doList()
@@ -48,8 +50,8 @@ object ScheduleTools {
     }
 
     private fun doCreate(args: JSONObject, currentSessionId: String = ""): ToolResult {
-        val action = args.optString("action", "").trim()
-        val description = args.optString("description", "").trim()
+        val action = args.str("action")
+        val description = args.str("description")
         if (action !in listOf("notify", "run_tool", "run_workflow", "open_app", "run_command", "run_agent")) {
             return ToolResult.fail("不支持的 action=$action")
         }
@@ -57,13 +59,13 @@ object ScheduleTools {
 
         val intervalSeconds = args.optInt("interval_seconds", 0)
             .coerceIn(0, ScheduleStore.MAX_INTERVAL_SECONDS)
-        val repeatMode = args.optString("repeat_mode", "once").trim()
+        val repeatMode = args.strOr("repeat_mode", "once")
         if (repeatMode !in listOf("once", "interval", "daily", "cron")) {
             return ToolResult.fail("不支持的 repeat_mode=$repeatMode")
         }
 
         val sdf = DateFormats.dateTimeFormatter()
-        val triggerStr = args.optString("trigger_time", "").trim()
+        val triggerStr = args.str("trigger_time")
         val triggerTime: Long = when {
             triggerStr.isNotBlank() -> {
                 try {
@@ -84,7 +86,7 @@ object ScheduleTools {
         if (repeatMode == "interval" && intervalSeconds < ScheduleStore.MIN_INTERVAL_SECONDS) {
             return ToolResult.fail("interval_seconds 最小 ${ScheduleStore.MIN_INTERVAL_SECONDS}")
         }
-        if (repeatMode == "cron" && args.optString("cron_expression", "").isBlank()) {
+        if (repeatMode == "cron" && args.str("cron_expression").isBlank()) {
             return ToolResult.fail("repeat_mode=cron 需要 cron_expression")
         }
 
@@ -103,27 +105,32 @@ object ScheduleTools {
             }
         }
 
+        // weekly 重复日：与手机端一致，从 repeat_days（逗号分隔的 0-6）解析；
+        // 数据模型 ScheduledTask.repeatDays 与 ScheduleStore 的持久化/触发计算均已支持，
+        // 此前工具层固定写空导致桌面端无法创建每周重复任务。
+        val repeatDays = args.str("repeat_days")
+            .split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 0..6 }
         val task = ScheduledTask(
             id = ScheduleStore.newId(),
             triggerTime = triggerTime,
             repeatMode = repeatMode,
-            repeatDays = emptyList(),
+            repeatDays = if (repeatMode == "weekly") repeatDays else emptyList(),
             intervalSeconds = if (repeatMode == "interval") intervalSeconds else 0,
-            cronExpression = args.optString("cron_expression", ""),
+            cronExpression = args.str("cron_expression"),
             action = action,
-            toolName = args.optString("tool_name", ""),
-            toolArgs = args.optString("tool_args", ""),
-            workflowName = args.optString("workflow_name", ""),
-            appPath = args.optString("app_path", ""),
-            command = args.optString("command", ""),
-            notificationTitle = args.optString("notification_title", ""),
-            notificationContent = args.optString("notification_content", ""),
-            prompt = args.optString("prompt", ""),
+            toolName = args.str("tool_name"),
+            toolArgs = args.str("tool_args"),
+            workflowName = args.str("workflow_name"),
+            appPath = args.str("app_path"),
+            command = args.str("command"),
+            notificationTitle = args.str("notification_title"),
+            notificationContent = args.str("notification_content"),
+            prompt = args.str("prompt"),
             // run_agent 未显式指定会话时，自动绑定当前正在执行的会话
             //（否则回复只能走系统通知，不会出现在聊天里）
             // 从参数 currentSessionId 读（由 DesktopTools.execute 传入协程上下文里的值），
             // 不再读已删除的全局 CurrentTaskSession。
-            sessionId = args.optString("session_id", "").ifBlank {
+            sessionId = args.str("session_id").ifBlank {
                 if (action == "run_agent") currentSessionId else ""
             },
             conditions = conds,
@@ -200,8 +207,8 @@ object ScheduleTools {
     }
 
     private fun doCancel(args: JSONObject): ToolResult {
-        val taskId = args.optString("task_id", "").trim()
-        val keyword = args.optString("keyword", "").trim()
+        val taskId = args.str("task_id")
+        val keyword = args.str("keyword")
         val list = ScheduleStore.list()
         val target = when {
             taskId.isNotBlank() -> list.firstOrNull { it.id == taskId }

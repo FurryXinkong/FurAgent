@@ -41,9 +41,6 @@ class IncrementalMarkdown {
         return cachedBlocks
     }
 
-    /** 尾部行的行内 span，未闭合标记会自然退化为普通文本。 */
-    fun tailSpans(tail: String): List<MdSpan> = MarkdownParser.parseInline(tail)
-
     fun reset() {
         cachedPrefix = ""
         cachedBlocks = emptyList()

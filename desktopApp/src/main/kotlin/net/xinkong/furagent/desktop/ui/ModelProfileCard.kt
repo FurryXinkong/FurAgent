@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.ui
 
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
@@ -22,7 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import net.xinkong.furagent.desktop.data.BUILTIN_MODEL_PRESETS
 import net.xinkong.furagent.desktop.data.DesktopModelProfile
-import net.xinkong.furagent.desktop.ui.theme.Radius
+import net.xinkong.furagent.shared.ui.Radius
 import net.xinkong.furagent.shared.icons.Icons
 
 /**
@@ -55,12 +57,12 @@ fun ModelProfileCard(
             hovered -> CardHoverColor()
             else -> CardStrongColor()
         },
-        animationSpec = tween(140),
+        animationSpec = furSpec(Motion.QUICK_MS),
         label = "modelCardBg"
     )
     val borderColor by animateColorAsState(
         targetValue = if (selected) AccentColor().copy(alpha = 0.5f) else BorderColor(),
-        animationSpec = tween(140),
+        animationSpec = furSpec(Motion.QUICK_MS),
         label = "modelCardBorder"
     )
 
@@ -198,20 +200,19 @@ fun EditModelProfileDialog(
     var keyRevealed by remember { mutableStateOf(false) }
     var supportsThinking by remember { mutableStateOf(initial.supportsThinking) }
     var supportsVision by remember { mutableStateOf(initial.supportsVision) }
-    var temperature by remember { mutableStateOf(initial.temperature.toFloat()) }
-    var presencePenalty by remember { mutableStateOf(initial.presencePenalty.toFloat()) }
-    var frequencyPenalty by remember { mutableStateOf(initial.frequencyPenalty.toFloat()) }
     var selectedPresetId by remember { mutableStateOf<String?>(null) }
     var protocol by remember { mutableStateOf(initial.protocol.ifBlank { "openai" }) }
+    var balanceUrl by remember { mutableStateOf(initial.balanceUrl) }
     val isImageModel = initial.kind == "image"
 
     GlassDialog(
         title = title,
         onDismiss = onDismiss,
+        fullScreen = true,
         width = 640.dp,
         content = {
             Column(
-                Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (isImageModel) {
@@ -301,6 +302,12 @@ fun EditModelProfileDialog(
                                 )
                             }
                         })
+                    GlassTextField(
+                        balanceUrl, { balanceUrl = it },
+                        label = net.xinkong.furagent.shared.i18n.Localization.t("ui.balance_url"),
+                        placeholder = "https://api.deepseek.com/user/balance",
+                        singleLine = true
+                    )
                     GlassSwitchRow(
                         title = net.xinkong.furagent.shared.i18n.Localization.t("ui.supports_deep_thinking"),
                         subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.when_off_hides_the_deep_thinking_toggle_e_g_non_thinking_dee"),
@@ -312,76 +319,11 @@ fun EditModelProfileDialog(
                         checked = supportsVision
                     ) { supportsVision = it }
 
-                    // 采样温度
-                    Column(Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.sampling_temperature"), fontSize = 13.sp, color = TextPrimary())
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                String.format(java.util.Locale.US, "%.2f", temperature),
-                                fontSize = 13.sp, color = AccentColor(), fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        Text(
-                            net.xinkong.furagent.shared.i18n.Localization.t("ui.lower_is_more_stable_good_for_tool_use_higher_is_more_creati"),
-                            fontSize = 11.sp, color = TextSecondary()
-                        )
-                        GradientSlider(
-                            value = temperature,
-                            onValueChange = { temperature = it },
-                            valueRange = 0f..1.5f,
-                            steps = 29
-                        )
-                    }
-
-                    // 存在惩罚
-                    Column(Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.presence_penalty"), fontSize = 13.sp, color = TextPrimary())
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                String.format(java.util.Locale.US, "%.2f", presencePenalty),
-                                fontSize = 13.sp, color = AccentColor(), fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        Text(
-                            net.xinkong.furagent.shared.i18n.Localization.t("ui.positive_encourages_new_topics_negative_encourages_repetitio"),
-                            fontSize = 11.sp, color = TextSecondary()
-                        )
-                        GradientSlider(
-                            value = presencePenalty,
-                            onValueChange = { presencePenalty = it },
-                            valueRange = -2f..2f,
-                            steps = 39
-                        )
-                    }
-
-                    // 频率惩罚
-                    Column(Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.frequency_penalty"), fontSize = 13.sp, color = TextPrimary())
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                String.format(java.util.Locale.US, "%.2f", frequencyPenalty),
-                                fontSize = 13.sp, color = AccentColor(), fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        Text(
-                            net.xinkong.furagent.shared.i18n.Localization.t("ui.positive_suppresses_repeated_wording_negative_encourages_it"),
-                            fontSize = 11.sp, color = TextSecondary()
-                        )
-                        GradientSlider(
-                            value = frequencyPenalty,
-                            onValueChange = { frequencyPenalty = it },
-                            valueRange = -2f..2f,
-                            steps = 39
-                        )
-                    }
                 }
             }
         },
         actions = {
-            TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary()) }
+            TextButton(onClick = { EditorPageBus.close() }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"), color = TextSecondary()) }
             TextButton(onClick = {
                 // 模型名允许为空：只填裸 base 时保存后会自动探测 /models
                 if (name.isNotBlank() && baseUrl.isNotBlank()) {
@@ -391,14 +333,18 @@ fun EditModelProfileDialog(
                             model = model.trim(), apiKey = apiKey.trim(),
                             supportsThinking = supportsThinking,
                             supportsVision = supportsVision,
-                            temperature = temperature.toDouble(),
-                            frequencyPenalty = frequencyPenalty.toDouble(),
+                            // 采样参数已移到「会话设置」，这里保留原值不覆盖。
+                            temperature = initial.temperature,
+                            presencePenalty = initial.presencePenalty,
+                            frequencyPenalty = initial.frequencyPenalty,
                             kind = initial.kind,
-                            protocol = protocol
+                            protocol = protocol,
+                            balanceUrl = balanceUrl.trim()
                         )
                         )
+                    EditorPageBus.close()
                 }
-            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save"), color = AccentColor(), fontWeight = FontWeight.SemiBold) }
+            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.save"), color = AccentColor(), fontWeight = FontWeight.SemiBold) }
         }
     )
 }

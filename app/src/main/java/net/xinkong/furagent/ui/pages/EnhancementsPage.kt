@@ -1,4 +1,11 @@
 package net.xinkong.furagent.ui.pages
+import net.xinkong.furagent.shared.ui.FurSectionTitle
+import net.xinkong.furagent.shared.ui.FurDivider
+import net.xinkong.furagent.shared.i18n.Localization
+
+import net.xinkong.furagent.ui.PocoPageScaffold
+import net.xinkong.furagent.ui.Button
+import net.xinkong.furagent.ui.OutlinedButton
 
 import android.content.Context
 import android.content.Intent
@@ -25,7 +32,7 @@ import kotlinx.coroutines.launch
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.system.*
 import net.xinkong.furagent.ui.*
-import net.xinkong.furagent.ui.theme.AppRadius
+import net.xinkong.furagent.shared.ui.Radius
 
 /**
  * 增强组件页。
@@ -106,7 +113,7 @@ fun EnhancementsPage(onBack: () -> Unit) {
 
     ApplyBackgroundBlur(true)
 
-    Scaffold(
+    PocoPageScaffold(
         topBar = {
             PocoPageTopBar(
                 title = net.xinkong.furagent.shared.i18n.Localization.t("ui.enhancements"),
@@ -114,8 +121,6 @@ fun EnhancementsPage(onBack: () -> Unit) {
                 onBack = onBack
             )
         },
-        containerColor = glassPageBg(),
-        contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { padding ->
         Box(
             Modifier
@@ -161,7 +166,7 @@ fun EnhancementsPage(onBack: () -> Unit) {
                 }
 
                 // ── Shizuku
-                item { PocoGroupTitle("Shizuku") }
+                item { FurSectionTitle("Shizuku") }
                 item {
                     ComponentCard(
                         component = EnhancementCatalog.SHIZUKU,
@@ -183,13 +188,13 @@ fun EnhancementsPage(onBack: () -> Unit) {
                                             notifyToast(context, if (ok) net.xinkong.furagent.shared.i18n.Localization.t("ui.authorized") else net.xinkong.furagent.shared.i18n.Localization.t("ui.authorization_incomplete"))
                                         }
                                     },
-                                    shape = RoundedCornerShape(AppRadius.SM)
+                                    shape = RoundedCornerShape(Radius.SM)
                                 ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.authorize_furagent")) }
                             }
                             if (shizukuInstalled && !shizukuAvailable) {
                                 OutlinedButton(
                                     onClick = { launchPackage(context, "moe.shizuku.privileged.api") },
-                                    shape = RoundedCornerShape(AppRadius.SM)
+                                    shape = RoundedCornerShape(Radius.SM)
                                 ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.open_shizuku_launcher")) }
                             }
                         }
@@ -197,7 +202,7 @@ fun EnhancementsPage(onBack: () -> Unit) {
                 }
 
                 // ── Termux
-                item { PocoGroupTitle("Termux") }
+                item { FurSectionTitle("Termux") }
                 item {
                     ComponentCard(
                         component = EnhancementCatalog.TERMUX,
@@ -222,7 +227,7 @@ fun EnhancementsPage(onBack: () -> Unit) {
                                         // Termux 未安装时该请求会被系统直接拒绝，所以先判安装。
                                         termuxPermLauncher.launch(TermuxBridge.PERMISSION_RUN_COMMAND)
                                     },
-                                    shape = RoundedCornerShape(AppRadius.SM)
+                                    shape = RoundedCornerShape(Radius.SM)
                                 ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.grant_run_permission")) }
                             }
                             if (termuxInstalled && termuxGranted && termuxExternalAllowed != true) {
@@ -231,7 +236,7 @@ fun EnhancementsPage(onBack: () -> Unit) {
                                         copyToClipboard(context, TermuxBridge.setupCommand(context))
                                         notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.command_copied_paste_into_termux_and_press_enter"))
                                     },
-                                    shape = RoundedCornerShape(AppRadius.SM)
+                                    shape = RoundedCornerShape(Radius.SM)
                                 ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_launch_command")) }
                                 OutlinedButton(
                                     onClick = {
@@ -239,7 +244,7 @@ fun EnhancementsPage(onBack: () -> Unit) {
                                             notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.cannot_open_termux_please_open_it_manually"))
                                         }
                                     },
-                                    shape = RoundedCornerShape(AppRadius.SM)
+                                    shape = RoundedCornerShape(Radius.SM)
                                 ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.open_termux")) }
                             }
                             if (termuxInstalled && termuxGranted) {
@@ -260,7 +265,7 @@ fun EnhancementsPage(onBack: () -> Unit) {
                                             )
                                         }
                                     },
-                                    shape = RoundedCornerShape(AppRadius.SM)
+                                    shape = RoundedCornerShape(Radius.SM)
                                 ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.re_check")) }
                             }
                         }
@@ -279,8 +284,10 @@ fun EnhancementsPage(onBack: () -> Unit) {
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    "这一步会在 Termux 里拉起一个常驻的本地服务端（127.0.0.1:${TermuxHttp.PORT}），" +
-                                            net.xinkong.furagent.shared.i18n.Localization.t("ui.afterwards_furagent_connects_to_it_directly_to_run_commands") +
+                                    net.xinkong.furagent.shared.i18n.Localization.t(
+                                        "ui.termux_setup_command_intro", TermuxHttp.PORT
+                                    ) +
+                                        net.xinkong.furagent.shared.i18n.Localization.t("ui.afterwards_furagent_connects_to_it_directly_to_run_commands") +
                                             net.xinkong.furagent.shared.i18n.Localization.t("ui.intent_based_termux_launch_is_avoided_because_android_12_blo") +
                                             net.xinkong.furagent.shared.i18n.Localization.t("ui.foreground_services_so_commands_never_run_and_results_never") +
                                             net.xinkong.furagent.shared.i18n.Localization.t("ui.neither_furagent_nor_shizuku_can_start_a_process_under_termu"),
@@ -290,7 +297,7 @@ fun EnhancementsPage(onBack: () -> Unit) {
                                 Spacer(Modifier.height(10.dp))
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                    shape = RoundedCornerShape(AppRadius.SM),
+                                    shape = RoundedCornerShape(Radius.SM),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
@@ -336,7 +343,7 @@ fun EnhancementsPage(onBack: () -> Unit) {
                                     Spacer(Modifier.height(4.dp))
                                     Surface(
                                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
-                                        shape = RoundedCornerShape(AppRadius.SM),
+                                        shape = RoundedCornerShape(Radius.SM),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Text(
@@ -353,7 +360,7 @@ fun EnhancementsPage(onBack: () -> Unit) {
                 }
 
                 // ── 协议与来源
-                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.license_and_sources")) }
+                item { FurSectionTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.license_and_sources")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp)) {
@@ -383,10 +390,7 @@ fun EnhancementsPage(onBack: () -> Unit) {
                                     ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.source_repository")) }
                                 }
                                 if (index != EnhancementCatalog.all.lastIndex) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(vertical = 6.dp),
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                    )
+                                    FurDivider(modifier = Modifier.padding(vertical = 6.dp))
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
@@ -432,6 +436,9 @@ private fun ComponentCard(
                     component.name,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
+                    // 与同类卡片标题一致显式走主题色，避免继承的 LocalContentColor
+                    // 被外层 Surface 覆盖成近黑（深色主题下会看不清）。
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
                 StatusChip(statusText, statusOk, statusWarn)
@@ -450,8 +457,9 @@ private fun ComponentCard(
             if (versionText.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    if (versionUnsupported) "版本 $versionText · 低于 0.109，无法接通"
-                    else "版本 $versionText",
+                    if (versionUnsupported) Localization.t(
+                        "ui.version_below_required_cannot_connect", versionText
+                    ) else Localization.t("ui.version_label", versionText),
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
@@ -543,12 +551,14 @@ private fun ComponentCard(
                 ) { extraActions() }
             }
 
-            // 注意事项
-            if (component.caution.isNotBlank()) {
+            // 注意事项：组件已就绪（statusOk）时不再用红色警告块刷屏。
+            // Shizuku 已授权 / Termux 已就绪后还弹「装好后要启动服务」，
+            // 用户读到的是与现状矛盾的噪音；真正需要行动时才显示。
+            if (!statusOk && component.caution.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
-                    shape = RoundedCornerShape(AppRadius.SM),
+                    shape = RoundedCornerShape(Radius.SM),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(modifier = Modifier.padding(10.dp)) {
@@ -575,7 +585,8 @@ private fun ComponentCard(
 private fun StatusChip(text: String, ok: Boolean, warn: Boolean) {
     val color = when {
         ok -> SuccessColor()
-        warn -> MaterialTheme.colorScheme.error
+        // 待授权/待配置是「提醒」不是「错误」：红色只留给真正的失败。
+        warn -> WarningColor()
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(
@@ -615,5 +626,5 @@ private fun launchPackage(context: Context, pkg: String): Boolean = try {
 }
 
 private fun copyToClipboard(context: Context, text: String) {
-    net.xinkong.furagent.system.AndroidClipboard.copy(context, text)
+    AndroidClipboard.copy(context, text)
 }

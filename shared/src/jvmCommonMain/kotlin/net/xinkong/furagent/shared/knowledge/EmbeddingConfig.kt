@@ -79,8 +79,8 @@ object EmbeddingConfigStore {
             EmbeddingConfig(
                 enabled = o.optBoolean("enabled", false),
                 baseUrl = o.optString("baseUrl", ""),
-                // 盘上是混淆串，读出来必须是明文；SecretCodec 对明文幂等，坏数据会自愈。
-                apiKey = SecretCodec.deobfuscate(o.optString("apiKey", "")),
+                // 盘上是混淆串，读出来必须是明文；解不开的封印串置空，绝不把密文发给服务端。
+                apiKey = SecretCodec.decryptOrNull(o.optString("apiKey", "")) ?: "",
                 model = o.optString("model", ""),
                 protocol = o.optString("protocol", EmbeddingConfig.PROTOCOL_OPENAI),
                 dims = o.optInt("dims", 0),

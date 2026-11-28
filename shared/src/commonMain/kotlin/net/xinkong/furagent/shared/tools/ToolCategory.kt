@@ -53,6 +53,8 @@ object ToolCategory {
         "kb_search",
         // MCP 管理（AI 自行接入 / 删除 / 测试服务器，属于常驻能力）
         "mcp_manage",
+        // 自改设置（对齐 MCP 的 get/set_setting，AI 需能随时读写本端设置）
+        "settings",
         // 会话内聊天检索（压缩后找回早期上下文，必须常驻）
         "chat_history_search",
         // 等待（sleep 定时 / wait_sub_agents 等子代理完成）
@@ -88,6 +90,7 @@ object ToolCategory {
         "json" to listOf("格式化", "美化", "json", "csv"),
         "hash" to listOf("哈希", "校验", "摘要", "md5"),
         "web" to listOf("搜索", "联网", "搜网页", "查资料", "抓网页"),
+        "browser" to listOf("浏览器", "网页自动化", "打开网页", "点击网页", "网页截图", "登录态"),
         "http_request" to listOf("请求接口", "调接口", "api", "http"),
         "convert" to listOf("单位换算", "进制转换", "颜色转换", "换算"),
         "statistics" to listOf("统计", "平均值", "方差", "中位数"),
@@ -100,14 +103,14 @@ object ToolCategory {
         "screenshot" to listOf("截图", "截屏", "屏幕截图"),
         "view_image" to listOf("看图", "查看图片", "图片识别"),
         "python" to listOf("python", "跑脚本", "执行代码"),
-        "skill" to listOf("skill", "脚本", "自定义脚本"),
         "pytool" to listOf("脚本", "自定义脚本", "pytool", "跑脚本"),
         "apps" to listOf("应用", "打开应用", "启动程序"),
-        "system" to listOf("系统信息", "音量", "剪贴板", "壁纸"),
+        "system" to listOf("系统信息", "音量", "剪贴板"),
         "sleep" to listOf("等待", "延时", "等一会"),
         "wait_sub_agents" to listOf("等待子代理", "等子代理", "等子会话完成", "等待全部子任务"),
         "chat_history_search" to listOf("查聊天记录", "找历史消息", "之前说过什么", "检索对话", "上下文压缩"),
         "schedule" to listOf("定时", "定时任务", "计划任务"),
+        "wake" to listOf("主动唤醒", "睡眠", "睡觉", "醒来", "叫醒", "唤醒", "主动说话", "自己醒来"),
         "workflow" to listOf("工作流", "流程", "自动化"),
         "env_store" to listOf("变量", "临时存储", "环境变量"),
         "document" to listOf("文档", "生成文档", "word", "excel", "ppt", "表格", "幻灯片", "报告", "docx", "xlsx", "pptx"),
@@ -158,7 +161,7 @@ object ToolCategory {
         "app", "device", "calendar", "schedule", "workflow",
         "execute_shell", "execute_command", "set_alarm", "get_location",
         "add_contact", "notifications", "open_url", "apps", "config_sync",
-        "termux" -> "system"
+        "termux", "settings" -> "system"
 
         // 媒体
         "screenshot", "view_image", "media_session" -> "media"
@@ -169,7 +172,7 @@ object ToolCategory {
         // AI 生图（仅桌面端）
         "generate_image" -> "media"
         // 网络
-        "web", "http_request" -> "network"
+        "web", "browser", "http_request" -> "network"
 
         // 屏幕
         "ui" -> "screen"
@@ -185,12 +188,12 @@ object ToolCategory {
         "code_edit" -> "code"
 
         // 脚本（pytool 是常驻管理，python 是临时执行；项目里没有叫 skill 的工具）
-        "pytool", "python", "skill" -> "skill"
+        "pytool", "python" -> "skill"
 
         // MCP 动态工具
         else -> when {
-            name.startsWith("mcp__") -> "mcp"
-            name.startsWith("pytool_") -> "skill"
+            ToolPrefixes.isMcp(name) -> "mcp"
+            ToolPrefixes.isPytool(name) -> "skill"
             else -> "other"
         }
     }

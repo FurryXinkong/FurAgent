@@ -30,17 +30,18 @@ object KnowledgeTools {
         ToolDef(
             name = "kb_search",
             displayName = "知识库检索",
-            description = "统一检索长期记忆、按天工作日记、已导入的资料，以及过去任务的执行路径。" +
-                    "涉及用户过往偏好、项目约定、历史决策、以前做过的事、上次做到哪、" +
+            description = "Unified search across long-term memories, imported materials, and past task execution paths." +
+                    "涉及用户过往偏好、项目约定、历史决策、以前做过的事、" +
                     "已导入文档里的内容时，先用它按当前问题检索再回答，不要凭印象猜，" +
-                    "也不要只翻最近几条记忆。返回每条的来源、标题、原文片段和 id" +
-                    "（可用 kb 工具 op=remove 删除）。scope 可选 all/memory/diary/doc/playbook，默认 all。",
-            paramsSchema = """{"type":"object","properties":{"query":{"type":"string","description":"要检索的问题或关键词（用自然语言描述也可以）"},"top_k":{"type":"integer","description":"返回条数，默认 6"},"scope":{"type":"string","enum":["all","memory","diary","doc","playbook"],"description":"限定来源，默认 all（含执行路径）"}},"required":["query"]}"""
+                    "也不要只翻最近几条记忆。工作日记是按天流水，需要时用 scope=diary 单独检索。" +
+                    "返回每条的来源、标题、原文片段和 id（可用 kb 工具 op=remove 删除）。" +
+                    "scope 可选 memory/diary/doc/playbook/all，默认不含日记。",
+            paramsSchema = """{"type":"object","properties":{"query":{"type":"string","description":"Question or keywords to search (natural language is fine)"},"top_k":{"type":"integer","description":"Number of results, default 6"},"scope":{"type":"string","enum":["memory","diary","doc","playbook","all"],"description":"Restrict source; default searches memories, docs, and execution paths. Use diary only for day-by-day work logs"}},"required":["query"]}"""
         ),
         ToolDef(
             name = "kb",
             displayName = "知识库管理",
-            description = "知识库资料的导入 / 浏览 / 删除 / 统计，以及向量检索配置。" +
+            description = "Import / browse / delete / count knowledge base materials, plus vector search configuration." +
                     "op=search 检索（query）；op=add 导入一段文字（title + content，可选 tags）；" +
                     "op=add_file 导入本地纯文本文件（path，可选 title/tags，上限 2MB，UTF-8）；" +
                     "op=list 列出已导入资料；op=update 按 id 原地修改（title/content/tags，保留 id 以免向量重算）；" +
@@ -56,12 +57,9 @@ object KnowledgeTools {
 
     val NAMES: Set<String> = TOOLS.map { it.name }.toSet()
 
-    fun displayName(name: String): String =
-        TOOLS.firstOrNull { it.name == name }?.displayName ?: name
 
     private fun tagsOf(args: JSONObject): List<String> {
-        val arr: JSONArray? = args.optJSONArray("tags")
-        if (arr == null) return emptyList()
+        val arr = args.optJSONArray("tags") ?: return emptyList()
         val out = mutableListOf<String>()
         for (i in 0 until arr.length()) {
             val t = arr.optString(i, "").trim()
@@ -75,9 +73,14 @@ object KnowledgeTools {
         KnowledgeIndex.SCOPE_DIARY -> setOf(KnowledgeIndex.SCOPE_DIARY)
         KnowledgeIndex.SCOPE_DOC -> setOf(KnowledgeIndex.SCOPE_DOC)
         MemoryHub.SCOPE_PLAYBOOK -> setOf(MemoryHub.SCOPE_PLAYBOOK)
-        // 默认走统一入口：记忆 / 日记 / 资料 / 执行路径一起检索。
-        // 用户问「以前怎么做的」时，一条路径往往比任何一段文字记忆都更直接。
-        else -> MemoryHub.ALL_SCOPES
+        // 默认检索记忆 / 资料 / 执行路径，不含工作日记。
+        // 日记是按天的工作流水，属于选择性检索的数据：查它要显式 scope=diary，
+        // 避免回答「记忆里有什么」时把流水账混进来当成记忆。
+        else -> setOf(
+            KnowledgeIndex.SCOPE_MEMORY,
+            KnowledgeIndex.SCOPE_DOC,
+            MemoryHub.SCOPE_PLAYBOOK
+        )
     }
 
     private fun scopeLabel(scope: String): String = when (scope) {
@@ -91,8 +94,7 @@ object KnowledgeTools {
     /**
      * 统一检索结果渲染：跨来源，分数已按来源归一到 0~1。
      *
-     * 与 [renderHits] 的差别只在于不再假设所有命中都来自同一个打分体系，
-     * 因此不展示「词面 / 语义」标签——那对路径条目没有意义。
+     * 跨来源统一打分，因此不展示「词面 / 语义」标签——那对路径条目没有意义。
      */
     fun renderUnified(query: String, items: List<MemoryHub.Item>, maxChars: Int = 4000): String {
         if (items.isEmpty()) {
@@ -111,31 +113,6 @@ object KnowledgeTools {
         return sb.toString().trim()
     }
 
-    /** 命中来源：告诉 AI 这条是靠字面还是靠语义找到的，便于它判断可信度。 */
-    private fun sourceLabel(source: String): String = when (source) {
-        KnowledgeIndex.SOURCE_VECTOR -> "语义"
-        KnowledgeIndex.SOURCE_HYBRID -> "词面+语义"
-        else -> "词面"
-    }
-
-    /** 检索结果渲染给 AI 看。带来源与 id，方便它引用或删除。 */
-    fun renderHits(query: String, hits: List<KnowledgeIndex.Hit>, maxChars: Int = 4000): String {
-        if (hits.isEmpty()) {
-            return "知识库未命中「$query」。可以换个说法再搜，或用 kb 工具 op=add / op=add_file 先导入相关资料。"
-        }
-        val sb = StringBuilder()
-        sb.append("知识库检索「").append(query).append("」命中 ").append(hits.size).append(" 条：\n")
-        for ((idx, h) in hits.withIndex()) {
-            sb.append("\n${idx + 1}. [").append(scopeLabel(h.scope)).append("] ")
-                .append(h.title).append("  (").append(sourceLabel(h.source)).append(' ')
-                .append(String.format("%.2f", h.score))
-                .append(", id=").append(h.id).append(")\n")
-            sb.append("   ").append(h.snippet.replace("\n", " ")).append('\n')
-            if (sb.length >= maxChars) break
-        }
-        return sb.toString().trim()
-    }
-
     /**
      * 给 system prompt 用的紧凑版：只注入记忆 / 资料，不注入流水账日记，
      * 且不带相关度等给 AI 看的元信息。
@@ -143,10 +120,10 @@ object KnowledgeTools {
      * 与 MemoryStore.toPromptString(query) 配合：后者负责把命中的记忆按三层分类，
      * 这里只补「导入资料」这一类 MemoryStore 里没有的命中。
      */
-    fun renderForPrompt(root: File, query: String, topK: Int = 3): String {
+    fun renderForPrompt(root: File, query: String, topK: Int = 3, groupId: String? = null): String {
         if (query.isBlank()) return ""
         val hits = try {
-            search(root, query, topK, setOf(KnowledgeIndex.SCOPE_DOC))
+            search(root, query, topK, setOf(KnowledgeIndex.SCOPE_DOC), groupId)
         } catch (_: Exception) {
             return ""
         }
@@ -164,8 +141,9 @@ object KnowledgeTools {
         root: File,
         query: String,
         topK: Int,
-        scopes: Set<String> = KnowledgeIndex.ALL_SCOPES
-    ): List<KnowledgeIndex.Hit> = KnowledgeIndex.search(root, query, topK, scopes)
+        scopes: Set<String> = KnowledgeIndex.ALL_SCOPES,
+        groupId: String? = null
+    ): List<KnowledgeIndex.Hit> = KnowledgeIndex.search(root, query, topK, scopes, groupId)
 
     /**
      * 带混合检索的执行入口。
@@ -177,7 +155,8 @@ object KnowledgeTools {
         name: String,
         args: JSONObject,
         root: File,
-        cfg: EmbeddingConfig?
+        cfg: EmbeddingConfig?,
+        groupId: String? = null
     ): ToolResult? {
         if (name !in NAMES) return null
         // 真实连通测试需要发请求，只能在 suspend 上下文做。
@@ -198,11 +177,11 @@ object KnowledgeTools {
                 // 预热失败不影响正常检索：execute 内部会退回 BM25
             }
         }
-        return execute(name, args, root)
+        return execute(name, args, root, groupId)
     }
 
     /** 双端统一执行入口。name 不在 [NAMES] 里返回 null，交给调用方继续分发。 */
-    fun execute(name: String, args: JSONObject, root: File): ToolResult? {
+    fun execute(name: String, args: JSONObject, root: File, groupId: String? = null): ToolResult? {
         if (name !in NAMES) return null
         // kb_search 是专用检索入口，忽略传进来的 op，避免 AI 拿它去做写操作
         val op = if (name == "kb_search") "search"
@@ -216,18 +195,21 @@ object KnowledgeTools {
                     else {
                         val topK = args.optInt("top_k", 6).coerceIn(1, 20)
                         val scopes = scopesOf(args.optString("scope", ""))
-                        ToolResult.ok(renderUnified(query, MemoryHub.search(root, query, topK, scopes)))
+                        ToolResult.ok(renderUnified(query, MemoryHub.search(root, query, topK, scopes, groupId)))
                     }
                 }
                 "add" -> {
                     val content = args.optString("content", "").trim()
                     if (content.isBlank()) ToolResult.fail("op=add 需要 content（资料正文）")
                     else {
+                        val scope = args.optString("scope", "").trim().lowercase()
+                        val saveGroupId = if (scope == "global") "" else (groupId ?: "")
                         val doc = KnowledgeIndex.addDoc(
                             root,
                             args.optString("title", ""),
                             content,
-                            tagsOf(args)
+                            tagsOf(args),
+                            groupId = saveGroupId
                         )
                         ToolResult.ok(
                             "已导入资料「${doc.title}」（${doc.text.length} 字，id=${doc.id}）。" +
@@ -239,8 +221,11 @@ object KnowledgeTools {
                     val path = args.optString("path", "").trim()
                     if (path.isBlank()) ToolResult.fail("op=add_file 需要 path（本地文本文件路径）")
                     else {
+                        val scope = args.optString("scope", "").trim().lowercase()
+                        val saveGroupId = if (scope == "global") "" else (groupId ?: "")
                         val doc = KnowledgeIndex.addFile(
-                            root, path, args.optString("title", ""), tagsOf(args)
+                            root, path, args.optString("title", ""), tagsOf(args),
+                            groupId = saveGroupId
                         )
                         ToolResult.ok(
                             "已导入文件 ${doc.origin} 为资料「${doc.title}」" +
@@ -272,6 +257,7 @@ object KnowledgeTools {
                 }
                 "list" -> {
                     val docs = KnowledgeIndex.readDocs(root)
+                        .filter { groupId == null || net.xinkong.furagent.shared.data.GroupScope.isVisible(it.groupId, groupId) }
                     if (docs.isEmpty()) {
                         ToolResult.ok("知识库暂无手动导入的资料。长期记忆与工作日记由系统自动纳入索引，无需导入。")
                     } else {
@@ -293,9 +279,17 @@ object KnowledgeTools {
                     if (id.isBlank() && keyword.isBlank()) {
                         ToolResult.fail("op=remove 需要 id 或 keyword（可先用 op=list 查 id）")
                     } else {
-                        val removed = KnowledgeIndex.removeDoc(root, id, keyword)
-                        if (removed.isEmpty()) ToolResult.fail("没有匹配的资料（id=$id keyword=$keyword）")
-                        else ToolResult.ok("已删除 ${removed.size} 份资料：${removed.joinToString("、")}")
+                        // 只删当前组可见的资料，避免跨组误删。
+                        val visibleIds = if (groupId == null) null else KnowledgeIndex.readDocs(root)
+                            .filter { net.xinkong.furagent.shared.data.GroupScope.isVisible(it.groupId, groupId) }
+                            .map { it.id }.toSet()
+                        if (id.isNotBlank() && visibleIds != null && id !in visibleIds) {
+                            ToolResult.fail("没有匹配的资料（该 id 不属于当前分组）")
+                        } else {
+                            val removed = KnowledgeIndex.removeDoc(root, id, keyword)
+                            if (removed.isEmpty()) ToolResult.fail("没有匹配的资料（id=$id keyword=$keyword）")
+                            else ToolResult.ok("已删除 ${removed.size} 份资料：${removed.joinToString("、")}")
+                        }
                     }
                 }
                 "stats" -> {

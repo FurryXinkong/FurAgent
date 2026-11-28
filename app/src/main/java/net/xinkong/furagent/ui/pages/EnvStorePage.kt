@@ -1,5 +1,9 @@
 package net.xinkong.furagent.ui.pages
 
+import net.xinkong.furagent.shared.util.describe
+import net.xinkong.furagent.ui.PocoPageScaffold
+import net.xinkong.furagent.ui.Button
+
 import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,7 +24,7 @@ import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.system.notifyToast
 import net.xinkong.furagent.ui.*
-import net.xinkong.furagent.ui.theme.AppRadius
+import net.xinkong.furagent.shared.ui.Radius
 
 /**
  * env_store 变量管理页面。
@@ -49,7 +53,7 @@ fun EnvStorePage(onBack: () -> Unit) {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "读取 env_store 失败：${e.javaClass.simpleName}: ${e.message}"
+                "读取 env_store 失败：${e.describe}"
             )
             emptyList()
         }
@@ -104,101 +108,6 @@ fun EnvStorePage(onBack: () -> Unit) {
 
     ApplyBackgroundBlur(true)
 
-    // 编辑对话框
-    editingKey?.let { key ->
-        AlertDialog(
-            onDismissRequest = { editingKey = null },
-            shape = RoundedCornerShape(AppRadius.DIALOG),
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_variable")) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "key：$key",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = editingValue,
-                        onValueChange = { editingValue = it },
-                        label = { Text("值") },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),
-                        minLines = 3,
-                        shape = RoundedCornerShape(AppRadius.MD_MINUS),
-                        colors = pocoFieldColors()
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (save(key, editingValue)) {
-                        refreshKey++
-                        editingKey = null
-                    }
-                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.save")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { editingKey = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
-            }
-        )
-    }
-
-    // 新增对话框
-    if (showAdd) {
-        AlertDialog(
-            onDismissRequest = { showAdd = false },
-            shape = RoundedCornerShape(AppRadius.DIALOG),
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_variable")) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = newKey,
-                        onValueChange = { newKey = it },
-                        label = { Text("key") },
-                        placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_user_name")) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(AppRadius.MD_MINUS),
-                        colors = pocoFieldColors()
-                    )
-                    OutlinedTextField(
-                        value = newValue,
-                        onValueChange = { newValue = it },
-                        label = { Text("值") },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),
-                        minLines = 3,
-                        shape = RoundedCornerShape(AppRadius.MD_MINUS),
-                        colors = pocoFieldColors()
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val k = newKey.trim()
-                    if (k.isBlank()) {
-                        notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.key_cannot_be_empty"))
-                        return@TextButton
-                    }
-                    if (save(k, newValue)) {
-                        refreshKey++
-                        showAdd = false
-                        newKey = ""
-                        newValue = ""
-                    }
-                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.add")) }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showAdd = false
-                    newKey = ""
-                    newValue = ""
-                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
-            }
-        )
-    }
-
     // 删除确认
     pendingDeleteKey?.let { key ->
         AlertDialog(
@@ -206,7 +115,7 @@ fun EnvStorePage(onBack: () -> Unit) {
             properties = androidx.compose.ui.window.DialogProperties(
                 dismissOnClickOutside = false, dismissOnBackPress = false
             ),
-            shape = RoundedCornerShape(AppRadius.DIALOG),
+            shape = RoundedCornerShape(Radius.DIALOG),
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_variable")) },
             text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_p_this_cannot_be_undone_p1", key)) },
@@ -216,7 +125,7 @@ fun EnvStorePage(onBack: () -> Unit) {
                         refreshKey++
                     }
                     pendingDeleteKey = null
-                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error) }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.delete"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteKey = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
@@ -231,7 +140,7 @@ fun EnvStorePage(onBack: () -> Unit) {
             properties = androidx.compose.ui.window.DialogProperties(
                 dismissOnClickOutside = false, dismissOnBackPress = false
             ),
-            shape = RoundedCornerShape(AppRadius.DIALOG),
+            shape = RoundedCornerShape(Radius.DIALOG),
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_all_variables")) },
             text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_p_variables_this_cannot_be_undone_p1", entries.size)) },
@@ -241,7 +150,7 @@ fun EnvStorePage(onBack: () -> Unit) {
                         refreshKey++
                     }
                     showClearConfirm = false
-                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.clear"), color = MaterialTheme.colorScheme.error) }
+                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.clear"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirm = false }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
@@ -249,7 +158,7 @@ fun EnvStorePage(onBack: () -> Unit) {
         )
     }
 
-    Scaffold(
+    PocoPageScaffold(
         topBar = {
             PocoPageTopBar(
                 title = net.xinkong.furagent.shared.i18n.Localization.t("ui.environment_variables"),
@@ -258,7 +167,7 @@ fun EnvStorePage(onBack: () -> Unit) {
                 actions = {
                     if (entries.isNotEmpty()) {
                         TextButton(onClick = { showClearConfirm = true }) {
-                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.clear"), color = MaterialTheme.colorScheme.error)
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("common.clear"), color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -273,7 +182,7 @@ fun EnvStorePage(onBack: () -> Unit) {
             ) {
                 Button(
                     onClick = { showAdd = true },
-                    shape = RoundedCornerShape(AppRadius.MD_MINUS),
+                    shape = RoundedCornerShape(Radius.SM),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
@@ -282,8 +191,6 @@ fun EnvStorePage(onBack: () -> Unit) {
                 }
             }
         },
-        containerColor = glassPageBg(),
-        contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { padding ->
         Box(
             Modifier
@@ -299,6 +206,74 @@ fun EnvStorePage(onBack: () -> Unit) {
                 alpha = 0.06f
             )
 
+            // 新增 / 编辑环境变量：就地编辑卡（非模态，列表仍可见）
+            if (showAdd || editingKey != null) {
+                Box(
+                    Modifier.fillMaxWidth().align(Alignment.TopCenter)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    PocoCard {
+                        Column(Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    if (showAdd) net.xinkong.furagent.shared.i18n.Localization.t("ui.add_variable")
+                                    else net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_variable"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = {
+                                    showAdd = false; editingKey = null
+                                    newKey = ""; newValue = ""
+                                }) { Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                            }
+                            if (showAdd) {
+                                OutlinedTextField(
+                                    value = newKey, onValueChange = { newKey = it },
+                                    label = { Text("key") },
+                                    placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_user_name")) },
+                                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(Radius.SM), colors = pocoFieldColors()
+                                )
+                            } else {
+                                Text("key：${editingKey}", style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            OutlinedTextField(
+                                value = if (showAdd) newValue else editingValue,
+                                onValueChange = { if (showAdd) newValue = it else editingValue = it },
+                                label = { Text("值") },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),
+                                minLines = 3, shape = RoundedCornerShape(Radius.SM), colors = pocoFieldColors()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = {
+                                    showAdd = false; editingKey = null
+                                    newKey = ""; newValue = ""
+                                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
+                                TextButton(onClick = {
+                                    if (showAdd) {
+                                        val k = newKey.trim()
+                                        if (k.isBlank()) {
+                                            notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.key_cannot_be_empty"))
+                                        } else if (save(k, newValue)) {
+                                            refreshKey++; showAdd = false; newKey = ""; newValue = ""
+                                        }
+                                    } else {
+                                        val k = editingKey
+                                        if (k != null && save(k, editingValue)) {
+                                            refreshKey++; editingKey = null
+                                        }
+                                    }
+                                }) { Text(if (showAdd) net.xinkong.furagent.shared.i18n.Localization.t("common.add") else net.xinkong.furagent.shared.i18n.Localization.t("common.save")) }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (entries.isEmpty()) {
                 PocoEmptyState(
                     icon = Icons.Default.Storage,
@@ -308,7 +283,7 @@ fun EnvStorePage(onBack: () -> Unit) {
                     action = {
                         Button(
                             onClick = { showAdd = true },
-                            shape = RoundedCornerShape(AppRadius.MD_MINUS)
+                            shape = RoundedCornerShape(Radius.SM)
                         ) {
                             Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
@@ -376,21 +351,21 @@ private fun EnvEntryCard(
                 )
                 IconButton(onClick = onCopy, modifier = Modifier.size(28.dp)) {
                     Icon(
-                        Icons.Default.ContentCopy, net.xinkong.furagent.shared.i18n.Localization.t("ui.copy"),
+                        Icons.Default.ContentCopy, net.xinkong.furagent.shared.i18n.Localization.t("common.copy"),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp)
                     )
                 }
                 IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
                     Icon(
-                        Icons.Default.Edit, net.xinkong.furagent.shared.i18n.Localization.t("ui.edit"),
+                        Icons.Default.Edit, net.xinkong.furagent.shared.i18n.Localization.t("common.edit"),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp)
                     )
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
                     Icon(
-                        Icons.Default.Delete, net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"),
+                        Icons.Default.Delete, net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(16.dp)
                     )

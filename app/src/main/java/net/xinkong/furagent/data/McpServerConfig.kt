@@ -1,14 +1,14 @@
 package net.xinkong.furagent.data
 
+import net.xinkong.furagent.shared.util.describe
+import net.xinkong.furagent.shared.util.McpServerConfig
+
 import android.content.Context
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.shared.util.JsonFile
 import net.xinkong.furagent.shared.util.McpConfigCodec
 import java.io.File
 
-// McpServerConfig 数据类已移入 shared/util/McpServerConfig.kt
-// 这里 typealias 保持既有 import 路径不变
-typealias McpServerConfig = net.xinkong.furagent.shared.util.McpServerConfig
 
 /** Android 端 summary 扩展：stdio 显示不支持提示 */
 fun McpServerConfig.androidSummary(): String = when (transport) {
@@ -32,7 +32,7 @@ object McpConfigStore {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "保存 MCP 配置失败（${list.size} 个）：${e.javaClass.simpleName}: ${e.message}"
+                "保存 MCP 配置失败（${list.size} 个）：${e.describe}"
             )
         }
     }

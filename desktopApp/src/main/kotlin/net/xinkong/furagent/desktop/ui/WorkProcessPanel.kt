@@ -1,4 +1,11 @@
 package net.xinkong.furagent.desktop.ui
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.shared.ui.PulsingDot
+import net.xinkong.furagent.shared.ui.MessageRenderers
+
+import net.xinkong.furagent.shared.ui.TreeBranch
+import net.xinkong.furagent.shared.ui.ParallelGroupHeader
 
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -29,8 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import net.xinkong.furagent.desktop.data.DesktopMessage
-import net.xinkong.furagent.desktop.ui.theme.Radius
+import net.xinkong.furagent.shared.data.ChatMessage
+import net.xinkong.furagent.shared.ui.Radius
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.util.*
 
@@ -39,9 +46,9 @@ import net.xinkong.furagent.shared.util.*
 @Composable
 internal fun WorkProcessRow(
     group: ChatListItem.WorkProcess,
-    onCopy: (DesktopMessage) -> Unit,
-    onReExecute: (DesktopMessage) -> Unit,
-    onDelete: (DesktopMessage) -> Unit,
+    onCopy: (ChatMessage) -> Unit,
+    onReExecute: (ChatMessage) -> Unit,
+    onDelete: (ChatMessage) -> Unit,
     onImageClick: (String) -> Unit,
     liveReasoning: String = ""
 ) {
@@ -106,10 +113,10 @@ internal fun WorkProcessRow(
  */
 @Composable
 internal fun WorkProcessItemList(
-    items: List<DesktopMessage>,
-    onCopy: (DesktopMessage) -> Unit,
-    onReExecute: (DesktopMessage) -> Unit,
-    onDelete: (DesktopMessage) -> Unit,
+    items: List<ChatMessage>,
+    onCopy: (ChatMessage) -> Unit,
+    onReExecute: (ChatMessage) -> Unit,
+    onDelete: (ChatMessage) -> Unit,
     onImageClick: (String) -> Unit,
     liveReasoning: String = ""
 ) {
@@ -124,9 +131,9 @@ internal fun WorkProcessItemList(
                     key(e.main.id) {
                         AnimatedVisibility(
                             visible = true,
-                            enter = expandVertically(tween(220)) + fadeIn(tween(180))
+                            enter = expandVertically(furSpec(Motion.NORMAL_MS)) + fadeIn(furSpec(Motion.NORMAL_MS))
                         ) {
-                            TreeBranch(isLast = runIndex == runs.lastIndex) {
+                            TreeBranch(TextSecondary(), isLast = runIndex == runs.lastIndex) {
                                 WorkProcessEntryRow(
                                     e = e, onCopy = onCopy, onReExecute = onReExecute,
                                     onDelete = onDelete, onImageClick = onImageClick
@@ -138,11 +145,11 @@ internal fun WorkProcessItemList(
             } else {
                 AnimatedVisibility(
                     visible = true,
-                    enter = expandVertically(tween(220)) + fadeIn(tween(180))
+                    enter = expandVertically(furSpec(Motion.NORMAL_MS)) + fadeIn(furSpec(Motion.NORMAL_MS))
                 ) {
-                    TreeBranch(isLast = runIndex == runs.lastIndex) {
+                    TreeBranch(TextSecondary(), isLast = runIndex == runs.lastIndex) {
                         Column(Modifier.fillMaxWidth()) {
-                            ParallelGroupHeader(run.entries.size)
+                            ParallelGroupHeader(run.entries.size, AccentColor())
                             Column(Modifier.padding(start = 10.dp)) {
                                 run.entries.forEach { e ->
                                     key(e.main.id) {
@@ -163,7 +170,7 @@ internal fun WorkProcessItemList(
     // 点开就是完整流式内容。不再丢在气泡外面单独占一行。
     if (liveReasoning.isNotBlank()) {
         key("live_reasoning") {
-            TreeBranch(isLast = true) {
+            TreeBranch(TextSecondary(), isLast = true) {
                 LiveReasoningStep(liveReasoning)
             }
         }
@@ -175,119 +182,44 @@ internal fun WorkProcessItemList(
  * 默认展开、内容随流增长，标题带呼吸点表示还在跑。
  */
 @Composable
-internal fun LiveReasoningStep(text: String) {
-    var expanded by remember { mutableStateOf(true) }
-    val lineCount = remember(text) { text.count { it == '\n' } + 1 }
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val rotation by animateFloatAsState(
-                targetValue = if (expanded) 90f else 0f,
-                animationSpec = spring(dampingRatio = 0.7f, stiffness = 400f),
-                label = "liveReasoningArrow"
-            )
-            Icon(
-                Icons.Default.ChevronRight,
-                contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
-                tint = TextSecondary(),
-                modifier = Modifier.size(14.dp).graphicsLayer { rotationZ = rotation }
-            )
-            Spacer(Modifier.width(6.dp))
-            PulsingDot()
-            Spacer(Modifier.width(6.dp))
-            Text(
-                net.xinkong.furagent.shared.i18n.Localization.t("ui.wp_thinking_line", lineCount),
-                fontSize = 12.sp,
-                color = AccentColor().copy(alpha = 0.9f)
-            )
-        }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(
-                animationSpec = tween(160, easing = FastOutSlowInEasing),
-                expandFrom = Alignment.Top
-            ),
-            exit = shrinkVertically(tween(140), shrinkTowards = Alignment.Top)
-        ) {
-            Column(Modifier.padding(start = 20.dp, top = 4.dp)) {
-                Text(
-                    text,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = TextSecondary()
-                )
-            }
-        }
-    }
-}
+internal fun LiveReasoningStep(text: String) = MessageRenderers.LiveReasoningStep(
+    text = text,
+    arrowColor = TextSecondary(),
+    accent = AccentColor(),
+    bodyColor = TextSecondary()
+)
 
-/** 思考中的呼吸点。 */
-@Composable
-private fun PulsingDot() {
-    val transition = rememberInfiniteTransition(label = "pulse")
-    val alpha by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(700, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulseAlpha"
-    )
-    Box(
-        Modifier.size(6.dp)
-            .background(AccentColor().copy(alpha = alpha), CircleShape)
-    )
-}
 
 /** 并行批次标题：告诉用户这 N 个工具是一起跑的，不是排队。 */
-@Composable
-private fun ParallelGroupHeader(count: Int) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 3.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            Icons.AutoMirrored.Filled.CallSplit,
-            contentDescription = null,
-            tint = AccentColor().copy(alpha = 0.85f),
-            modifier = Modifier.size(13.dp)
-        )
-        Spacer(Modifier.width(5.dp))
-        Text(
-            net.xinkong.furagent.shared.i18n.Localization.t("ui.parallel_n", count),
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = AccentColor().copy(alpha = 0.85f)
-        )
-    }
-}
 
 @Composable
 private fun WorkProcessEntryRow(
     e: WorkProcessEntry,
-    onCopy: (DesktopMessage) -> Unit,
-    onReExecute: (DesktopMessage) -> Unit,
-    onDelete: (DesktopMessage) -> Unit,
+    onCopy: (ChatMessage) -> Unit,
+    onReExecute: (ChatMessage) -> Unit,
+    onDelete: (ChatMessage) -> Unit,
     onImageClick: (String) -> Unit
 ) {
-    when (e.main.type) {
-        "tool_call" -> WorkProcessToolItem(
-            call = e.main, result = e.result, status = e.status,
-            onCopy = onCopy, onReExecute = onReExecute,
-            onDelete = onDelete, onImageClick = onImageClick
-        )
-        "tool_result" -> if (SubSessionInfo.isSubSession(e.main.content)) {
-            SubSessionCard(e.main)
-        } else {
-            WorkProcessResultItem(
-                result = e.main, onCopy = onCopy, onDelete = onDelete, onImageClick = onImageClick
+    // 所有工作过程条目统一套自定义右键菜单：此前只有 tool_result 走
+    // CopyableWorkItem，tool_call 与中间回复仍是 Compose 原生白色"复制"菜单
+    // （跟随系统主题、且没有复制以外的操作）。外层统一包，子项不必各自处理。
+    CopyableWorkItem(msg = e.main, onCopy = onCopy) {
+        when (e.main.type) {
+            "tool_call" -> WorkProcessToolItem(
+                call = e.main, result = e.result, status = e.status,
+                onCopy = onCopy, onReExecute = onReExecute,
+                onDelete = onDelete, onImageClick = onImageClick
             )
+            "tool_result" -> if (SubSessionInfo.isSubSession(e.main.content)) {
+                SubSessionCard(e.main)
+            } else {
+                WorkProcessResultItem(
+                    result = e.main, onCopy = onCopy, onDelete = onDelete, onImageClick = onImageClick
+                )
+            }
+            "reasoning" -> ReasoningStep(e.main.content)
+            else -> WorkProcessText(e.main)
         }
-        "reasoning" -> ReasoningStep(e.main.content)
-        else -> WorkProcessText(e.main)
     }
 }
 
@@ -296,9 +228,9 @@ private fun WorkProcessEntryRow(
  */
 @Composable
 internal fun WorkProcessResultItem(
-    result: DesktopMessage,
-    onCopy: (DesktopMessage) -> Unit,
-    onDelete: (DesktopMessage) -> Unit,
+    result: ChatMessage,
+    onCopy: (ChatMessage) -> Unit,
+    onDelete: (ChatMessage) -> Unit,
     onImageClick: (String) -> Unit
 ) {
     var expanded by remember(result.id) { mutableStateOf(false) }
@@ -309,7 +241,6 @@ internal fun WorkProcessResultItem(
     LaunchedEffect(result.content) {
         images = withContext(Dispatchers.IO) { ImagePathExtractor.extract(result.content) }
     }
-    CopyableWorkItem(msg = result, onCopy = onCopy) {
     Column(Modifier.fillMaxWidth()) {
         Surface(
             color = CardColor(),
@@ -334,7 +265,7 @@ internal fun WorkProcessResultItem(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     if (failed) {
-                        val reason = net.xinkong.furagent.shared.util.ProtocolDisplay.localizedFailureReason(result.content)
+                        val reason = ProtocolDisplay.localizedFailureReason(result.content)
                         if (reason.isNotBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.failed_reason", reason) else net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_result_failed")
                     } else net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_result"),
                     fontSize = 13.sp,
@@ -365,8 +296,8 @@ internal fun WorkProcessResultItem(
         }
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(tween(200)) + fadeIn(tween(160)),
-            exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
+            enter = expandVertically(furSpec(Motion.NORMAL_MS)) + fadeIn(furSpec(Motion.QUICK_MS)),
+            exit = shrinkVertically(furSpec(Motion.NORMAL_MS)) + fadeOut(furSpec(Motion.QUICK_MS))
         ) {
             Column(
                 Modifier.fillMaxWidth().padding(start = 18.dp, top = 4.dp),
@@ -374,7 +305,7 @@ internal fun WorkProcessResultItem(
             ) {
                 SelectionContainer {
                     Text(
-                        result.content,
+                        net.xinkong.furagent.shared.util.ProtocolDisplay.localize(result.content),
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
                         color = TextPrimary(),
@@ -389,43 +320,9 @@ internal fun WorkProcessResultItem(
             }
         }
     }
-    }
 }
 
-/**
- * 树形连线：条目左侧画 ├─ / └─ 线段，纵向拼成工作过程的树状结构。
- *
- * [isLast] 决定竖线是贯穿到底还是只画到本条目的分支点。
- */
-@Composable
-internal fun TreeBranch(isLast: Boolean, content: @Composable () -> Unit) {
-    val lineColor = TextSecondary()
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .drawBehind {
-                val x = 7.dp.toPx()
-                val y = 14.dp.toPx()
-                val branchEnd = 15.dp.toPx()
-                val stroke = 2.dp.toPx()
-                drawLine(
-                    color = lineColor,
-                    start = Offset(x, 0f),
-                    end = Offset(x, if (isLast) y else size.height),
-                    strokeWidth = stroke
-                )
-                drawLine(
-                    color = lineColor,
-                    start = Offset(x, y),
-                    end = Offset(branchEnd, y),
-                    strokeWidth = stroke
-                )
-            }
-            .padding(start = 18.dp)
-    ) {
-        content()
-    }
-}
+
 
 /**
  * 工作过程内的单个工具调用（调用 + 返回配对），默认折叠为一行紧凑摘要。
@@ -435,12 +332,12 @@ internal fun TreeBranch(isLast: Boolean, content: @Composable () -> Unit) {
  */
 @Composable
 internal fun WorkProcessToolItem(
-    call: DesktopMessage,
-    result: DesktopMessage?,
+    call: ChatMessage,
+    result: ChatMessage?,
     status: Boolean?,
-    onCopy: (DesktopMessage) -> Unit,
-    onReExecute: (DesktopMessage) -> Unit,
-    onDelete: (DesktopMessage) -> Unit,
+    onCopy: (ChatMessage) -> Unit,
+    onReExecute: (ChatMessage) -> Unit,
+    onDelete: (ChatMessage) -> Unit,
     onImageClick: (String) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -561,8 +458,8 @@ internal fun WorkProcessToolItem(
                     }
                     AnimatedVisibility(
                         visible = expanded,
-                        enter = expandVertically(tween(200)) + fadeIn(tween(160)),
-                        exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
+                        enter = expandVertically(furSpec(Motion.NORMAL_MS)) + fadeIn(furSpec(Motion.QUICK_MS)),
+                        exit = shrinkVertically(furSpec(Motion.NORMAL_MS)) + fadeOut(furSpec(Motion.QUICK_MS))
                     ) {
                         Column(
                             Modifier
@@ -576,6 +473,7 @@ internal fun WorkProcessToolItem(
                                 onRegenerate = {},
                                 onEditAndRegenerate = {},
                                 onReExecute = onReExecute,
+                                onContinue = {},
                                 onDelete = onDelete,
                                 onImageClick = onImageClick,
                                 toolStatus = status
@@ -587,6 +485,7 @@ internal fun WorkProcessToolItem(
                                     onRegenerate = {},
                                     onEditAndRegenerate = {},
                                     onReExecute = onReExecute,
+                                    onContinue = {},
                                     onDelete = onDelete,
                                     onImageClick = onImageClick
                                 )
@@ -605,7 +504,7 @@ internal fun WorkProcessToolItem(
  * 与普通消息气泡同款样式，默认限制 2 行，点击气泡展开/收起（右下倒三角指示）。
  */
 @Composable
-internal fun WorkProcessText(msg: DesktopMessage) {
+internal fun WorkProcessText(msg: ChatMessage) {
     var expanded by remember { mutableStateOf(false) }
     val needsCollapse = remember(msg.content) {
         shouldCollapseContent(msg.content)
@@ -707,13 +606,13 @@ internal fun ReasoningStep(text: String) {
         AnimatedVisibility(
             visible = expanded,
             enter = expandVertically(
-                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                animationSpec = furSpec(Motion.NORMAL_MS),
                 expandFrom = Alignment.Top
-            ) + fadeIn(tween(160)),
+            ) + fadeIn(furSpec(Motion.QUICK_MS)),
             exit = shrinkVertically(
-                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                animationSpec = furSpec(Motion.NORMAL_MS),
                 shrinkTowards = Alignment.Top
-            ) + fadeOut(tween(120))
+            ) + fadeOut(furSpec(Motion.QUICK_MS))
         ) {
             Text(
                 text,

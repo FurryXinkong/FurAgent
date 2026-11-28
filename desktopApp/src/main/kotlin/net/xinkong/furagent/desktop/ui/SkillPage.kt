@@ -1,6 +1,14 @@
 package net.xinkong.furagent.desktop.ui
+import net.xinkong.furagent.shared.skill.BrokenSkill
+import net.xinkong.furagent.shared.skill.SkillConfig
+import net.xinkong.furagent.shared.skill.SkillMeta
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -8,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import net.xinkong.furagent.shared.ui.contextMenuAnchor
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
@@ -19,8 +28,9 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.xinkong.furagent.desktop.data.*
-import net.xinkong.furagent.desktop.ui.theme.Radius
-import net.xinkong.furagent.desktop.ui.theme.Spacing
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.Spacing
+import net.xinkong.furagent.shared.ui.FurEmptyState
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.skill.SkillTools
 
@@ -69,12 +79,20 @@ fun SkillPage(
     val rootDir = remember { DesktopPaths.scriptsDir() }
     val running by SkillRunBus.running.collectAsState()
 
-    val filtered = remember(skills, searchText) {
-        if (searchText.isBlank()) skills
+    // 先按搜索词过滤，再把关闭的脚本沉到底部，其余按名称 A-Z。
+    // 排序依赖 configs（开关会实时变），所以 configs 必须是 remember 的 key。
+    val filtered = remember(skills, searchText, configs) {
+        val matched = if (searchText.isBlank()) skills
         else skills.filter {
             it.name.contains(searchText, ignoreCase = true) ||
                     it.description.contains(searchText, ignoreCase = true)
         }
+        matched.sortedWith(
+            compareBy(
+                { meta -> !(configs[meta.name]?.enabled ?: true) },
+                { meta -> meta.name.lowercase() }
+            )
+        )
     }
 
     val enabledCount = skills.count { configs[it.name]?.enabled ?: true }
@@ -99,7 +117,7 @@ fun SkillPage(
             }
         )
 
-        LazyColumn(
+        ScrollableLazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 horizontal = Spacing.PAGE_H,
@@ -275,38 +293,66 @@ private fun BrokenRow(b: BrokenSkill, onDeleted: () -> Unit) {
 
 @Composable
 private fun EmptySkillState(onRefresh: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Icon(
-            Icons.Default.Extension,
-            contentDescription = null,
-            tint = TextMuted(),
-            modifier = Modifier.size(56.dp)
-        )
-        Spacer(Modifier.height(16.dp))
-        Text(
-            net.xinkong.furagent.shared.i18n.Localization.t("ui.no_custom_scripts_yet"),
-            fontSize = 15.sp,
-            color = TextSecondary()
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            net.xinkong.furagent.shared.i18n.Localization.t("ui.tell_ai_make_a_script_for_this_workflow_to_create_one"),
-            fontSize = 12.sp,
-            color = TextMuted()
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            net.xinkong.furagent.shared.i18n.Localization.t("ui.or_drop_a_py_into_the_scripts_folder_with_name_description_p"),
-            fontSize = 12.sp,
-            color = TextMuted()
-        )
-        Spacer(Modifier.height(20.dp))
-        PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.placed_it_scan_again"), icon = Icons.Default.Refresh) { onRefresh() }
-    }
+    FurEmptyState(
+        icon = Icons.Default.Extension,
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.no_custom_scripts_yet"),
+        subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.tell_ai_make_a_script_for_this_workflow_to_create_one") +
+                "\n" + net.xinkong.furagent.shared.i18n.Localization.t("ui.or_drop_a_py_into_the_scripts_folder_with_name_description_p"),
+        action = {
+            PrimaryButton(
+                text = net.xinkong.furagent.shared.i18n.Localization.t("ui.placed_it_scan_again"),
+                icon = Icons.Default.Refresh
+            ) { onRefresh() }
+        }
+    )
+}
+
+/** 技能教程查看/编辑：skill.md 是 skill 的使用说明。 */
+@Composable
+private fun SkillDocDialog(name: String, onDismiss: () -> Unit) {
+    val doc = remember { mutableStateOf(SkillStore.readDoc(name)) }
+    var editing by remember { mutableStateOf(false) }
+    GlassDialog(
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.skill_doc") + " · $name",
+        onDismiss = onDismiss,
+        fullScreen = true,
+        width = 640.dp,
+        dismissOnOutside = false,
+        content = {
+            if (editing) {
+                OutlinedTextField(
+                    doc.value, { doc.value = it },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp, max = 400.dp),
+                    label = { Text("skill.md") }
+                )
+            } else {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(
+                        doc.value.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.skill_doc_hint") },
+                        fontSize = 12.sp,
+                        color = net.xinkong.furagent.desktop.ui.TextSecondary()
+                    )
+                }
+            }
+        },
+        actions = {
+            OutlinedButton(shape = RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = { editing = !editing }) {
+                Text(if (editing) net.xinkong.furagent.shared.i18n.Localization.t("common.cancel") else net.xinkong.furagent.shared.i18n.Localization.t("ui.configure"))
+            }
+            if (editing) {
+                Button(
+                    shape = RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius),
+                    onClick = {
+                        SkillStore.saveDoc(name, doc.value)
+                        editing = false
+                    }
+                ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.save")) }
+            }
+            OutlinedButton(shape = RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = { EditorPageBus.close() }) {
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("common.close"))
+            }
+        }
+    )
 }
 
 // 单个脚本卡片
@@ -323,6 +369,8 @@ private fun SkillCard(
     var showInfo by remember { mutableStateOf(false) }
     var showRun by remember { mutableStateOf(false) }
     var showConfig by remember { mutableStateOf(false) }
+    var showDoc by remember { mutableStateOf(false) }
+    val menu = rememberContextMenuState()
     var pendingDelete by remember { mutableStateOf(false) }
 
     val enabled = config.enabled
@@ -330,7 +378,9 @@ private fun SkillCard(
 
     GlassCard(padding = PaddingValues(Spacing.CARD_PADDING)) {
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier
+                .fillMaxWidth()
+                .then(menu.rightClick(meta.name)),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -355,7 +405,11 @@ private fun SkillCard(
                         meta.name,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (enabled) TextPrimary() else TextSecondary()
+                        color = if (enabled) TextPrimary() else TextSecondary(),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     if (isRunning) {
                         Spacer(Modifier.width(8.dp))
@@ -379,11 +433,11 @@ private fun SkillCard(
                     }
                     if (meta.params.isNotEmpty()) {
                         Spacer(Modifier.width(8.dp))
-                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.p_parameters_p1", meta.params.size), fontSize = 11.sp, color = TextMuted())
+                        net.xinkong.furagent.shared.ui.FurBadgeText(net.xinkong.furagent.shared.i18n.Localization.t("ui.p_parameters_p1", meta.params.size), fontSize = 11.sp, color = TextMuted())
                     }
                     if (meta.configSpec.isNotEmpty()) {
                         Spacer(Modifier.width(8.dp))
-                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.p_config_items_p1", meta.configSpec.size), fontSize = 11.sp, color = TextMuted())
+                        net.xinkong.furagent.shared.ui.FurBadgeText(net.xinkong.furagent.shared.i18n.Localization.t("ui.p_config_items_p1", meta.configSpec.size), fontSize = 11.sp, color = TextMuted())
                     }
                 }
                 if (meta.description.isNotBlank()) {
@@ -396,7 +450,7 @@ private fun SkillCard(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "${meta.file.name} · 超时 ${SkillStore.effectiveTimeout(meta, config)}s",
+                    "${meta.file.parentFile?.name ?: meta.name} · 超时 ${SkillStore.effectiveTimeout(meta, config)}s",
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     color = TextMuted()
@@ -408,35 +462,78 @@ private fun SkillCard(
             Switch(
                 checked = enabled,
                 onCheckedChange = onToggleEnabled,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = OnAccent(),
-                    checkedTrackColor = AccentColor(),
-                    uncheckedThumbColor = TextSecondary(),
-                    uncheckedTrackColor = CardStrongColor(),
-                    uncheckedBorderColor = BorderColor()
-                )
+                colors = glassSwitchColors()
             )
 
             Spacer(Modifier.width(8.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.details")) { showInfo = true }
-                SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.configure")) { showConfig = true }
-                SecondaryButton(
-                    text = net.xinkong.furagent.shared.i18n.Localization.t("ui.dry_run"),
-                    icon = Icons.Default.PlayArrow,
-                    enabled = !isRunning
-                ) { showRun = true }
-                DangerButton(text = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"), enabled = !isRunning) { pendingDelete = true }
+            // 主操作 + 溢出菜单：避免 5 个按钮挤一行导致文字竖排。
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = { showRun = true },
+                    enabled = !isRunning,
+                    shape = RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius)
+                ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.dry_run"), fontSize = 12.sp) }
+                Box(menu.anchor()) {
+                    CompactContextMenu(
+                        expanded = menu.expanded,
+                        onDismiss = { menu.dismiss() },
+                        offset = menu.position.offset
+                    ) {
+                        Item(
+                            label = net.xinkong.furagent.shared.i18n.Localization.t("ui.open_scripts_directory"),
+                            icon = Icons.Default.Folder,
+                            onClick = {
+                                menu.dismiss()
+                                val dir = java.io.File(DesktopPaths.scriptsDir(), "skills/${meta.name}")
+                                net.xinkong.furagent.desktop.openPathInSystem(dir.absolutePath)
+                            }
+                        )
+                        Item(
+                            label = net.xinkong.furagent.shared.i18n.Localization.t("ui.skill_doc"),
+                            icon = Icons.Default.Description,
+                            onClick = { menu.dismiss(); showDoc = true }
+                        )
+                        Item(
+                            label = net.xinkong.furagent.shared.i18n.Localization.t("ui.details"),
+                            icon = Icons.Default.Info,
+                            onClick = { menu.dismiss(); showInfo = !showInfo }
+                        )
+                        Item(
+                            label = net.xinkong.furagent.shared.i18n.Localization.t("ui.configure"),
+                            icon = Icons.Default.Settings,
+                            onClick = { menu.dismiss(); showConfig = true }
+                        )
+                        Item(
+                            label = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
+                            icon = Icons.Default.Delete,
+                            danger = true,
+                            onClick = {
+                                if (!isRunning) {
+                                    menu.dismiss()
+                                    pendingDelete = true
+                                }
+                            }
+                        )
+                    }
+                    IconActionButton(
+                        Icons.Default.MoreVert,
+                        onClick = { menu.openAtAnchor() },
+                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.more_options")
+                    )
+                }
             }
+        }
+        if (showInfo) {
+            Spacer(Modifier.height(10.dp))
+            Text(buildSkillInfo(meta, config), fontSize = 11.sp, color = TextSecondary())
         }
     }
 
-    if (showInfo) {
-        InfoDialog(
-            title = meta.name,
-            message = buildSkillInfo(meta, config),
-            onDismiss = { showInfo = false }
+    if (showDoc) {
+        SkillDocDialog(
+            name = meta.name,
+            onDismiss = { showDoc = false }
         )
     }
 
@@ -552,6 +649,7 @@ private fun SkillConfigDialog(
     GlassDialog(
         title = net.xinkong.furagent.shared.i18n.Localization.t("ui.configure_p_p1", meta.name),
         onDismiss = onDismiss,
+        fullScreen = true,
         width = 520.dp,
         content = {
             Column(Modifier.fillMaxWidth()) {
@@ -663,7 +761,7 @@ private fun SkillConfigDialog(
             }
         },
         actions = {
-            SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"), onClick = onDismiss)
+            SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"), onClick = { EditorPageBus.close() })
             PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("common.save"), loading = saving) {
                 // 组装新配置：敏感项留空则保留原值
                 val newValues = LinkedHashMap<String, Any?>()
@@ -688,7 +786,10 @@ private fun SkillConfigDialog(
                 saving = true
                 SkillRunBus.saveConfig(meta.name, newCfg) { err ->
                     saving = false
-                    if (err == null) onSaved(newCfg)
+                    if (err == null) {
+                        onSaved(newCfg)
+                        EditorPageBus.close()
+                    }
                 }
             }
         }
@@ -750,12 +851,7 @@ private fun SkillRunDialog(
                                     Switch(
                                         checked = cur,
                                         onCheckedChange = { values[k] = it.toString() },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = OnAccent(),
-                                            checkedTrackColor = AccentColor(),
-                                            uncheckedThumbColor = TextSecondary(),
-                                            uncheckedTrackColor = CardStrongColor()
-                                        )
+                                        colors = glassSwitchColors()
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     Text(
@@ -778,13 +874,13 @@ private fun SkillRunDialog(
             }
         },
         actions = {
-            SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"), onClick = onDismiss)
+            SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"), onClick = { EditorPageBus.close() })
             PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.run"), icon = Icons.Default.PlayArrow) {
                 // 二次确认受 requireConfirmSkill 控制
                 if (requireConfirm) {
                     confirming = true
                 } else {
-                    onDismiss()
+                    EditorPageBus.close()
                     SkillRunBus.run(meta, values.toMap())
                 }
             }
@@ -801,7 +897,7 @@ private fun SkillRunDialog(
             danger = true,
             onConfirm = {
                 confirming = false
-                onDismiss()
+                EditorPageBus.close()
                 SkillRunBus.run(meta, values.toMap())
             },
             onDismiss = { confirming = false }

@@ -1,9 +1,8 @@
 package net.xinkong.furagent.shared.profile
 
 import net.xinkong.furagent.shared.PlanTasks
-import net.xinkong.furagent.shared.profile.ProjectProfile.DIARY_DAYS
-import net.xinkong.furagent.shared.util.DiaryStore
 import net.xinkong.furagent.shared.util.JsonFile
+import net.xinkong.furagent.shared.util.TextClip
 import org.json.JSONObject
 import java.io.File
 
@@ -20,14 +19,15 @@ import java.io.File
  *
  * 刻意不调 LLM：
  *   素材本身就是结构化的（`[项目]` 记忆是用户显式要求记住的约定，
- *   日记标题是「刚做了什么」，任务清单是「还要做什么」）。
- *   归纳这一步用规则就能做准，而按小时调用模型只会把额度烧在重复劳动上。
+ *   任务清单是「还要做什么」）。归纳这一步用规则就能做准，
+ *   而按小时调用模型只会把额度烧在重复劳动上。
  *   规则做不准的部分交给上层——它只是上下文，不是结论。
  *
- * 素材三路：
+ * 素材两路：
  *   1. `[项目]` 前缀的长期记忆 → 项目约定（用户显式沉淀的，最可信）
- *   2. 近 [DIARY_DAYS] 天日记的 `## 时间 · 标题` → 当前在做什么
- *   3. [PlanTasks] 的任务清单 → 进行到哪
+ *   2. [PlanTasks] 的任务清单 → 当前在做什么 / 进行到哪
+ *
+ * 工作日记不参与这一层：它是按天流水，只在需要时通过 kb_search(scope=diary) 按需检索。
  */
 object ProjectProfile {
 
@@ -38,7 +38,6 @@ object ProjectProfile {
     /** 缓存有效期：1 小时。超过就重建，避免把「上午在做的事」当成「现在在做的事」。 */
     const val TTL_MS = 60 * 60 * 1000L
 
-    private const val DIARY_DAYS = 3
     private const val MAX_DOING = 6
     private const val MAX_CONVENTION = 8
     private const val MAX_PROGRESS = 10
@@ -104,7 +103,11 @@ object ProjectProfile {
      */
     fun renderForPrompt(root: File, tasks: List<PlanTasks.Task> = emptyList()): String {
         val section = collect(root, tasks)
-        if (section.isEmpty) return ""
+        if (section.isEmpty) {
+            // 旧版本从日记标题生成的 project-profile.md 不再有效；清掉避免管理页与提示词继续看到它。
+            clear(root)
+            return ""
+        }
         val body = render(section)
         if (body.isBlank()) return ""
         // 落盘一份供管理页查看；内容没变就不重写，避免每轮都动磁盘。
@@ -126,14 +129,16 @@ object ProjectProfile {
         }
 
         val conventions = readConventions(root)
-        val doing = readDoing(root)
-        val progress = tasks.take(MAX_PROGRESS).map { t ->
+        val doing = readDoing(tasks)
+        val progress = tasks.take(MAX_PROGRESS).mapNotNull { t ->
             val mark = when (t.status) {
                 PlanTasks.Status.DONE -> "[x]"
                 PlanTasks.Status.DOING -> "[-]"
                 PlanTasks.Status.PENDING -> "[ ]"
             }
-            mark + " " + t.title.replace(Regex("\\s+"), " ").take(DOING_CHARS)
+            // 超长标题整条跳过，绝不切半句（原来 take(DOING_CHARS) 会断在半截）。
+            val title = TextClip.head(t.title, DOING_CHARS)
+            if (title.length > DOING_CHARS) null else mark + " " + title
         }
         val section = Section(doing, conventions, progress)
         cache = section
@@ -154,7 +159,11 @@ object ProjectProfile {
                 .mapNotNull { rec ->
                     val body = rec.content.removePrefix("[项目]").trim()
                     if (body.isBlank()) null
-                    else rec.createdAt to body.replace(Regex("\\s+"), " ").take(CONVENTION_CHARS)
+                    else {
+                        // 按完整句子裁剪；第一句就超长则整条跳过，避免"噪音（"断在半句。
+                        val clipped = TextClip.head(body, CONVENTION_CHARS)
+                        if (clipped.length > CONVENTION_CHARS) null else rec.createdAt to clipped
+                    }
                 }
             out.sortedByDescending { it.first }.map { it.second }.distinct().take(MAX_CONVENTION)
         } catch (_: Exception) {
@@ -163,62 +172,53 @@ object ProjectProfile {
     }
 
     /**
-     * 从近几天日记的 `## 时间 · 标题` 取「当前在做什么」。
-     *
-     * 只取标题不取正文：标题是 AI 自己写的一句话概括，信息密度最高；
-     * 正文里多是调试细节，塞进来会把上下文撑满又帮不上判断。
+     * 当前在做什么只来自任务清单里标记为进行中的项。
+     * 日记标题是按天流水，按需通过 kb_search(scope=diary) 检索，不在这里常驻。
      */
-    private fun readDoing(root: File): List<String> {
-        val heads = try {
-            DiaryStore.listDays(root, DIARY_DAYS)
-        } catch (_: Exception) {
-            emptyList()
-        }
-        if (heads.isEmpty()) return emptyList()
-        val out = mutableListOf<String>()
-        val re = Regex("""^##\s*(.+)$""")
-        for (day in heads) {
-            val text = try { DiaryStore.raw(root, day.date) } catch (_: Exception) { "" }
-            if (text.isBlank()) continue
-            // 一天内倒序：最后写的一条最接近「现在」
-            val lines = text.lineSequence()
-                .mapNotNull { re.find(it.trim())?.groupValues?.getOrNull(1)?.trim() }
-                .filter { it.isNotBlank() }
-                .toList()
-                .asReversed()
-            for (line in lines) {
-                if (out.size >= MAX_DOING) break
-                val label = line.replace(Regex("\\s+"), " ").take(DOING_CHARS)
-                // 去掉「16:38 · 」这类时间前缀，日期另标
-                val body = label.substringAfter(" · ", label).trim().ifBlank { label }
-                val item = body + "（" + day.date + "）"
-                if (out.none { it.startsWith(body) }) out.add(item)
+    private fun readDoing(tasks: List<PlanTasks.Task>): List<String> =
+        tasks.filter { it.status == PlanTasks.Status.DOING }
+            .take(MAX_DOING)
+            .mapNotNull { t ->
+                val label = TextClip.head(t.title, DOING_CHARS)
+                if (label.length > DOING_CHARS) null else label
             }
-            if (out.size >= MAX_DOING) break
-        }
-        return out
-    }
 
     private fun render(s: Section): String {
         val sb = StringBuilder()
+        var omitted = 0
         fun section(title: String, items: List<String>) {
             if (items.isEmpty()) return
-            sb.appendLine("▍" + title)
-            items.forEach { sb.appendLine("- " + it) }
+            // 先算标题开销；标题单独放不下就整段不输出。
+            val titleLine = "▍$title\n"
+            if (sb.length + titleLine.length > MAX_CHARS) { omitted += items.size; return }
+            var headerWritten = false
+            items.forEach { item ->
+                val line = "- $item\n"
+                // 整条放不下就跳过这一整条，绝不把句子切一半。
+                if (sb.length + (if (headerWritten) 0 else titleLine.length) + line.length > MAX_CHARS) {
+                    omitted++
+                    return@forEach
+                }
+                if (!headerWritten) { sb.append(titleLine); headerWritten = true }
+                sb.append(line)
+            }
         }
         section("当前在做什么", s.doing)
         section("项目约定", s.conventions)
         section("进行到哪", s.progress)
-        var text = sb.toString().trim()
-        if (text.length > MAX_CHARS) text = text.take(MAX_CHARS) + "\n…（已截断）"
-        return text
+        val text = sb.toString().trim()
+        // 诚实告知被省略的条数，让 AI 知道"还有更多、可按工具读取"，
+        // 而不是喂一段半句残缺信息（旧 take(900)+"…（已截断）"的问题）。
+        return if (omitted > 0 && text.isNotBlank())
+            "$text\n（另有 $omitted 条因篇幅省略，需要时用工具读取原文）"
+        else text
     }
 
     private fun persist(root: File, body: String, s: Section) {
         try {
             if (read(root) == body) return
             JsonFile.atomicWrite(file(root), body)
-            val summary = "约定 " + s.conventions.size + " 条 · 日记线索 " + s.doing.size +
+            val summary = "约定 " + s.conventions.size + " 条 · 进行中 " + s.doing.size +
                     " 条 · 任务 " + s.progress.size + " 项"
             JsonFile.atomicWrite(
                 metaFile(root),

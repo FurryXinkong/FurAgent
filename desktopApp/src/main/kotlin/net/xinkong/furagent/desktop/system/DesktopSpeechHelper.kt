@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.system
 
+import net.xinkong.furagent.shared.util.describe
+
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -86,14 +88,46 @@ object DesktopSpeechHelper {
             val out = runPsSync(script, timeoutSec = 8)
             out?.contains("OK") == true
         } catch (e: Exception) {
-            DesktopLogger.error("Speech", "可用性检测异常：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.error("Speech", "可用性检测异常：${e.describe}")
             false
         }
     }
 
     // 朗读
 
-    fun speak(text: String): Boolean {
+    /**
+     * 智能朗读入口：云端 TTS 可用时优先走云端（音色更好），失败/不可用时回退系统 SAPI。
+     * 右键朗读、自动朗读都走这里。云端播放状态复用本对象的 state，进度条与停止按钮照常工作。
+     */
+    fun speakSmart(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isBlank()) return false
+        stop()
+
+        val started = CloudTtsPlayer.speak(
+            text = clean,
+            onStart = {
+                _state.value = State(
+                    speaking = true, text = clean, progress = 0f,
+                    startedAt = System.currentTimeMillis(), error = null
+                )
+            },
+            onProgress = { p -> _state.value = _state.value.copy(progress = p) },
+            onDone = { ok, err ->
+                if (ok) {
+                    _state.value = _state.value.copy(speaking = false, progress = 1f)
+                } else if (err != null) {
+                    // 云端请求/播放失败 → 回退系统 TTS（非用户主动 stop）
+                    DesktopLogger.warn("Speech", "云端朗读失败，回退系统 TTS：$err")
+                    speakSystem(clean)
+                }
+            }
+        )
+        return if (started) true else speakSystem(clean)
+    }
+
+    /** 系统 SAPI 朗读（原 speak 实现，去掉前置 stop 便于回退时复用）。 */
+    private fun speakSystem(text: String): Boolean {
         if (!isWindows()) {
             setError("当前系统不支持 TTS（仅 Windows）")
             return false
@@ -167,7 +201,11 @@ object DesktopSpeechHelper {
                 } catch (e: Exception) {
                     DesktopLogger.error("Speech", "读 stdout 异常：${e.message}")
                 }
-                try { p.waitFor() } catch (_: Exception) { }
+                try {
+                    withContext(Dispatchers.IO) {
+                        p.waitFor()
+                    }
+                } catch (_: Exception) { }
                 if (process === p) {
                     process = null
                     _state.value = _state.value.copy(speaking = false)
@@ -189,7 +227,7 @@ object DesktopSpeechHelper {
 
             true
         } catch (e: Exception) {
-            DesktopLogger.error("Speech", "启动 TTS 进程失败：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.error("Speech", "启动 TTS 进程失败：${e.describe}")
             process = null
             setError("启动 TTS 进程失败：${e.message}")
             false
@@ -197,6 +235,8 @@ object DesktopSpeechHelper {
     }
 
     fun stop() {
+        // 云端播放也要停（stop 按钮 / 新一轮朗读前置清理都要覆盖）
+        CloudTtsPlayer.stop()
         val p = process ?: run {
             _state.value = _state.value.copy(speaking = false)
             return
@@ -213,7 +253,7 @@ object DesktopSpeechHelper {
                 p.destroyForcibly()
             }
         } catch (e: Exception) {
-            DesktopLogger.warn("Speech", "停止 TTS 进程异常：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.warn("Speech", "停止 TTS 进程异常：${e.describe}")
         }
         _state.value = _state.value.copy(speaking = false)
     }
@@ -234,7 +274,7 @@ object DesktopSpeechHelper {
     }
 
     private fun isWindows(): Boolean =
-        System.getProperty("os.name").lowercase(Locale.ROOT).contains("win")
+        DesktopPlatform.isWindows
 
     // 写入朗读脚本（固定名，持久，由 TempCleaner 按时间清）
 

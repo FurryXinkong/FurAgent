@@ -73,8 +73,7 @@ object SessionAnalytics {
             }
             paths.forEach { p ->
                 val prev = linked[p]
-                linked[p] = if (prev == null) ModifiedFile(p, 1, action)
-                else prev.copy(count = prev.count + 1, lastAction = action)
+                linked[p] = prev?.copy(count = prev.count + 1, lastAction = action) ?: ModifiedFile(p, 1, action)
             }
         }
         return linked.values.toList()

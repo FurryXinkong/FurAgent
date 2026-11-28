@@ -26,10 +26,10 @@ object SyncSettings {
 
     fun init(context: Context) {
         if (initialized) return
-        initialized = true
         try {
             val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             autoOnConnect = p.getBoolean(KEY_AUTO_ON_CONNECT, true)
+            initialized = true
         } catch (e: Exception) {
             AgentLogger.log("SYNC", "读取同步设置失败：${e.message}")
         }

@@ -1,18 +1,28 @@
 package net.xinkong.furagent.desktop.ui
 
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.shared.ui.furAnimateItem
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import net.xinkong.furagent.shared.ui.contextMenuAnchor
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -24,44 +34,14 @@ import androidx.compose.ui.unit.sp
 import net.xinkong.furagent.desktop.core.mcp.McpClient
 import net.xinkong.furagent.desktop.core.mcp.McpManager
 import net.xinkong.furagent.desktop.data.McpConfigStore
-import net.xinkong.furagent.desktop.data.McpServerConfig
-import net.xinkong.furagent.desktop.ui.theme.Radius
-import net.xinkong.furagent.desktop.ui.theme.Spacing
 import net.xinkong.furagent.shared.icons.Icons
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.Spacing
+import net.xinkong.furagent.shared.ui.FurEmptyState
+import net.xinkong.furagent.shared.util.McpServerConfig
 
 /**
- * MCP 服务器列表 —— 整屏页面。
- *
- * 每个 server 展开后，工具列表每项加 Switch。
- * 关闭单个工具会把工具全名（`mcp__<id8>__<toolName>`）加入 `disabledTools`，
- * AI 的 tools 数组会在 build 时被过滤掉该工具。
- *
- * 与「设置 → 工具」页写同一个 `disabledTools` 集合，两处状态同步。
- */
-@Composable
-fun McpPage(
-    disabledTools: Set<String>,
-    onDisabledToolsChange: (Set<String>) -> Unit
-) {
-    val clientList by McpManager.clientList.collectAsState()
-    val configCount = remember { McpConfigStore.list().size }
-
-    Column(Modifier.fillMaxSize()) {
-        PageTitleBar(
-            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.mcp_server"),
-            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.p_configs_p_online_p2", configCount, clientList.count { it.state.value is McpClient.State.Ready }),
-            actions = {
-                SecondaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.reload_all"), onClick = { McpManager.reload() })
-            }
-        )
-        // 纯管理区，与功能页内的 MCP tab 复用同一套实现。
-        McpServerManagement(disabledTools, onDisabledToolsChange)
-    }
-}
-
-/**
- * MCP 服务器管理区（不含 PageTitleBar），功能页合并后作为 MCP tab 内容复用。
- * 保留独立 McpPage 只是兼容旧路由/书签，两处共用这一份逻辑。
+ * MCP 服务器管理区，作为功能页的 MCP tab 内容复用。
  */
 @Composable
 internal fun McpServerManagement(
@@ -80,11 +60,27 @@ internal fun McpServerManagement(
         configs = McpConfigStore.list()
     }
 
+    // 排序规范：连接可用（Ready）> 连接中 > 已启用但未连 > 禁用；同级按名称 A-Z。
+    val sortedConfigs = remember(configs, clientList) {
+        fun priority(cfg: net.xinkong.furagent.shared.util.McpServerConfig): Int {
+            if (!cfg.enabled) return 0
+            return when (clientList.firstOrNull { it.id == cfg.id }?.state?.value) {
+                is McpClient.State.Ready -> 3
+                is McpClient.State.Connecting -> 2
+                else -> 1
+            }
+        }
+        configs.sortedWith(
+            compareByDescending<net.xinkong.furagent.shared.util.McpServerConfig> { priority(it) }
+                .thenBy { it.name.lowercase() }
+        )
+    }
+
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         if (configs.isEmpty()) {
             EmptyMcpState(onAdd = { showAddDialog = true })
         } else {
-            LazyColumn(
+            ScrollableLazyColumn(
                 Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     horizontal = Spacing.PAGE_H,
@@ -99,13 +95,9 @@ internal fun McpServerManagement(
                         PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_server"), icon = Icons.Default.Add) { showAddDialog = true }
                     }
                 }
-                items(configs, key = { it.id }) { cfg ->
+                items(sortedConfigs, key = { it.id }) { cfg ->
                     Box(
-                        Modifier.animateItem(
-                            fadeInSpec = tween(220),
-                            placementSpec = tween(260),
-                            fadeOutSpec = tween(160)
-                        )
+                        furAnimateItem()
                     ) {
                         val client = clientList.firstOrNull { it.id == cfg.id }
                         McpServerCard(
@@ -134,8 +126,9 @@ internal fun McpServerManagement(
                             onEdit = { editingServer = cfg },
                             onDelete = { pendingDeleteId = cfg.id },
                             onReconnect = {
+                                // 禁用态的重连无意义：只停不启，避免 UI 显示「已禁用」却实际在线。
                                 McpManager.stopServer(cfg.id)
-                                McpManager.startServer(cfg)
+                                if (cfg.enabled) McpManager.startServer(cfg)
                                 refreshConfigs()
                             }
                         )
@@ -193,32 +186,19 @@ internal fun McpServerManagement(
 
 @Composable
 internal fun EmptyMcpState(onAdd: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Icon(
-            Icons.Default.Extension,
-            contentDescription = null,
-            tint = TextMuted(),
-            modifier = Modifier.size(56.dp)
-        )
-        Spacer(Modifier.height(16.dp))
-        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.no_mcp_server_configured"), fontSize = 15.sp, color = TextSecondary())
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "MCP 允许把外部工具（文件系统、数据库、浏览器等）接入 FurAgent。\n" +
-                    net.xinkong.furagent.shared.i18n.Localization.t("ui.supports_three_transports_stdio_local_subprocess_http_stream"),
-            fontSize = 12.sp,
-            color = TextMuted(),
-            lineHeight = 20.sp,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 60.dp)
-        )
-        Spacer(Modifier.height(20.dp))
-        PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_first_server"), icon = Icons.Default.Add) { onAdd() }
-    }
+    FurEmptyState(
+        icon = Icons.Default.Extension,
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.no_mcp_server_configured"),
+        subtitle = "MCP 允许把外部工具（文件系统、数据库、浏览器等）接入 FurAgent。\n" +
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.supports_three_transports_stdio_local_subprocess_http_stream"),
+        subtitleLineHeight = 20.sp,
+        action = {
+            PrimaryButton(
+                text = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_first_server"),
+                icon = Icons.Default.Add
+            ) { onAdd() }
+        }
+    )
 }
 
 // 服务器卡片
@@ -240,6 +220,7 @@ internal fun McpServerCard(
         ?: remember { kotlinx.coroutines.flow.MutableStateFlow<McpClient.State>(McpClient.State.Disconnected) }).collectAsState()
     val tools by (client?.tools
         ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }).collectAsState()
+    val menu = rememberContextMenuState()
 
     // 算出禁用的工具数
     val disabledCount = remember(tools, disabledTools, config.id) {
@@ -259,8 +240,9 @@ internal fun McpServerCard(
         Column(
             Modifier
                 .fillMaxWidth()
+                .then(menu.rightClick(config.id))
                 .animateContentSize(
-                    animationSpec = tween(260, easing = FastOutSlowInEasing)
+                    animationSpec = furSpec(Motion.SLOW_MS)
                 )
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -326,40 +308,59 @@ internal fun McpServerCard(
                 Switch(
                     checked = config.enabled,
                     onCheckedChange = onToggleEnabled,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = OnAccent(),
-                        checkedTrackColor = AccentColor(),
-                        uncheckedThumbColor = TextSecondary(),
-                        uncheckedTrackColor = CardStrongColor()
+                    colors = glassSwitchColors()
+                )
+                // 三点菜单：禁用态下刷新/展开无功能，不显示。
+                Box(menu.anchor()) {
+                    CompactContextMenu(
+                        expanded = menu.expanded,
+                        onDismiss = { menu.dismiss() },
+                        offset = menu.position.offset
+                    ) {
+                        if (config.enabled) {
+                            Item(
+                                label = net.xinkong.furagent.shared.i18n.Localization.t("ui.reconnect"),
+                                icon = Icons.Default.Refresh,
+                                onClick = { menu.dismiss(); onReconnect() }
+                            )
+                        }
+                        Item(
+                            label = net.xinkong.furagent.shared.i18n.Localization.t("ui.details"),
+                            icon = Icons.Default.Edit,
+                            onClick = { menu.dismiss(); onEdit() }
+                        )
+                        if (config.enabled && tools.isNotEmpty()) {
+                            Item(
+                                label = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
+                                icon = Icons.Default.ExpandMore,
+                                onClick = { menu.dismiss(); onToggleExpand() }
+                            )
+                        }
+                        Item(
+                            label = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
+                            icon = Icons.Default.Delete,
+                            danger = true,
+                            onClick = { menu.dismiss(); onDelete() }
+                        )
+                    }
+                    IconActionButton(
+                        Icons.Default.MoreVert,
+                        onClick = { menu.openAtAnchor() },
+                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.more_options")
                     )
-                )
-                IconActionButton(Icons.Default.Refresh, onReconnect, tint = TextSecondary(), size = 28.dp)
-                IconActionButton(Icons.Default.Edit, onEdit, tint = TextSecondary(), size = 28.dp)
-                IconActionButton(Icons.Default.Delete, onDelete, tint = ErrorColor(), size = 28.dp)
-                val rotation by animateFloatAsState(
-                    targetValue = if (expanded) 180f else 0f,
-                    animationSpec = tween(200, easing = FastOutSlowInEasing),
-                    label = "mcpArrow"
-                )
-                IconActionButton(
-                    icon = Icons.Default.ExpandMore,
-                    onClick = onToggleExpand,
-                    tint = TextSecondary(),
-                    size = 28.dp,
-                    modifier = Modifier.graphicsLayer { rotationZ = rotation }
-                )
+                }
             }
 
             AnimatedVisibility(
                 visible = expanded && tools.isNotEmpty(),
-                enter = fadeIn(tween(180)) +
+                enter = fadeIn(furSpec(Motion.NORMAL_MS)) +
                         expandVertically(
-                            animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            animationSpec = furSpec(Motion.EXPAND_MS),
                             expandFrom = Alignment.Top
                         ),
-                exit = fadeOut(tween(140)) +
+                exit = fadeOut(furSpec(Motion.QUICK_MS)) +
                         shrinkVertically(
-                            animationSpec = tween(200, easing = FastOutSlowInEasing),
+                            animationSpec = furSpec(Motion.NORMAL_MS),
                             shrinkTowards = Alignment.Top
                         )
             ) {
@@ -415,13 +416,7 @@ internal fun McpServerCard(
                             Switch(
                                 checked = enabled,
                                 onCheckedChange = { onToggleTool(t.name, it) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = OnAccent(),
-                                    checkedTrackColor = AccentColor(),
-                                    uncheckedThumbColor = TextSecondary(),
-                                    uncheckedTrackColor = CardStrongColor(),
-                                    uncheckedBorderColor = BorderColor()
-                                )
+                                colors = glassSwitchColors()
                             )
                         }
                     }
@@ -460,10 +455,11 @@ internal fun McpEditDialog(
     GlassDialog(
         title = if (initial == null) net.xinkong.furagent.shared.i18n.Localization.t("ui.add_mcp_server") else net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_mcp_server"),
         onDismiss = onDismiss,
+        fullScreen = true,
         width = 640.dp,
         content = {
             Column(
-                Modifier.heightIn(max = 600.dp).verticalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 GlassTextField(
@@ -533,7 +529,7 @@ internal fun McpEditDialog(
             }
         },
         actions = {
-            TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary()) }
+            TextButton(onClick = { EditorPageBus.close() }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"), color = TextSecondary()) }
             TextButton(onClick = {
                 if (name.isBlank()) { errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.name_cannot_be_empty"); return@TextButton }
                 if (transport == "stdio" && command.isBlank()) { errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_a_command"); return@TextButton }
@@ -566,7 +562,8 @@ internal fun McpEditDialog(
                     enabled = enabled
                 )
                 onSave(cfg)
-            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save"), color = AccentColor(), fontWeight = FontWeight.SemiBold) }
+                EditorPageBus.close()
+            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.save"), color = AccentColor(), fontWeight = FontWeight.SemiBold) }
         }
     )
 }
@@ -581,11 +578,11 @@ private fun RowScope.TransportTab(
     val selected = current == value
     val bg by animateColorAsState(
         if (selected) AccentColor() else CardColor(),
-        tween(140), label = "transportTabBg"
+        furSpec(Motion.QUICK_MS), label = "transportTabBg"
     )
     val fg by animateColorAsState(
         if (selected) OnAccent() else TextPrimary(),
-        tween(140), label = "transportTabFg"
+        furSpec(Motion.QUICK_MS), label = "transportTabFg"
     )
     Box(
         Modifier.weight(1f).clip(RoundedCornerShape(Radius.SM))

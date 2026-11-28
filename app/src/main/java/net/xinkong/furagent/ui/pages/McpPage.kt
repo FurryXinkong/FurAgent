@@ -1,4 +1,7 @@
 package net.xinkong.furagent.ui.pages
+import net.xinkong.furagent.ui.ConfirmDeleteDialog
+import net.xinkong.furagent.ui.Button
+import net.xinkong.furagent.ui.OutlinedButton
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -10,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -20,54 +24,10 @@ import androidx.compose.ui.unit.sp
 import net.xinkong.furagent.core.mcp.McpClient
 import net.xinkong.furagent.core.mcp.McpManager
 import net.xinkong.furagent.data.McpConfigStore
-import net.xinkong.furagent.data.McpServerConfig
+import net.xinkong.furagent.shared.util.McpServerConfig
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.ui.*
-import net.xinkong.furagent.ui.theme.AppRadius
-
-/**
- * MCP 服务器列表 —— 整屏页面。
- *
- * 每个 server 展开后，工具列表每项加 Switch。
- * 关闭单个工具会把工具全名（`mcp__<id8>__<toolName>`）加入 `disabledTools`，
- * AI 的 tools 数组会在 build 时被过滤掉该工具。
- *
- * 与「高级设置 → 工具」页写同一个 `disabledTools` 集合，两处状态同步。
- * 单工具禁用对未连接的 server 也有效（禁用状态在 disabledTools 里，
- * 只要 server id 不变，重启/重连后禁用依旧生效）。
- */
-@Composable
-fun McpPage(
-    disabledTools: Set<String>,
-    onDisabledToolsChange: (Set<String>) -> Unit,
-    onBack: () -> Unit
-) {
-    ApplyBackgroundBlur(true)
-    Scaffold(
-        topBar = {
-            PocoPageTopBar(
-                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.mcp_server"),
-                subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.manage_external_tool_integrations"),
-                onBack = onBack
-            )
-        },
-        containerColor = glassPageBg(),
-        contentWindowInsets = WindowInsets(0, 0, 0, 0)
-    ) { padding ->
-        Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
-            GlassSheen(
-                modifier = Modifier.align(Alignment.TopCenter),
-                height = 100.dp,
-                alpha = 0.06f
-            )
-            McpServerManagement(
-                disabledTools = disabledTools,
-                onDisabledToolsChange = onDisabledToolsChange,
-                showReloadAdd = true
-            )
-        }
-    }
-}
+import net.xinkong.furagent.shared.ui.Radius
 
 /**
  * MCP 服务器管理区（无 Scaffold / 无标题栏），功能页合并后作为 MCP tab 内容复用。
@@ -118,23 +78,16 @@ internal fun McpServerManagement(
 
     pendingDeleteId?.let { id ->
         val cfg = configs.firstOrNull { it.id == id }
-        AlertDialog(
-            onDismissRequest = { pendingDeleteId = null },
-            shape = RoundedCornerShape(AppRadius.DIALOG),
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_mcp_server")) },
-            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_p_p1", cfg?.name ?: id)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    McpManager.stopServer(id)
-                    McpConfigStore.delete(context, id)
-                    refreshKey++
-                    pendingDeleteId = null
-                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error) }
+        ConfirmDeleteDialog(
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_mcp_server"),
+            message = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_p_p1", cfg?.name ?: id),
+            onConfirm = {
+                McpManager.stopServer(id)
+                McpConfigStore.delete(context, id)
+                refreshKey++
+                pendingDeleteId = null
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteId = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
-            }
+            onDismiss = { pendingDeleteId = null }
         )
     }
 
@@ -147,7 +100,7 @@ internal fun McpServerManagement(
             action = {
                 Button(
                     onClick = { showAddDialog = true },
-                    shape = RoundedCornerShape(AppRadius.MD_MINUS)
+                    shape = RoundedCornerShape(Radius.SM)
                 ) {
                     Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -272,7 +225,7 @@ private fun McpServerCard(
                         Spacer(Modifier.width(6.dp))
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(AppRadius.MICRO)
+                            shape = RoundedCornerShape(Radius.MICRO)
                         ) {
                             Text(
                                 config.transport,
@@ -333,15 +286,12 @@ private fun McpServerCard(
                     Switch(
                         checked = config.enabled,
                         onCheckedChange = onToggleEnabled,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                            checkedTrackColor = MaterialTheme.colorScheme.primary
-                        )
+                        colors = pocoSwitchColors()
                     )
                     Spacer(Modifier.weight(1f))
                     OutlinedButton(
                         onClick = onReconnect,
-                        shape = RoundedCornerShape(AppRadius.SM_PLUS),
+                        shape = RoundedCornerShape(Radius.SM_PLUS),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                     ) {
                         Icon(Icons.Default.Refresh, null, modifier = Modifier.size(14.dp))
@@ -350,16 +300,16 @@ private fun McpServerCard(
                     }
                     OutlinedButton(
                         onClick = onEdit,
-                        shape = RoundedCornerShape(AppRadius.SM_PLUS),
+                        shape = RoundedCornerShape(Radius.SM_PLUS),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                     ) {
                         Icon(Icons.Default.Edit, null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.edit"), fontSize = 12.sp)
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("common.edit"), fontSize = 12.sp)
                     }
                     OutlinedButton(
                         onClick = onDelete,
-                        shape = RoundedCornerShape(AppRadius.SM_PLUS),
+                        shape = RoundedCornerShape(Radius.SM_PLUS),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = MaterialTheme.colorScheme.error
                         ),
@@ -429,12 +379,7 @@ private fun McpServerCard(
                             Switch(
                                 checked = enabled,
                                 onCheckedChange = { onToggleTool(t.name, it) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant
-                                )
+                                colors = pocoSwitchColors()
                             )
                         }
                     }
@@ -467,7 +412,8 @@ private fun McpEditDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(AppRadius.DIALOG),
+        properties = DialogProperties(dismissOnClickOutside = false, dismissOnBackPress = false),
+        shape = RoundedCornerShape(Radius.DIALOG),
         containerColor = MaterialTheme.colorScheme.surface,
         title = { Text(if (initial == null) net.xinkong.furagent.shared.i18n.Localization.t("ui.add_mcp_server") else net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_mcp_server")) },
         text = {
@@ -478,7 +424,7 @@ private fun McpEditDialog(
                     label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.name")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(AppRadius.SM),
+                    shape = RoundedCornerShape(Radius.SM),
                     colors = pocoFieldColors()
                 )
 
@@ -498,7 +444,7 @@ private fun McpEditDialog(
                     label = { Text("URL") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(AppRadius.SM),
+                    shape = RoundedCornerShape(Radius.SM),
                     colors = pocoFieldColors()
                 )
                 OutlinedTextField(
@@ -507,7 +453,7 @@ private fun McpEditDialog(
                     label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.headers_one_key_value_per_line")) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp),
                     minLines = 3,
-                    shape = RoundedCornerShape(AppRadius.SM),
+                    shape = RoundedCornerShape(Radius.SM),
                     colors = pocoFieldColors()
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -520,10 +466,7 @@ private fun McpEditDialog(
                     Switch(
                         checked = enabled,
                         onCheckedChange = { enabled = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                            checkedTrackColor = MaterialTheme.colorScheme.primary
-                        )
+                        colors = pocoSwitchColors()
                     )
                 }
                 Text(
@@ -560,7 +503,7 @@ private fun McpEditDialog(
                     enabled = enabled
                 )
                 onSave(cfg)
-            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save"), color = MaterialTheme.colorScheme.primary) }
+            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.save"), color = MaterialTheme.colorScheme.primary) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
@@ -579,7 +522,7 @@ private fun TransportTab(
     Surface(
         onClick = { onSelect(value) },
         modifier = modifier,
-        shape = RoundedCornerShape(AppRadius.SM_PLUS),
+        shape = RoundedCornerShape(Radius.SM_PLUS),
         color = if (selected) MaterialTheme.colorScheme.primary
         else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
     ) {

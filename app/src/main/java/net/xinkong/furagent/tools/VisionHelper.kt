@@ -1,5 +1,7 @@
 package net.xinkong.furagent.tools
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -79,7 +81,7 @@ object VisionHelper {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "读取图片为 data URL 失败（$path）：${e.javaClass.simpleName}: ${e.message}"
+                "读取图片为 data URL 失败（$path）：${e.describe}"
             )
             null
         }
@@ -117,7 +119,7 @@ object VisionHelper {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "压缩图片失败（${file.absolutePath}）：${e.javaClass.simpleName}: ${e.message}"
+                "压缩图片失败（${file.absolutePath}）：${e.describe}"
             )
             null
         }

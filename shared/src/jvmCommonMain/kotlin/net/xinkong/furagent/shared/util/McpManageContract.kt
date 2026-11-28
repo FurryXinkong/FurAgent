@@ -28,19 +28,29 @@ object McpManageContract {
     fun transports(android: Boolean): List<String> =
         if (android) listOf("http", "sse") else listOf("http", "sse", "stdio")
 
+    /**
+     * 展示用 URL 遮盖：保留 scheme/host/port，丢掉 query 与 fragment。
+     * MCP 服务器常用 `?token=` 鉴权（FurAgent 自己也是），list/add 回显原文等于泄漏凭据。
+     */
+    fun maskUrl(url: String): String {
+        if (url.isBlank()) return ProtocolText.EMPTY
+        val cut = url.indexOfAny(charArrayOf('?', '#'))
+        return if (cut >= 0) url.substring(0, cut) + ProtocolText.MASKED_URL_SUFFIX else url
+    }
+
     fun description(android: Boolean): String = buildString {
-        append("MCP 服务器管理（AI 自行接入 / 查看 / 更新 / 删除 / 测试 / 启停）。")
-        append("op=list 列出已接入服务器、连接状态与工具数；")
-        append("op=get 按 id 或 name 读取完整配置（敏感值自动遮盖，不改动连接）；")
-        append("op=add 接入新服务器（需要 name，transport=${transports(android).joinToString("/")}；http/sse 需要 url，stdio 需要 command；可选 args 数组、env / headers 对象、enabled）；")
-        append("op=update 按 id 或 name 局部更新，只传要改的字段，未传字段保持不变；")
-        append("op=remove 按 id 或 name 删除；")
-        append("op=test 按 id 或 name 重连并等待就绪，返回状态与工具列表；")
-        append("op=list_tools 按 id 或 name 读取已发现工具（不重连；未就绪时先 test）；")
-        append("op=enable / op=disable 启停服务器。")
-        append("不要自己读取或编辑 mcp.json，一律用本工具；")
-        append("新工具出现后先用 tool_search / tool_load 加载 mcp__ 前缀工具才能调用。")
-        if (android) append("Android 端不支持 stdio，只能接入 http / sse 远程服务器。")
+        append("MCP server management: connect, inspect, update, remove, test and toggle servers yourself.")
+        append("op=list lists configured servers with connection status and tool counts; ")
+        append("op=get reads full config by id or name (secrets are masked; the connection is untouched); ")
+        append("op=add connects a new server (name required, transport=${transports(android).joinToString("/")}; http/sse needs url, stdio needs command; optional args array, env / headers objects, enabled); ")
+        append("op=update partially updates by id or name - only pass fields to change, omitted fields stay as-is; ")
+        append("op=remove deletes by id or name; ")
+        append("op=test reconnects by id or name, waits for readiness and returns status plus tool list; ")
+        append("op=list_tools reads discovered tools without reconnecting (run test first if not ready); ")
+        append("op=enable / op=disable toggles a server. ")
+        append("Use this tool for all MCP config changes; leave mcp.json untouched. ")
+        append("After new tools appear, load the mcp__ prefixed ones with tool_search / tool_load before calling them.")
+        if (android) append(" On Android only http / sse remote servers are supported (no stdio).")
     }
 
     fun paramsSchema(android: Boolean): String = JSONObject().apply {
@@ -82,11 +92,11 @@ object McpManageContract {
         items.firstOrNull { it.id == key || it.name.equals(key, ignoreCase = true) }
 
     fun validate(cfg: McpServerConfig, android: Boolean): String? = when {
-        cfg.name.isBlank() -> "name 不能为空"
+        cfg.name.isBlank() -> ProtocolText.NAME_REQUIRED
         cfg.transport !in transports(android) ->
-            if (android) "Android 端 transport 只能是 http / sse" else "transport 只能是 http / sse / stdio"
-        cfg.transport != "stdio" && cfg.url.isBlank() -> "http / sse 需要 url"
-        cfg.transport == "stdio" && cfg.command.isBlank() -> "stdio 需要 command"
+            if (android) "${ProtocolText.ANDROID_TRANSPORT_MUST} http / sse" else "${ProtocolText.TRANSPORT_MUST} http / sse / stdio"
+        cfg.transport != "stdio" && cfg.url.isBlank() -> ProtocolText.HTTP_SSE_REQUIRES_URL
+        cfg.transport == "stdio" && cfg.command.isBlank() -> ProtocolText.STDIO_REQUIRES_COMMAND
         else -> null
     }
 
@@ -110,24 +120,24 @@ object McpManageContract {
             old.args != new.args || old.env != new.env || old.headers != new.headers
 
     fun renderConfig(cfg: McpServerConfig): String = buildString {
-        appendLine("MCP 服务器「${cfg.name}」 id=${cfg.id}")
+        appendLine("${ProtocolText.MCP_SERVER} \"${cfg.name}\" id=${cfg.id}")
         appendLine("- transport: ${cfg.transport}")
-        appendLine("- url: ${cfg.url.ifBlank { "(空)" }}")
-        appendLine("- command: ${cfg.command.ifBlank { "(空)" }}")
-        appendLine("- args: ${if (cfg.args.isEmpty()) "(空)" else cfg.args.joinToString(" ")}")
+        appendLine("- url: ${maskUrl(cfg.url)}")
+        appendLine("- command: ${cfg.command.ifBlank { ProtocolText.EMPTY }}")
+        appendLine("- args: ${if (cfg.args.isEmpty()) ProtocolText.EMPTY else cfg.args.joinToString(" ")}")
         appendLine("- env: ${renderMap(cfg.env)}")
         appendLine("- headers: ${renderMap(cfg.headers)}")
         appendLine("- enabled: ${cfg.enabled}")
-        appendLine("提示：敏感值已遮盖；op=update 只需传要改的字段。")
+        appendLine("${ProtocolText.NOTE} ${ProtocolText.SECRETS_MASKED}; ${ProtocolText.UPDATE_ONLY_CHANGED}")
     }.trim()
 
     private fun renderMap(map: Map<String, String>): String =
-        if (map.isEmpty()) "(空)"
+        if (map.isEmpty()) ProtocolText.EMPTY
         else map.entries.joinToString(", ") { "${it.key}=${mask(it.key, it.value)}" }
 
     private fun mask(key: String, value: String): String = when {
-        value.isBlank() -> "(空)"
-        SECRET_KEY.containsMatchIn(key) -> "***（已遮盖）"
+        value.isBlank() -> ProtocolText.EMPTY
+        SECRET_KEY.containsMatchIn(key) -> ProtocolText.MASKED_VALUE
         else -> value
     }
 }

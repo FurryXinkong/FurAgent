@@ -113,7 +113,7 @@ object Localization {
         modeState.value = mode
     }
 
-    /** 按代码设置语言（兼容旧调用）；null 或未知 → 跟随系统。 */
+    /** 按语言代码设置（测试与脚本入口）；null 或未知 → 跟随系统。 */
     fun setLanguage(code: String?) {
         setLanguageMode(LanguageMode.from(code))
     }

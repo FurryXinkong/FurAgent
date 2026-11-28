@@ -24,6 +24,8 @@ data class ApiTokenUsage(
     val promptTokens: Int = 0,
     val completionTokens: Int = 0,
     val totalTokens: Int = 0,
+    /** 缓存命中的 prompt token 数（DeepSeek 缓存命中约 1/4 价格）。 */
+    val cachedTokens: Int = 0,
     /** openai / anthropic / estimate */
     val source: String = "estimate",
     /** 是否来自 API 响应的 usage 字段（true 表示不是估算） */
@@ -102,8 +104,55 @@ object ContextTraceStore {
     private var cumPrompt = 0L
     private var cumCompletion = 0L
     private var apiCalls = 0
+    /** 每个会话各自的累计快照。切会话立即切换显示，切回来还能恢复。 */
+    private var bySession = mutableMapOf<String, SessionTokenTotals>()
+
+    private var persistence: ContextStatePersistence? = null
+
+    /** 进程启动恢复累计 token 与最近一次压缩记录，避免面板重启后空白。 */
+    fun initPersistence(p: ContextStatePersistence?) {
+        persistence = p
+        val saved = p?.loadTrace() ?: return
+        bySession = saved.bySession.toMutableMap()
+        // 兼容旧版单会话快照：迁移进按会话 map，避免升级后累计归零。
+        if (saved.sessionId.isNotBlank() && !bySession.containsKey(saved.sessionId) &&
+            (saved.cumulativePrompt > 0 || saved.cumulativeCompletion > 0)
+        ) {
+            bySession[saved.sessionId] = SessionTokenTotals(
+                saved.cumulativePrompt, saved.cumulativeCompletion, saved.apiCalls
+            )
+        }
+        val current = bySession[saved.sessionId]
+        cumPrompt = current?.prompt ?: saved.cumulativePrompt
+        cumCompletion = current?.completion ?: saved.cumulativeCompletion
+        apiCalls = current?.apiCalls ?: saved.apiCalls
+        _state.value = ContextTrace(
+            sessionId = saved.sessionId,
+            cumulativePromptTokens = cumPrompt,
+            cumulativeCompletionTokens = cumCompletion,
+            apiCallCount = apiCalls,
+            compaction = saved.compaction
+        )
+    }
 
     fun current(): ContextTrace = _state.value
+
+    private fun persistTrace() {
+        val sid = _state.value.sessionId
+        if (sid.isNotBlank()) {
+            bySession[sid] = SessionTokenTotals(cumPrompt, cumCompletion, apiCalls)
+        }
+        persistence?.saveTrace(
+            TracePersisted(
+                sessionId = sid,
+                cumulativePrompt = cumPrompt,
+                cumulativeCompletion = cumCompletion,
+                apiCalls = apiCalls,
+                compaction = _state.value.compaction,
+                bySession = bySession.toMap()
+            )
+        )
+    }
 
     /**
      * 每轮请求前调用。累计值由 store 回填，避免 Agent 侧重复记账。
@@ -116,9 +165,11 @@ object ContextTraceStore {
         if (prev.sessionId.isNotBlank() && trace.sessionId.isNotBlank() &&
             prev.sessionId != trace.sessionId
         ) {
-            cumPrompt = 0L
-            cumCompletion = 0L
-            apiCalls = 0
+            bySession[prev.sessionId] = SessionTokenTotals(cumPrompt, cumCompletion, apiCalls)
+            val restored = bySession[trace.sessionId]
+            cumPrompt = restored?.prompt ?: 0L
+            cumCompletion = restored?.completion ?: 0L
+            apiCalls = restored?.apiCalls ?: 0
         }
         _state.value = trace.copy(
             // 压缩记录由 noteCompaction 单独维护：report 每轮都会重写整个 trace，
@@ -128,17 +179,14 @@ object ContextTraceStore {
             cumulativeCompletionTokens = cumCompletion,
             apiCallCount = apiCalls
         )
+        persistTrace()
     }
 
-    /**
-     * 记录一次压缩。双端 Agent 在压缩完成后调用。
-     *
-     * 与 [ContextUsageStore.noteCompaction] 的分工：那个只记「省了多少字符」给胶囊用，
-     * 这里记完整正文，供面板展开查看。
-     */
+    /** 记录一次会话压缩（完整摘要正文），供面板展开查看。双端 Agent 压缩完成后调用。 */
     fun noteCompaction(record: CompactionRecord) {
         val prev = _state.value
         _state.value = prev.copy(compaction = record)
+        persistTrace()
     }
 
     /**
@@ -149,7 +197,8 @@ object ContextTraceStore {
         sessionId: String,
         prompt: Int,
         completion: Int,
-        source: String
+        source: String,
+        cachedTokens: Int = 0
     ): Pair<Long, Long> {
         if (prompt <= 0 && completion <= 0) return cumPrompt to cumCompletion
         cumPrompt += prompt.coerceAtLeast(0).toLong()
@@ -162,6 +211,7 @@ object ContextTraceStore {
                 promptTokens = prompt.coerceAtLeast(0),
                 completionTokens = completion.coerceAtLeast(0),
                 totalTokens = prompt.coerceAtLeast(0) + completion.coerceAtLeast(0),
+                cachedTokens = cachedTokens.coerceAtLeast(0),
                 source = source,
                 real = true
             ),
@@ -169,14 +219,60 @@ object ContextTraceStore {
             cumulativeCompletionTokens = cumCompletion,
             apiCallCount = apiCalls
         )
+        persistTrace()
         return cumPrompt to cumCompletion
     }
 
     /** 新会话开始：累计清零，避免把上个会话的开销算进来。 */
     fun resetSession() {
+        val sid = _state.value.sessionId
+        if (sid.isNotBlank()) bySession.remove(sid)
         cumPrompt = 0L
         cumCompletion = 0L
         apiCalls = 0
         _state.value = ContextTrace()
+        persistTrace()
+    }
+
+    /**
+     * 切到指定会话：立刻切换到底栏显示该会话自己的累计快照（没有就清零）。
+     * 双端 switchSession / startNewSession 都要调用，避免旧会话 token 数字残留，
+     * 或切回旧会话时历史累计丢失。
+     */
+    fun resetForSession(sessionId: String) {
+        val prevId = _state.value.sessionId
+        if (prevId.isNotBlank() && prevId != sessionId) {
+            bySession[prevId] = SessionTokenTotals(cumPrompt, cumCompletion, apiCalls)
+        }
+        val restored = bySession[sessionId]
+        cumPrompt = restored?.prompt ?: 0L
+        cumCompletion = restored?.completion ?: 0L
+        apiCalls = restored?.apiCalls ?: 0
+        _state.value = ContextTrace(
+            sessionId = sessionId,
+            cumulativePromptTokens = cumPrompt,
+            cumulativeCompletionTokens = cumCompletion,
+            apiCallCount = apiCalls,
+            compaction = _state.value.compaction
+        )
+        persistTrace()
     }
 }
+
+/** 单会话的 token 累计快照，切会话/重启后据此恢复底栏数字。 */
+data class SessionTokenTotals(
+    val prompt: Long = 0L,
+    val completion: Long = 0L,
+    val apiCalls: Int = 0
+)
+
+/** 回溯持久化载荷。只存累计值与最近一次压缩事实，条目明细每轮都会重算。 */
+data class TracePersisted(
+    val sessionId: String = "",
+    val cumulativePrompt: Long = 0L,
+    val cumulativeCompletion: Long = 0L,
+    val apiCalls: Int = 0,
+    val compaction: CompactionRecord? = null,
+    /** 按会话保存的累计，切回旧会话时恢复；单会话字段保留做向后兼容。 */
+    val bySession: Map<String, SessionTokenTotals> = emptyMap()
+)

@@ -1,5 +1,13 @@
 package net.xinkong.furagent.desktop.data
 
+import net.xinkong.furagent.shared.util.describe
+import net.xinkong.furagent.shared.data.SessionMeta
+import net.xinkong.furagent.shared.data.SessionCodec
+import net.xinkong.furagent.shared.sync.SessionTombstones
+import net.xinkong.furagent.shared.data.ChatMessage
+import net.xinkong.furagent.shared.data.Session
+import net.xinkong.furagent.shared.data.SessionSamplingCodec
+
 import kotlinx.coroutines.*
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.shared.SecretCodec
@@ -116,7 +124,7 @@ object DesktopSessionStore {
             } catch (e: Exception) {
                 DesktopLogger.error(
                     "Session",
-                    "读取 index.json 失败，已备份损坏文件：${e.javaClass.simpleName}: ${e.message}"
+                    "读取 index.json 失败，已备份损坏文件：${e.describe}"
                 )
                 FileRecovery.backupCorrupted(f)
                 cachedIndexMtime = -1L
@@ -174,31 +182,33 @@ object DesktopSessionStore {
         } catch (e: Exception) {
             DesktopLogger.error(
                 "Session",
-                "写入 index.json 失败：${e.javaClass.simpleName}: ${e.message}"
+                "写入 index.json 失败：${e.describe}"
             )
             cachedIndexMtime = -1L
         }
     }
 
-    fun list(): List<DesktopSessionMeta> {
+    fun list(): List<SessionMeta> {
         synchronized(indexLock) {
             val map = loadIndexIntoMemory()
             if (map.isEmpty()) return emptyList()
-            val out = ArrayList<DesktopSessionMeta>(map.size)
+            val out = ArrayList<SessionMeta>(map.size)
             for (o in map.values) {
                 try {
-                    out.add(DesktopSessionMeta(
+                    out.add(SessionMeta(
                         id = o.getString("id"),
                         title = o.optString("title", net.xinkong.furagent.shared.i18n.Localization.t("session.new_chat")),
                         createdAt = o.optLong("createdAt"),
                         updatedAt = o.optLong("updatedAt"),
                         messageCount = o.optInt("messageCount", 0),
-                        parentId = o.optString("parentId", "").takeIf { it.isNotBlank() }
+                        parentId = o.optString("parentId", "").takeIf { it.isNotBlank() },
+                        pinned = o.optBoolean("pinned", false),
+                        groupId = o.optString("groupId", "")
                     ))
                 } catch (e: Exception) {
                     DesktopLogger.error(
                         "Session",
-                        "解析索引条目失败：${e.javaClass.simpleName}: ${e.message}"
+                        "解析索引条目失败：${e.describe}"
                     )
                 }
             }
@@ -206,13 +216,18 @@ object DesktopSessionStore {
         }
     }
 
-    fun load(id: String): DesktopSession? {
+    /** 历史列表专用：过滤掉空会话（无消息）与子会话。 */
+    fun listHistory(): List<SessionMeta> = list().filter {
+        net.xinkong.furagent.shared.util.SessionHygiene.isMainHistoryVisible(it.messageCount, it.parentId)
+    }
+
+    fun load(id: String): Session? {
         return try {
             val f = sessionFile(id)
             if (!f.exists()) return null
             val o = JSONObject(f.readText(Charsets.UTF_8))
             val msgs = parseMessages(o.optJSONArray("messages"))
-            DesktopSession(
+            Session(
                 id = o.getString("id"),
                 title = o.optString("title", net.xinkong.furagent.shared.i18n.Localization.t("session.new_chat")),
                 createdAt = o.optLong("createdAt"),
@@ -221,58 +236,60 @@ object DesktopSessionStore {
                 systemPrompt = if (o.has("systemPrompt")) o.getString("systemPrompt") else null,
                 // 三态：null 表示磁盘上还没有此字段（旧数据）
                 titleLocked = if (o.has("titleLocked")) o.optBoolean("titleLocked", false) else null,
+                pinned = o.optBoolean("pinned", false),
+                groupId = o.optString("groupId", ""),
+                sampling = SessionSamplingCodec.parse(o),
+                toolsDisabled = if (o.has("toolsDisabled")) o.optBoolean("toolsDisabled", false) else null,
+                memoryDisabled = if (o.has("memoryDisabled")) o.optBoolean("memoryDisabled", false) else null,
                 messages = msgs
             )
         } catch (e: Exception) {
             DesktopLogger.error(
                 "Session",
-                "读取会话 $id 失败，已备份损坏文件：${e.javaClass.simpleName}: ${e.message}"
+                "读取会话 $id 失败，已备份损坏文件：${e.describe}"
             )
             FileRecovery.backupCorrupted(sessionFile(id))
             null
         }
     }
 
-    fun save(session: DesktopSession) {
+    fun save(session: Session) {
         try {
             // parentId 兜底：persist/重命名会重造 Session 对象（不带 parentId），保留磁盘原值
             val parentId = session.parentId ?: synchronized(indexLock) {
                 runCatching { loadIndexIntoMemory()[session.id]?.optString("parentId", "") }
                     .getOrNull()?.takeIf { it.isNotBlank() }
             }
-            // systemPrompt / titleLocked 三态兜底：null=未携带（persist 重造对象不带），需读磁盘原值。
-            // 关键修复 旧实现读失败时 getOrDefault 会覆盖成空/false。磁盘临时不可读
-            // （杀软锁文件、瞬时 IO 错误）会静默清空用户的会话提示词和标题锁。
-            // 现在一次读盘同时拿两个字段；读失败且文件存在时**跳过整个保存**。
-            var diskFallback: Pair<String, Boolean>? = null
-            if (session.systemPrompt == null || session.titleLocked == null) {
-                val f = sessionFile(session.id)
-                if (f.exists()) {
-                    diskFallback = try {
-                        val o = JSONObject(f.readText(Charsets.UTF_8))
-                        o.optString("systemPrompt", "") to o.optBoolean("titleLocked", false)
-                    } catch (e: Exception) {
-                        DesktopLogger.error(
-                            "Session",
-                            "读取会话 ${session.id} 元数据失败，跳过保存以避免覆盖：${e.javaClass.simpleName}: ${e.message}"
-                        )
-                        return
-                    }
+            // 三态字段统一走 shared 兜底：一次读盘、读失败跳过整个保存，
+            // 避免磁盘瞬时不可读时静默清空用户的提示词/标题锁/分组。
+            val disk = if (net.xinkong.furagent.shared.data.SessionDiskFallback.needsRead(session)) {
+                try {
+                    net.xinkong.furagent.shared.data.SessionDiskFallback.read(sessionFile(session.id))
+                } catch (e: net.xinkong.furagent.shared.data.SessionDiskFallback.DiskUnreadable) {
+                    DesktopLogger.error(
+                        "Session",
+                        "读取会话 ${session.id} 元数据失败，跳过保存以避免覆盖：${e.describe}"
+                    )
+                    return
                 }
-            }
-            val systemPrompt = session.systemPrompt ?: diskFallback?.first ?: ""
-            val titleLocked = session.titleLocked ?: diskFallback?.second ?: false
+            } else null
+            val resolved = net.xinkong.furagent.shared.data.SessionDiskFallback.resolve(session, disk)
             val o = JSONObject().apply {
                 put("id", session.id)
                 put("title", session.title)
                 put("createdAt", session.createdAt)
                 put("updatedAt", session.updatedAt)
                 if (parentId != null) put("parentId", parentId)
-                put("titleLocked", titleLocked)
-                put("systemPrompt", systemPrompt)
+                put("titleLocked", resolved.titleLocked)
+                put("pinned", resolved.pinned)
+                put("groupId", resolved.groupId)
+                put("systemPrompt", resolved.systemPrompt)
+                put("toolsDisabled", resolved.toolsDisabled)
+                put("memoryDisabled", resolved.memoryDisabled)
+                SessionSamplingCodec.put(this, resolved.sampling)
                 put("messages", JSONArray().apply {
                     session.messages.forEach { m ->
-                        put(net.xinkong.furagent.shared.data.SessionCodec.messageToJson(m))
+                        put(SessionCodec.messageToJson(m))
                     }
                 })
             }
@@ -281,18 +298,20 @@ object DesktopSessionStore {
         } catch (e: Exception) {
             DesktopLogger.error(
                 "Session",
-                "保存会话 ${session.id} 失败：${e.javaClass.simpleName}: ${e.message}"
+                "保存会话 ${session.id} 失败：${e.describe}"
             )
         }
     }
 
-    private fun upsertIndex(session: DesktopSession) {
+    private fun upsertIndex(session: Session) {
         synchronized(indexLock) {
             try {
                 val map = loadIndexIntoMemory()
                 // parentId 兜底：调用方未带时保留旧索引值
                 val parentId = session.parentId
                     ?: map[session.id]?.optString("parentId", "")?.takeIf { it.isNotBlank() }
+                val pinned = session.pinned ?: map[session.id]?.optBoolean("pinned", false) ?: false
+                val groupId = session.groupId ?: map[session.id]?.optString("groupId", "") ?: ""
                 map[session.id] = JSONObject().apply {
                     put("id", session.id)
                     put("title", session.title)
@@ -300,15 +319,40 @@ object DesktopSessionStore {
                     put("updatedAt", session.updatedAt)
                     put("messageCount", session.messages.size)
                     if (parentId != null) put("parentId", parentId)
+                    put("pinned", pinned)
+                    put("groupId", groupId)
                 }
                 flushIndex(map)
             } catch (e: Exception) {
                 DesktopLogger.error(
                     "Session",
-                    "更新索引 ${session.id} 失败：${e.javaClass.simpleName}: ${e.message}"
+                    "更新索引 ${session.id} 失败：${e.describe}"
                 )
             }
         }
+    }
+
+    /** 置顶/取消置顶：写会话文件与索引。 */
+    /** 会话级能力开关：禁用工具 / 禁用记忆。null 表示不修改，传 true/false 即覆盖。 */
+    fun setCapabilities(id: String, toolsDisabled: Boolean?, memoryDisabled: Boolean?) {
+        val s = load(id) ?: return
+        save(
+            s.copy(
+                toolsDisabled = toolsDisabled ?: s.toolsDisabled,
+                memoryDisabled = memoryDisabled ?: s.memoryDisabled
+            )
+        )
+    }
+
+    fun setPinned(id: String, pinned: Boolean) {
+        val s = load(id) ?: return
+        save(s.copy(pinned = pinned))
+    }
+
+    /** 把会话移入/移出分组。groupId 空串=移出到全局。 */
+    fun setGroup(id: String, groupId: String) {
+        val s = load(id) ?: return
+        save(s.copy(groupId = groupId))
     }
 
     fun delete(id: String) {
@@ -323,10 +367,12 @@ object DesktopSessionStore {
             removeIndexEntry(id)
             // 会话删了，它的长期记忆摘要也必须一起删，否则记忆里留着已删除会话的摘要
             MemoryStore.removeBySessionId(id)
+            // 打会话删除墓碑：否则对端旧副本会在下一次同步把它当新增写回来。
+            SessionTombstones.mark(DesktopPaths.dataDir(), listOf(id))
         } catch (e: Exception) {
             DesktopLogger.error(
                 "Session",
-                "删除会话 $id 失败：${e.javaClass.simpleName}: ${e.message}"
+                "删除会话 $id 失败：${e.describe}"
             )
         }
     }
@@ -340,16 +386,16 @@ object DesktopSessionStore {
             } catch (e: Exception) {
                 DesktopLogger.error(
                     "Session",
-                    "从索引移除会话 $id 失败：${e.javaClass.simpleName}: ${e.message}"
+                    "从索引移除会话 $id 失败：${e.describe}"
                 )
             }
         }
     }
 
-    fun newSession(): DesktopSession {
+    fun newSession(): Session {
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        val s = DesktopSession(id, net.xinkong.furagent.shared.i18n.Localization.t("session.new_chat"), now, now, emptyList())
+        val s = Session(id, net.xinkong.furagent.shared.i18n.Localization.t("session.new_chat"), now, now, emptyList())
         save(s)
         return s
     }
@@ -358,9 +404,9 @@ object DesktopSessionStore {
      * duplicate 的 Session 构造抽到 shared/data/SessionCodec。
      * 本端只负责 load + save。
      */
-    fun duplicate(id: String): DesktopSession? {
+    fun duplicate(id: String): Session? {
         val src = load(id) ?: return null
-        val copy = net.xinkong.furagent.shared.data.SessionCodec.duplicateSession(src)
+        val copy = SessionCodec.duplicateSession(src)
         save(copy)
         return copy
     }
@@ -368,48 +414,38 @@ object DesktopSessionStore {
     /**
      * generateTitle 抽到 shared/data/SessionCodec。
      */
-    fun generateTitle(messages: List<DesktopMessage>): String =
-        net.xinkong.furagent.shared.data.SessionCodec.generateTitle(messages)
+    fun generateTitle(messages: List<ChatMessage>): String =
+        SessionCodec.generateTitle(messages)
 
-    /**
-     * 从 JSON 反序列化一条 DesktopMessage。
-     *
-     * 三处各有一份几乎逐字的反序列化逻辑。现统一到这里。
-     *
-     * @param importedImagesDir 非 null 时会尝试解码 imageData 里的 base64 图片，
-     *                          写入该目录；null 时跳过（load 场景不需要）。
-     * @return 解析成功返回 DesktopMessage；单条解析失败返回 null
-     */
-    /**
+        /**
      * parseDesktopMessageFromJson 抽到 shared/data/SessionCodec。
      * 桌面传严格版 java.util.Base64 解码器。
      */
     private fun parseDesktopMessageFromJson(
         m: JSONObject,
         importedImagesDir: File?
-    ): DesktopMessage? = net.xinkong.furagent.shared.data.SessionCodec.parseMessageFromJson(
+    ): ChatMessage? = SessionCodec.parseMessageFromJson(
         m = m,
         importedImagesDir = importedImagesDir,
         decodeBase64 = { Base64.getDecoder().decode(it) }
     )
 
-    private fun parseMessages(arr: JSONArray?): List<DesktopMessage> {
+    private fun parseMessages(arr: JSONArray?): List<ChatMessage> {
         if (arr == null) return emptyList()
-        val msgs = mutableListOf<DesktopMessage>()
+        val msgs = mutableListOf<ChatMessage>()
         for (i in 0 until arr.length()) {
             val m = arr.optJSONObject(i) ?: continue
-            // 反序列化逻辑抽到 parseDesktopMessageFromJson
             parseDesktopMessageFromJson(m, null)?.let { msgs.add(it) }
         }
         return msgs
     }
 
-    fun exportMarkdown(session: DesktopSession, hideToolMessages: Boolean = false): File? {
+    fun exportMarkdown(session: Session, hideToolMessages: Boolean = false): File? {
         return try {
             val safeTitle = sanitizeFileName(session.title)
             val ts = DateFormats.formatFileTs()
             val file = File(exportsDir(), "${safeTitle}_$ts.md")
-            val content = net.xinkong.furagent.shared.data.SessionCodec.sessionToMarkdown(
+            val content = SessionCodec.sessionToMarkdown(
                 session = session,
                 hideToolMessages = hideToolMessages,
                 maxImageBytes = MAX_EXPORT_IMAGE_BYTES,
@@ -419,7 +455,7 @@ object DesktopSessionStore {
             file.writeText(content, Charsets.UTF_8)
             file
         } catch (e: Exception) {
-            DesktopLogger.error("Session", "导出 Markdown 失败：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.error("Session", "导出 Markdown 失败：${e.describe}")
             null
         }
     }
@@ -495,10 +531,13 @@ object DesktopSessionStore {
                     put("updatedAt", s.updatedAt)
                     put("parentId", s.parentId ?: "")
                     put("systemPrompt", s.systemPrompt ?: "")
+                    SessionSamplingCodec.put(this, s.sampling)
                     put("titleLocked", s.titleLocked ?: false)
+                    put("groupId", s.groupId ?: "")
+                    put("pinned", s.pinned ?: false)
                     put("messages", JSONArray().apply {
                         s.messages.forEach { m ->
-                            put(net.xinkong.furagent.shared.data.SessionCodec.messageToJsonWithImages(
+                            put(SessionCodec.messageToJsonWithImages(
                                 m = m,
                                 maxImageBytes = MAX_EXPORT_IMAGE_BYTES,
                                 encodeBase64 = { Base64.getEncoder().encodeToString(it) }
@@ -523,7 +562,7 @@ object DesktopSessionStore {
             DesktopLogger.info("Backup", "全量备份导出：${file.absolutePath}（${files.size} 个配置文件）")
             file
         } catch (e: Exception) {
-            DesktopLogger.error("Backup", "全量导出失败：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.error("Backup", "全量导出失败：${e.describe}")
             null
         }
     }
@@ -655,7 +694,7 @@ object DesktopSessionStore {
             )
         } catch (e: Exception) {
             rollback()
-            DesktopLogger.error("Backup", "全量导入失败：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.error("Backup", "全量导入失败：${e.describe}")
             FullImportResult(ok = false, backupDir = backupDir.absolutePath, error = "导入失败：${e.message}")
         }
     }
@@ -673,14 +712,14 @@ object DesktopSessionStore {
             val o = arr.optJSONObject(i) ?: continue
             val id = o.optString("id", "").ifBlank { UUID.randomUUID().toString() }
             if (!overwrite && File(DesktopPaths.sessionDir(), "$id.json").exists()) continue // MERGE 跳过已存在
-            val msgs = mutableListOf<DesktopMessage>()
+            val msgs = mutableListOf<ChatMessage>()
             o.optJSONArray("messages")?.let { mArr ->
                 for (j in 0 until mArr.length()) {
                     val m = mArr.optJSONObject(j) ?: continue
                     parseDesktopMessageFromJson(m, importedImagesDir)?.let { msgs.add(it) }
                 }
             }
-            save(DesktopSession(
+            save(Session(
                 id = id, // 保留原 id，parentId 引用才有效
                 title = o.optString("title", "导入会话"),
                 createdAt = o.optLong("createdAt", System.currentTimeMillis()),
@@ -688,7 +727,10 @@ object DesktopSessionStore {
                 messages = msgs,
                 parentId = o.optString("parentId", "").ifBlank { null },
                 systemPrompt = o.optString("systemPrompt", "").ifBlank { null },
-                titleLocked = o.optBoolean("titleLocked", false)
+                sampling = SessionSamplingCodec.parse(o),
+                titleLocked = o.optBoolean("titleLocked", false),
+                groupId = o.optString("groupId", ""),
+                pinned = o.optBoolean("pinned", false)
             ))
             count++
         }
@@ -712,10 +754,13 @@ object DesktopSessionStore {
                     put("updatedAt", s.updatedAt)
                     put("parentId", s.parentId ?: "")
                     put("systemPrompt", s.systemPrompt ?: "")
+                    SessionSamplingCodec.put(this, s.sampling)
                     put("titleLocked", s.titleLocked ?: false)
+                    put("groupId", s.groupId ?: "")
+                    put("pinned", s.pinned ?: false)
                     put("messages", JSONArray().apply {
                         s.messages.forEach { m ->
-                            put(net.xinkong.furagent.shared.data.SessionCodec.messageToJsonWithImages(
+                            put(SessionCodec.messageToJsonWithImages(
                                 m = m,
                                 maxImageBytes = MAX_EXPORT_IMAGE_BYTES,
                                 encodeBase64 = { Base64.getEncoder().encodeToString(it) }
@@ -772,7 +817,6 @@ object DesktopSessionStore {
                 put("imageCompress", settings.imageCompress)
                 put("imageCompressQuality", settings.imageCompressQuality)
                 put("imageCompressMaxDim", settings.imageCompressMaxDim)
-                put("notificationsEnabled", settings.notificationsEnabled)
                 put("disabledTools", JSONArray().apply {
                     settings.disabledTools.forEach { put(it) }
                 })
@@ -789,7 +833,7 @@ object DesktopSessionStore {
             file.writeText(root.toString(2), Charsets.UTF_8)
             file
         } catch (e: Exception) {
-            DesktopLogger.error("Session", "导出全部失败：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.error("Session", "导出全部失败：${e.describe}")
             null
         }
     }
@@ -847,16 +891,15 @@ object DesktopSessionStore {
             root.optJSONArray("sessions")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    val msgs = mutableListOf<DesktopMessage>()
+                    val msgs = mutableListOf<ChatMessage>()
                     o.optJSONArray("messages")?.let { mArr ->
                         for (j in 0 until mArr.length()) {
                             val m = mArr.optJSONObject(j) ?: continue
-                            // 反序列化逻辑抽到 parseDesktopMessageFromJson
                             parseDesktopMessageFromJson(m, importedImagesDir)?.let { msgs.add(it) }
                         }
                     }
                     val newId = UUID.randomUUID().toString()
-                    save(DesktopSession(
+                    save(Session(
                         id = newId,
                         title = o.optString("title", "导入会话"),
                         createdAt = o.optLong("createdAt", System.currentTimeMillis()),
@@ -888,7 +931,7 @@ object DesktopSessionStore {
                             name = p.optString("name", "导入模型 $i"),
                             baseUrl = p.optString("baseUrl", ""),
                             model = p.optString("model", ""),
-                            apiKey = if (importedKey.isBlank()) "" else SecretCodec.deobfuscate(importedKey),
+                            apiKey = SecretCodec.decryptOrNull(importedKey) ?: "",
                             isBuiltIn = p.optBoolean("isBuiltIn", false),
                             supportsDisableThinking = p.optBoolean("supportsDisableThinking", true),
                             supportsThinking = p.optBoolean("supportsThinking", true),
@@ -971,7 +1014,6 @@ object DesktopSessionStore {
                     imageCompress = s.optBoolean("imageCompress", current.imageCompress),
                     imageCompressQuality = s.optInt("imageCompressQuality", current.imageCompressQuality).coerceIn(30, 100),
                     imageCompressMaxDim = s.optInt("imageCompressMaxDim", current.imageCompressMaxDim).coerceIn(320, 4096),
-                    notificationsEnabled = s.optBoolean("notificationsEnabled", current.notificationsEnabled),
                     disabledTools = if (disabled.isEmpty()) current.disabledTools else disabled,
                     hiddenSettings = hidden
                 )
@@ -982,7 +1024,7 @@ object DesktopSessionStore {
 
             ImportResult(sessionCount, restored != null, restored)
         } catch (e: Exception) {
-            DesktopLogger.error("Session", "导入失败：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.error("Session", "导入失败：${e.describe}")
             // 失败回滚：把记忆恢复到导入前快照，避免「导入失败但记忆已被改坏」。
             // 快照读取失败（null）时不回滚，以免写空反而破坏原数据。
             if (memoryBefore != null) {
@@ -991,7 +1033,7 @@ object DesktopSessionStore {
                 } catch (rb: Exception) {
                     DesktopLogger.error(
                         "Session",
-                        "导入失败后回滚记忆也失败：${rb.javaClass.simpleName}: ${rb.message}"
+                        "导入失败后回滚记忆也失败：${rb.describe}"
                     )
                 }
             }
@@ -1000,12 +1042,18 @@ object DesktopSessionStore {
     }
 
     fun importSingleSession(file: File): ImportSingleResult {
-        // 按扩展名分流：.md 走 Markdown 解析，其余走 JSON
-        if (file.extension.equals("md", ignoreCase = true)) {
+        // 与手机端统一：按内容嗅探格式（shared 唯一真相源）。
+        // 以前只看扩展名，.md 内容是 JSON 时会走 Markdown 解析失败。
+        val text = try { file.readText(Charsets.UTF_8) } catch (e: Exception) {
+            return ImportSingleResult(false, error = "读取文件失败：${e.message}")
+        }
+        if (SessionCodec.detectImportFormat(text, file.extension)
+            == SessionCodec.ImportFormat.MARKDOWN
+        ) {
             return importMarkdown(file)
         }
         return try {
-            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val root = JSONObject(text)
 
             val sessionJson: JSONObject = when {
                 root.has("sessions") -> {
@@ -1024,11 +1072,10 @@ object DesktopSessionStore {
             val importedImagesDir = DesktopPaths.importedImagesDir()
 
             val mArr = sessionJson.optJSONArray("messages")
-            val msgs = mutableListOf<DesktopMessage>()
+            val msgs = mutableListOf<ChatMessage>()
             if (mArr != null) {
                 for (i in 0 until mArr.length()) {
                     val m = mArr.optJSONObject(i) ?: continue
-                    // 反序列化逻辑抽到 parseDesktopMessageFromJson
                     parseDesktopMessageFromJson(m, importedImagesDir)?.let { msgs.add(it) }
                 }
             }
@@ -1038,7 +1085,7 @@ object DesktopSessionStore {
             val now = System.currentTimeMillis()
             val title = sessionJson.optString("title", "导入会话")
 
-            save(DesktopSession(
+            save(Session(
                 id = newId,
                 title = title,
                 createdAt = now,
@@ -1055,7 +1102,7 @@ object DesktopSessionStore {
         } catch (e: Exception) {
             DesktopLogger.error(
                 "Session",
-                "导入单会话失败：${e.javaClass.simpleName}: ${e.message}"
+                "导入单会话失败：${e.describe}"
             )
             ImportSingleResult(false, error = "解析失败：${e.message}")
         }
@@ -1078,7 +1125,7 @@ object DesktopSessionStore {
     fun importMarkdown(file: File): ImportSingleResult {
         return try {
             val text = file.readText(Charsets.UTF_8)
-            val parsed = net.xinkong.furagent.shared.data.SessionCodec.parseMarkdownSession(
+            val parsed = SessionCodec.parseMarkdownSession(
                 text = text,
                 fallbackTitle = file.nameWithoutExtension
             ) ?: return ImportSingleResult(false, error = "Markdown 里没有解析到消息")
@@ -1086,7 +1133,7 @@ object DesktopSessionStore {
             val (title, msgs) = parsed
             val newId = UUID.randomUUID().toString()
             val now = System.currentTimeMillis()
-            save(DesktopSession(
+            save(Session(
                 id = newId,
                 title = title,
                 createdAt = now,
@@ -1103,7 +1150,7 @@ object DesktopSessionStore {
         } catch (e: Exception) {
             DesktopLogger.error(
                 "Session",
-                "导入 Markdown 失败：${e.javaClass.simpleName}: ${e.message}"
+                "导入 Markdown 失败：${e.describe}"
             )
             ImportSingleResult(false, error = "Markdown 解析失败：${e.message}")
         }

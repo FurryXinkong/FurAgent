@@ -149,7 +149,11 @@ object ScreenTools {
             if (dump.truncated) append("（已截断，可提高 max_nodes）")
             append("\n")
         }
-        return head + UiTreeFormatter.toText(dump)
+        return head + when (args.optString("view", "full").lowercase()) {
+            "text" -> UiTreeFormatter.toTextOnly(dump)
+            "interactive" -> UiTreeFormatter.toInteractive(dump)
+            else -> UiTreeFormatter.toText(dump)
+        }
     }
 
     private suspend fun doFind(args: JSONObject): String {
@@ -369,10 +373,11 @@ object ScreenTools {
     /**
      * 等待条件满足。
      *
-     * 三种条件可组合（都满足才返回）：
+     * 三种条件任一满足即返回（OR 语义）：
      *  - `text`：页面上出现（或 `gone=true` 时消失）该文本；
      *  - `package_name`：当前活动窗口切到该包名；
      *  - `stable_ms`：界面连续 N 毫秒没有结构变化（转场动画结束、列表加载完）。
+     * 需要多个条件同时成立时，分多次 wait 或改用 batch 串联。
      *
      * 为什么比「sleep 一下再 dump」重要：
      *   固定 sleep 要么不够（页面没加载完就点，点空），要么浪费（等 2 秒实际 200ms 就好）。
@@ -508,8 +513,8 @@ object ScreenTools {
                 "失败：${e.message ?: e.javaClass.simpleName}"
             }
 
-            val failed = net.xinkong.furagent.shared.util.isToolFailure(result) ||
-                    net.xinkong.furagent.shared.util.isUserRejected(result) ||
+            val failed = isToolFailure(result) ||
+                    isUserRejected(result) ||
                     result.startsWith("等待超时") || result.startsWith("未找到")
             if (failed) {
                 failCount++
@@ -554,21 +559,6 @@ object ScreenTools {
         }
     } catch (_: Exception) {
         ""
-    }
-
-    private fun JSONObject.optBooleanOrNull(key: String): Boolean? {
-        if (!has(key) || isNull(key)) return null
-        return when (val v = opt(key)) {
-            null -> null
-            is Boolean -> v
-            is String -> when (v.trim().lowercase()) {
-                "true", "1", "yes", "on" -> true
-                "false", "0", "no", "off" -> false
-                else -> null
-            }
-            is Number -> v.toInt() != 0
-            else -> null
-        }
     }
 
     // endregion

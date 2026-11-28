@@ -9,6 +9,7 @@ import net.xinkong.furagent.system.TermuxBridge
 import net.xinkong.furagent.system.TermuxHttp
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Termux 工具（`termux`）。
@@ -208,7 +209,7 @@ object TermuxTools {
             SystemTools.detectDestructiveShell(code)?.let { return it }
         }
         if (settings.requireConfirmShell) {
-            val preview = (if (code.isNotBlank()) code else "运行脚本文件：$path")
+            val preview = (code.ifBlank { "运行脚本文件：$path" })
                 .let { if (it.length > 300) it.take(300) + "..." else it }
             val approved = ConfirmationBroker.request(
                 "Termux 执行 Python 确认",
@@ -245,7 +246,12 @@ object TermuxTools {
                 if (r.stderr.isNotBlank()) append("\nstderr:\n").append(r.stderr.trimEnd()).append("\n")
             }.trimEnd()
         }
-        val r = TermuxBridge.run(context, "${TermuxBridge.PREFIX}/bin/python3 '$path'", timeout, background = false)
+        // path 由 AI 提供，直接拼进单引号 shell 时路径含 ' 会命令注入。
+        // 改为把「解码路径并 run_path」这段脚本整体 base64 走 stdin，路径不进 shell。
+        val pathB64 = android.util.Base64.encodeToString(path.toByteArray(), android.util.Base64.NO_WRAP)
+        val runner = "import base64,runpy;runpy.run_path(base64.b64decode('$pathB64').decode())"
+        val runnerB64 = android.util.Base64.encodeToString(runner.toByteArray(), android.util.Base64.NO_WRAP)
+        val r = TermuxBridge.run(context, "echo '$runnerB64' | base64 -d | ${TermuxBridge.PREFIX}/bin/python3 -", timeout, background = false)
         if (r.error.isNotBlank()) return "失败：${r.error}"
         return "退出码：${r.exitCode}（经 RUN_COMMAND 兜底）\n${r.stdout}".trimEnd()
     }
@@ -342,7 +348,7 @@ object TermuxTools {
             val r = TermuxBridge.run(context, cmd, timeoutMs = 90_000L, background = true)
             // bootstrap 会 nohup 起服务；run 的 stdout 未必回得来（后台会话），
             // 所以以「端口是否上线」为唯一判据，而不是看退出码。
-            kotlinx.coroutines.delay(1_500L)
+            kotlinx.coroutines.delay(1_500L.milliseconds)
             if (TermuxHttp.available(context, force = true)) {
                 return "已自动启动 Termux 本地 HTTP 服务（127.0.0.1:${TermuxHttp.PORT}），全程无需手动。现在可直接 op=run 执行命令。"
             }

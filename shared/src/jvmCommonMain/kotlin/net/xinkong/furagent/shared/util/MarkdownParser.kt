@@ -17,6 +17,10 @@ sealed class MdBlock {
     data class OrderedList(val start: Int, val items: List<String>) : MdBlock()
     data class Quote(val text: String) : MdBlock()
     data class CodeBlock(val language: String, val code: String) : MdBlock()
+    /** LaTeX 公式：display=true 为 $$ 块级，false 为 $ 行内。 */
+    data class Formula(val latex: String, val display: Boolean) : MdBlock()
+    /** Mermaid 图表源码（```mermaid 代码块）。 */
+    data class Mermaid(val code: String) : MdBlock()
     data object Divider : MdBlock()
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock()
 }
@@ -70,6 +74,8 @@ object MarkdownParser {
                         is MdBlock.OrderedList -> block.items.mapIndexed { i, s -> "${block.start + i}. ${inline(s)}" }.joinToString("\n")
                         is MdBlock.Quote -> block.text.lines().joinToString("\n") { "> ${inline(it)}" }
                         is MdBlock.CodeBlock -> block.code
+                        is MdBlock.Formula -> block.latex
+                        is MdBlock.Mermaid -> block.code
                         MdBlock.Divider -> "────────"
                         is MdBlock.Table -> (listOf(block.headers) + block.rows).joinToString("\n") { row ->
                             row.joinToString(" | ") { inline(it) }
@@ -117,7 +123,28 @@ object MarkdownParser {
                         i++
                     }
                     if (i < lines.size) i++ // 跳过结尾 ```
-                    out.add(MdBlock.CodeBlock(lang, code.toString().trimEnd('\n')))
+                    val body = code.toString().trimEnd('\n')
+                    if (lang.trim().lowercase() in setOf("mermaid", "diagram", "flowchart"))
+                        out.add(MdBlock.Mermaid(body))
+                    else out.add(MdBlock.CodeBlock(lang, body))
+                    continue
+                }
+
+                // 块级公式 $$...$$（可跨行）
+                trimmed.trimStart().startsWith("$$") -> {
+                    val single = trimmed.trimStart()
+                    if (single.length > 2 && single.endsWith("$$")) {
+                        out.add(MdBlock.Formula(single.substring(2, single.length - 2).trim(), display = true))
+                        i++
+                    } else {
+                        val sb = StringBuilder()
+                        i++
+                        while (i < lines.size && !lines[i].trim().endsWith("$$")) {
+                            sb.append(lines[i]).append('\n'); i++
+                        }
+                        if (i < lines.size) i++
+                        out.add(MdBlock.Formula(sb.toString().trim(), display = true))
+                    }
                     continue
                 }
 
@@ -214,6 +241,7 @@ object MarkdownParser {
     private fun isBlockStart(line: String, lines: List<String>, idx: Int): Boolean {
         val t = line.trimStart()
         if (t.startsWith("```")) return true
+        if (t.startsWith("$$")) return true
         if (t.startsWith("#")) return true
         if (t.startsWith(">")) return true
         if (t.matches(RE_BLOCK_BULLET)) return true

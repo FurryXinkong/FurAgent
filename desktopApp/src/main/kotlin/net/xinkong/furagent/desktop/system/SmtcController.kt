@@ -51,7 +51,7 @@ object SmtcController {
     }
 
     private fun isWindows(): Boolean =
-        System.getProperty("os.name").lowercase().contains("win")
+        DesktopPlatform.isWindows
 
     suspend fun isAvailable(): Boolean {
         if (!isWindows()) return false
@@ -275,8 +275,10 @@ try {
         val tryOk = result.equals("True", ignoreCase = true)
 
         val ok = when (action) {
-            "play" -> after == "Playing"
-            "pause" -> after == "Paused"
+            // 状态刷新可能滞后于 TryPlay/TryPause 的成功返回；不认 tryOk
+            // 会误判失败并回退到 toggle 语义的媒体键，把播放/暂停反过来。
+            "play" -> after == "Playing" || tryOk
+            "pause" -> after == "Paused" || tryOk
             "stop" -> after == "Stopped" || after == "Paused" || after == "Closed"
             "toggle", "play_pause" -> {
                 (before.isNotBlank() && after.isNotBlank() && before != after) || tryOk

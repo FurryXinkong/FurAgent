@@ -77,7 +77,7 @@ fun ImageViewerDialog(path: String, onDismiss: () -> Unit) {
                     CircularProgressIndicator(color = Color.White)
                 }
                 state.isFailure || state.getOrNull() == null -> {
-                    androidx.compose.material3.Text(
+                    Text(
                         text = net.xinkong.furagent.shared.i18n.Localization.t("ui.failed_to_load_image_p_p1", path),
                         color = Color.White
                     )
@@ -146,7 +146,7 @@ fun ImageViewerDialog(path: String, onDismiss: () -> Unit) {
             ) {
                 Icon(
                     Icons.Default.Close,
-                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.close"),
+                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("common.close"),
                     tint = Color.White
                 )
             }

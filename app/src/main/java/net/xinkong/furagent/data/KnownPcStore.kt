@@ -1,5 +1,7 @@
 package net.xinkong.furagent.data
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.content.Context
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.shared.util.FileRecovery
@@ -95,7 +97,7 @@ object KnownPcStore {
                     skipped++
                     AgentLogger.log(
                         "KnownPc",
-                        "pc[$i] 解析失败，已跳过：${e.javaClass.simpleName}: ${e.message}"
+                        "pc[$i] 解析失败，已跳过：${e.describe}"
                     )
                 }
             }
@@ -109,7 +111,7 @@ object KnownPcStore {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "读取已知电脑列表失败，已备份损坏文件：${e.javaClass.simpleName}: ${e.message}"
+                "读取已知电脑列表失败，已备份损坏文件：${e.describe}"
             )
             FileRecovery.backupCorrupted(file(context))
             emptyList()
@@ -177,7 +179,7 @@ object KnownPcStore {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "清空已知电脑失败：${e.javaClass.simpleName}: ${e.message}"
+                "清空已知电脑失败：${e.describe}"
             )
         }
     }
@@ -199,7 +201,7 @@ object KnownPcStore {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "保存已知电脑失败（${list.size} 台）：${e.javaClass.simpleName}: ${e.message}"
+                "保存已知电脑失败（${list.size} 台）：${e.describe}"
             )
         }
     }

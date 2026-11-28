@@ -1,5 +1,12 @@
 package net.xinkong.furagent.desktop.data
 
+import net.xinkong.furagent.shared.util.describe
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import net.xinkong.furagent.shared.skill.BrokenSkill
+import net.xinkong.furagent.shared.skill.SkillConfig
+import net.xinkong.furagent.shared.skill.SkillMeta
+
 import net.xinkong.furagent.desktop.core.TaskRuntime
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.desktop.tools.PythonTools
@@ -15,19 +22,12 @@ import java.util.concurrent.TimeUnit
  *
  * 协议层（脚本格式 / 元数据 / 配置 / 工具描述）已抽到
  * shared.skill.SkillStore，桌面端与安卓端共用。本文件只保留：
- *   1. 类型别名（SkillMeta / SkillConfig / ... 指向 shared，UI 代码零改动）
- *   2. 桌面端 SkillRuntime 实现（ProcessBuilder 调系统 python）
- *   3. 薄委托（把 shared 的 API 暴露成原来的名字）
+ *   1. 桌面端 SkillRuntime 实现（ProcessBuilder 调系统 python）
+ *   2. 薄委托（把 shared 的 API 暴露成原来的名字）
  *
  * 脚本目录仍是 ~/.furagent/scripts/，与安卓端结构一致，脚本文件两端通用。
  */
 
-// 类型别名：UI / 工具代码继续用 desktop.data.SkillXxx，实际是 shared 的类
-typealias SkillMeta = net.xinkong.furagent.shared.skill.SkillMeta
-typealias SkillParam = net.xinkong.furagent.shared.skill.SkillParam
-typealias SkillConfigParam = net.xinkong.furagent.shared.skill.SkillConfigParam
-typealias SkillConfig = net.xinkong.furagent.shared.skill.SkillConfig
-typealias BrokenSkill = net.xinkong.furagent.shared.skill.BrokenSkill
 
 /**
  * 桌面端脚本运行时：用 ProcessBuilder 调系统 python。
@@ -51,6 +51,9 @@ object DesktopSkillRuntime : SkillRuntime {
             val env = pb.environment()
             if (env["PYTHONIOENCODING"].isNullOrBlank()) env["PYTHONIOENCODING"] = "utf-8"
             if (env["PYTHONUTF8"].isNullOrBlank()) env["PYTHONUTF8"] = "1"
+            net.xinkong.furagent.desktop.system.BundledPython.environment().forEach { (k, v) ->
+                if (env[k].isNullOrBlank()) env[k] = v
+            }
             val p = pb.start()
             val stdout = p.inputStream.bufferedReader(Charsets.UTF_8).readText()
             val finished = p.waitFor(15, TimeUnit.SECONDS)
@@ -62,7 +65,7 @@ object DesktopSkillRuntime : SkillRuntime {
             val line = stdout.lines().lastOrNull { it.isNotBlank() } ?: return null
             JSONObject(line)
         } catch (e: Exception) {
-            DesktopLogger.warn("Skill", "解析 ${file.name} 异常：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.warn("Skill", "解析 ${file.name} 异常：${e.describe}")
             null
         }
     }
@@ -92,9 +95,23 @@ object DesktopSkillRuntime : SkillRuntime {
             val env = pb.environment()
             if (env["PYTHONIOENCODING"].isNullOrBlank()) env["PYTHONIOENCODING"] = "utf-8"
             if (env["PYTHONUTF8"].isNullOrBlank()) env["PYTHONUTF8"] = "1"
+            net.xinkong.furagent.desktop.system.BundledPython.environment().forEach { (k, v) ->
+                if (env[k].isNullOrBlank()) env[k] = v
+            }
             if (cfgJson.length() > 0) env["FURAGENT_SKILL_CONFIG"] = cfgJson.toString()
+            val apiDirs = listOf(
+                java.io.File("shared/src/jvmCommonMain/resources/python"),
+                java.io.File(System.getProperty("compose.application.resources.dir") ?: ".", "python")
+            ).filter { java.io.File(it, "furagent_api.py").isFile }
+            if (apiDirs.isNotEmpty()) {
+                val path = apiDirs.joinToString(java.io.File.pathSeparator) { it.absolutePath }
+                env["PYTHONPATH"] = listOf(env["PYTHONPATH"].orEmpty(), path)
+                    .filter { it.isNotBlank() }.joinToString(java.io.File.pathSeparator)
+            }
 
-            val p = pb.start()
+            val p = withContext(Dispatchers.IO) {
+                pb.start()
+            }
 
             // 写参数到 stdin
             try {
@@ -132,25 +149,47 @@ object DesktopSkillRuntime : SkillRuntime {
             stdoutThread.start()
             stderrThread.start()
 
-            val finished = p.waitFor(timeout.toLong(), TimeUnit.SECONDS)
+            val finished = withContext(Dispatchers.IO) {
+                p.waitFor(timeout.toLong(), TimeUnit.SECONDS)
+            }
             val elapsed = System.currentTimeMillis() - start
 
             if (!finished) {
                 p.destroyForcibly()
-                try { stdoutThread.join(500) } catch (_: Exception) { }
-                try { stderrThread.join(500) } catch (_: Exception) { }
+                try {
+                    withContext(Dispatchers.IO) {
+                        stdoutThread.join(500)
+                    }
+                } catch (_: Exception) { }
+                try {
+                    withContext(Dispatchers.IO) {
+                        stderrThread.join(500)
+                    }
+                } catch (_: Exception) { }
                 return ToolResult.fail(
                     "脚本执行超时（$timeout 秒），已强制终止\n\n" +
                             "已收到的输出：\n" + stdoutSb.toString().take(2000)
                 )
             }
 
-            try { stdoutThread.join(1000) } catch (_: Exception) { }
-            try { stderrThread.join(1000) } catch (_: Exception) { }
+            try {
+                withContext(Dispatchers.IO) {
+                    stdoutThread.join(1000)
+                }
+            } catch (_: Exception) { }
+            try {
+                withContext(Dispatchers.IO) {
+                    stderrThread.join(1000)
+                }
+            } catch (_: Exception) { }
 
             val exitCode = p.exitValue()
             val stdout = stdoutSb.toString().trim()
             val stderr = stderrSb.toString().trim()
+
+            val queued = net.xinkong.furagent.shared.workbench.WorkbenchBridge
+                .ingestScriptOutput(net.xinkong.furagent.desktop.data.DesktopPaths.dataDir(), stdout).any { it.queued }
+            if (queued) net.xinkong.furagent.desktop.workbench.AgentWorkLoop.signal()
 
             // 解析脚本返回的 JSON
             val parsed = try {
@@ -160,8 +199,7 @@ object DesktopSkillRuntime : SkillRuntime {
             if (parsed != null) {
                 val ok = parsed.optBoolean("ok", exitCode == 0)
                 if (ok) {
-                    val result = parsed.opt("result")
-                    val text = when (result) {
+                    val text = when (val result = parsed.opt("result")) {
                         null -> "(脚本无返回内容)"
                         is String -> result
                         else -> result.toString()
@@ -186,7 +224,7 @@ object DesktopSkillRuntime : SkillRuntime {
                 )
             }
         } catch (e: Exception) {
-            DesktopLogger.error("Skill", "运行脚本异常：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.error("Skill", "运行脚本异常：${e.describe}")
             ToolResult.fail("运行脚本失败：${e.message}")
         }
     }
@@ -257,7 +295,6 @@ main()
 /**
  * 桌面端脚本存储门面：委托 shared.skill.SkillStore。
  *
- * 保留原有 API 名字，UI / 工具代码零改动。
  */
 object SkillStore {
 
@@ -269,12 +306,24 @@ object SkillStore {
         SharedSkillStore.install(DesktopSkillRuntime)
     }
 
+    /** 执行脚本的公开委托（启动项等非工具链路用）。 */
+    suspend fun runScript(
+        meta: SkillMeta,
+        args: org.json.JSONObject,
+        cfg: SkillConfig,
+        timeout: Int
+    ): net.xinkong.furagent.shared.tools.ToolResult =
+        SharedSkillStore.runScript(meta, args, cfg, timeout)
+
     fun scriptsDir(): File = SharedSkillStore.scriptsDir()
     fun list(): List<SkillMeta> = SharedSkillStore.list()
     fun find(name: String): SkillMeta? = SharedSkillStore.find(name)
     fun listBroken(): List<BrokenSkill> = SharedSkillStore.listBroken()
     fun loadFrom(file: File): SkillMeta? = SharedSkillStore.loadFrom(file)
     fun configFile(name: String): File = SharedSkillStore.configFile(name)
+    fun docFile(name: String): File = SharedSkillStore.docFile(name)
+    fun readDoc(name: String): String = SharedSkillStore.readDoc(name)
+    fun saveDoc(name: String, text: String): String? = SharedSkillStore.saveDoc(name, text)
     fun loadConfig(name: String): SkillConfig = SharedSkillStore.loadConfig(name)
     fun saveConfig(name: String, config: SkillConfig): String? = SharedSkillStore.saveConfig(name, config)
     fun deleteConfig(name: String) = SharedSkillStore.deleteConfig(name)

@@ -3,7 +3,6 @@ package net.xinkong.furagent.ui.pages
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,10 +22,14 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
 import net.xinkong.furagent.bridge.PcBridgeClient
 import net.xinkong.furagent.shared.icons.Icons
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.furSpec
 import net.xinkong.furagent.shared.util.formatFileSize
+import net.xinkong.furagent.ui.Button
+import net.xinkong.furagent.ui.OutlinedButton
 import net.xinkong.furagent.ui.PocoCard
 import net.xinkong.furagent.ui.SuccessColor
-import net.xinkong.furagent.ui.theme.AppRadius
 
 /**
  * PcHub Tab 1：文件传输（从 PcHubPage.kt 拆分）。
@@ -130,10 +133,10 @@ fun PcFileTransferTab(
 
                 // 自动拉取在线设备
                 relayTargetLoading = true
-                val localName = PcBridgeClient.getLocalDeviceName()
+                val localMac = PcBridgeClient.getLocalMac()
                 val peers = withContext(Dispatchers.IO) { PcBridgeClient.listPeers() }
-                // 过滤掉自己
-                relayTargets = peers.filter { it.deviceName != localName }
+                // 用 MAC 过滤自己：设备名是"厂商 型号"，同型号两机重名会误删目标
+                relayTargets = peers.filter { it.mac != localMac }
                 relayTargetLoading = false
                 if (relayTargets.isNullOrEmpty()) {
                     relayTargetError = net.xinkong.furagent.shared.i18n.Localization.t("ui.no_other_online_devices_only_this_phone_and_the_pc")
@@ -217,7 +220,7 @@ fun PcFileTransferTab(
                         Spacer(Modifier.height(4.dp))
                         Button(
                             onClick = onConfigure,
-                            shape = RoundedCornerShape(AppRadius.MD_MINUS),
+                            shape = RoundedCornerShape(Radius.SM),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Default.Settings, null, modifier = Modifier.size(18.dp))
@@ -251,7 +254,7 @@ fun PcFileTransferTab(
                     OutlinedButton(
                         onClick = { picker.launch("*/*") },
                         enabled = !sending,
-                        shape = RoundedCornerShape(AppRadius.SM),
+                        shape = RoundedCornerShape(Radius.SM),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -287,7 +290,7 @@ fun PcFileTransferTab(
                     Button(
                         onClick = { doSend() },
                         enabled = !sending && httpReady && sendUri != null,
-                        shape = RoundedCornerShape(AppRadius.SM),
+                        shape = RoundedCornerShape(Radius.SM),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         if (sending) {
@@ -344,7 +347,7 @@ fun PcFileTransferTab(
                             relayPicker.launch("*/*")
                         },
                         enabled = connected && !relaySending,
-                        shape = RoundedCornerShape(AppRadius.SM),
+                        shape = RoundedCornerShape(Radius.SM),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Send, null, modifier = Modifier.size(16.dp))
@@ -431,7 +434,7 @@ fun PcFileTransferTab(
         val fileUri = relayUri
         AlertDialog(
             onDismissRequest = { if (!relaySending) showRelayDialog = false },
-            shape = RoundedCornerShape(AppRadius.DIALOG),
+            shape = RoundedCornerShape(Radius.DIALOG),
             title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.forward_to_another_device")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -511,7 +514,7 @@ fun PcFileTransferTab(
                                     val selected = relaySelectedTarget?.id == peer.id
                                     val bg by animateColorAsState(
                                         targetValue = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                                        animationSpec = tween(140),
+                                        animationSpec = furSpec(Motion.QUICK_MS),
                                         label = "relayTargetBg"
                                     )
                                     val border = if (selected) {
@@ -522,7 +525,7 @@ fun PcFileTransferTab(
 
                                     Surface(
                                         color = bg,
-                                        shape = RoundedCornerShape(AppRadius.SM),
+                                        shape = RoundedCornerShape(Radius.SM),
                                         border = BorderStroke(1.dp, border),
                                         onClick = { relaySelectedTarget = peer },
                                         modifier = Modifier.fillMaxWidth()
@@ -636,11 +639,11 @@ fun PcFileTransferTab(
                                     relayTargetLoading = true
                                     relayTargetError = null
                                     try {
-                                        val localName = PcBridgeClient.getLocalDeviceName()
+                                        val localMac = PcBridgeClient.getLocalMac()
                                         val peers = withContext(Dispatchers.IO) {
                                             PcBridgeClient.listPeers()
                                         }
-                                        relayTargets = peers.filter { it.deviceName != localName }
+                                        relayTargets = peers.filter { it.mac != localMac }
                                         if (relayTargets.isNullOrEmpty()) {
                                             relayTargetError = net.xinkong.furagent.shared.i18n.Localization.t("ui.no_other_online_devices_2")
                                         }

@@ -151,7 +151,9 @@ object WebSearchEngine {
 
     private suspend fun trySearch360(query: String, page: Int): List<SearchResult>? {
         return try {
-            val encoded = URLEncoder.encode(query, "UTF-8")
+            val encoded = withContext(Dispatchers.IO) {
+                URLEncoder.encode(query, "UTF-8")
+            }
             val pn = (page - 1) * 10
             val url = "https://www.so.com/s?q=$encoded&pn=$pn"
 
@@ -266,7 +268,9 @@ object WebSearchEngine {
 
     private suspend fun trySearchBaidu(query: String, page: Int): List<SearchResult>? {
         return try {
-            val encoded = URLEncoder.encode(query, "UTF-8")
+            val encoded = withContext(Dispatchers.IO) {
+                URLEncoder.encode(query, "UTF-8")
+            }
             val pn = (page - 1) * 10
             val url = "https://www.baidu.com/s?ie=utf-8&wd=$encoded&pn=$pn"
 
@@ -367,7 +371,9 @@ object WebSearchEngine {
     private suspend fun trySearchBing(query: String, page: Int): List<SearchResult>? {
         return try {
             val first = 1 + (page - 1) * 10
-            val encoded = URLEncoder.encode(query, "UTF-8")
+            val encoded = withContext(Dispatchers.IO) {
+                URLEncoder.encode(query, "UTF-8")
+            }
             val url = "https://www.bing.com/search?q=$encoded&first=$first&count=10"
 
             throttle("www.bing.com")
@@ -445,16 +451,19 @@ object WebSearchEngine {
         page: Int,
         results: List<SearchResult>
     ): String {
+        // 给 AI 的输入协议用英文；并明确要求用 Markdown 链接语法做来源引用，
+        // 这样 UI 现有的链接渲染即可显示成可点击角标，无需额外的引用状态传递。
         val sb = StringBuilder()
-        sb.append("搜索源：$source\n")
-        sb.append("关键词：$query（第 $page 页）\n\n")
+        sb.append("Source: $source\n")
+        sb.append("Query: $query (page $page)\n\n")
         results.forEachIndexed { i, r ->
-            sb.append("${i + 1}. ${r.title}\n")
-            sb.append("   链接: ${r.url}\n")
-            if (r.snippet.isNotBlank()) sb.append("   摘要: ${r.snippet}\n")
+            sb.append("[${i + 1}] ${r.title}\n")
+            sb.append("    URL: ${r.url}\n")
+            if (r.snippet.isNotBlank()) sb.append("    Snippet: ${r.snippet}\n")
             sb.append("\n")
         }
-        sb.append("提示：如需了解某条结果的详细内容，请调用 web 工具（op=fetch）并传入对应链接。")
+        sb.append("When answering, cite sources inline using Markdown links, e.g. [1](URL), [2](URL). ")
+        sb.append("To read a result in detail, call web op=fetch with its URL.")
         return sb.toString()
     }
 

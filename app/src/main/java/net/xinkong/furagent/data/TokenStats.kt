@@ -1,5 +1,7 @@
 package net.xinkong.furagent.data
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -12,7 +14,7 @@ import net.xinkong.furagent.core.AgentLogger
  * 不设上限，直接累加；用 Long 存储，理论最大 9.2e18。
  */
 object TokenStats {
-    private const val PREFS = "FurAgentPrefs"
+    private const val PREFS = AppPrefs.FILE_NAME
     private const val KEY_TOTAL = "token_total"
     private const val KEY_PROMPT = "token_prompt"
     private const val KEY_COMPLETION = "token_completion"
@@ -41,7 +43,7 @@ object TokenStats {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "读取 Token 统计失败：${e.javaClass.simpleName}: ${e.message}"
+                "读取 Token 统计失败：${e.describe}"
             )
         }
     }

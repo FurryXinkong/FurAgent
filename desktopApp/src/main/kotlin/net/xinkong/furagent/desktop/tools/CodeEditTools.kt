@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.tools
 
+import net.xinkong.furagent.shared.util.str
+import net.xinkong.furagent.shared.util.strOr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.xinkong.furagent.desktop.data.DesktopPaths
@@ -45,10 +47,10 @@ object CodeEditTools {
         ToolDef(
             name = "code_edit",
             displayName = "代码编辑",
-            description = "对代码文件做精确的锚点替换编辑（可改已有文件，也可新建文件）。" +
+            description = "Edit files: ONE call; many=files[{path,edits}], single=path+edits (file ok); no split" +
                     "【强制】一次调用必须把所有要改的文件、所有要改的地方全部放进 files 数组，禁止拆成多次调用。" +
                     "每多拆一次调用，就要重发一遍完整上下文，token 成本成倍增加；能一轮改完就必须一轮改完。" +
-                    "files 是数组，每项含 path 和 edits；edits 是数组，每项含 old（原文锚点）和 new（替换后）。" +
+                    "files is an array, each item has path and edits; edits is an array, each item has old (original anchor) and new (replacement)." +
                     "【单文件快捷方式】只改一个文件时，可直接传顶层 {\"path\":\"...\",\"edits\":[...]}，不用包 files 数组。" +
                     "每个 old 必须在文件中恰好出现 1 次，否则该文件整体拒绝（不会部分修改）。" +
                     "【按行号改】已知行号时优先用 {\"line_start\":起行,\"line_end\":止行,\"new\":\"替换后\"}（1起、含两端），" +
@@ -58,15 +60,16 @@ object CodeEditTools {
                     "用 {\"insert_before_line\":行号,\"new\":\"新代码\"} 或 {\"insert_after_line\":行号,\"new\":\"新代码\"}，原行不动。" +
                     "【删大段代码】用 edits 项 {\"delete_start\":起行,\"delete_end\":止行}（1 起、含两端），" +
                     "比用 old 锚点逐字复制整段可靠得多；可与 old/new、line_start/line_end 混用。" +
-                    "【执行顺序】old/new 与 line_start/line_end 先按顺序应用；delete_* 最后按原行号从后往前执行。" +
+                    "【执行顺序】所有改动（old/new 锚点与 line_*/insert_*/delete_*）统一基于原始文件定位，按行号从后往前应用，顺序随意不会互相干扰。" +
+                    "【锚点漂移已消除】改了前面几行不会再让后面基于原始行号的锚点失效；重叠区间会被明确拒绝。" +
                     "新建文件：该项加 \"create\": true，且 edits 只放 1 项，old 留空，new 为整个文件内容。" +
                     "可选 verify 数组做应用后校验：[{\"type\":\"contains\"|\"not_contains\",\"path\":\"...\",\"text\":\"...\"}]，校验失败自动回滚。" +
                     "所有文件全部成功才写盘，任一失败则全部回滚。" +
                     "改前会自动备份到 ~/.furagent/exports/code_backup/。" +
                     "返回内容包含每个改动点的 unified diff（@@ -原行 +新行 @@ 与前后行），可直接自检，不用再读回文件。" +
-                    "锚点找不到时会返回最相似位置、前后上下文，以及【逐字符差异】（直接告诉你差在缩进还是内容），据此修正后重试。" +
+                    "When an anchor is not found, returns the closest match, surrounding context, and a character-by-character diff (telling you whether the mismatch is indentation or content); fix it accordingly and retry." +
                     "只做编辑，不做编译 / 语法检查 / 格式化。",
-            paramsSchema = """{"type":"object","properties":{"files":{"type":"array","description":"要修改的文件列表（推荐）。与顶层 path+edits 二选一","items":{"type":"object","properties":{"path":{"type":"string","description":"文件路径"},"create":{"type":"boolean","description":"true 表示新建文件，此时 edits 只放 1 项，old 留空，new 为整个文件内容"},"edits":{"type":"array","description":"改动列表","items":{"type":"object","properties":{"old":{"type":"string","description":"原文锚点，必须逐字符匹配（含缩进），且在文件中恰好出现 1 次"},"new":{"type":"string","description":"替换后的内容"},"delete_start":{"type":"integer","description":"按行号删除的起始行（1 起，含）。与 delete_end 配对使用，此时不要填 old/new/line_*"},"delete_end":{"type":"integer","description":"按行号删除的结束行（1 起，含）。与 delete_start 配对使用"},"line_start":{"type":"integer","description":"[推荐] 按行号替换的起始行（1 起，含）。不需要 old 锚点，直接用 read_file 拿到的行号"},"line_end":{"type":"integer","description":"按行号替换的结束行（1 起，含）。缺省等于 line_start；使用 line_start 时不需要填 old"},"insert_before_line":{"type":"integer","description":"在指定行之前插入 new（1 起），原行不动"},"insert_after_line":{"type":"integer","description":"在指定行之后插入 new（1 起），原行不动"}},"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}},"path":{"type":"string","description":"[单文件快捷方式] 只改一个文件时可直接传顶层 path + edits，不用包 files 数组"},"create":{"type":"boolean","description":"[单文件快捷方式] 配合顶层 path 使用"},"edits":{"type":"array","description":"[单文件快捷方式] 配合顶层 path 使用，结构同 files[].edits","items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"},"delete_start":{"type":"integer"},"delete_end":{"type":"integer"},"line_start":{"type":"integer"},"line_end":{"type":"integer"},"insert_before_line":{"type":"integer"},"insert_after_line":{"type":"integer"}},"additionalProperties":false}},"verify":{"type":"array","description":"应用后校验","items":{"type":"object","properties":{"type":{"type":"string","enum":["contains","not_contains"]},"path":{"type":"string"},"text":{"type":"string"}},"required":["type","path","text"],"additionalProperties":false}},"diff":{"type":"boolean","description":"是否返回 diff，默认 true"}},"additionalProperties":false}"""
+            paramsSchema = """{"type":"object","properties":{"files":{"type":"array","description":"List of files to modify (recommended). Use either this or top-level path+edits","items":{"type":"object","properties":{"path":{"type":"string","description":"File path"},"create":{"type":"boolean","description":"true = create a new file; then edits has exactly 1 item, old is empty, new is the whole file content"},"edits":{"type":"array","description":"List of edits","items":{"type":"object","properties":{"old":{"type":"string","description":"Original-text anchor, must match character-for-character (including indentation) and appear exactly once in the file"},"new":{"type":"string","description":"Replacement content"},"delete_start":{"type":"integer","description":"Start line to delete (1-based, inclusive). Use with delete_end; do not fill old/new/line_*"},"delete_end":{"type":"integer","description":"End line to delete (1-based, inclusive). Use with delete_start"},"line_start":{"type":"integer","description":"[Recommended] Start line to replace (1-based, inclusive). No old anchor needed; use the line number from read_file"},"line_end":{"type":"integer","description":"End line to replace (1-based, inclusive). Defaults to line_start; when using line_start, old is not needed"},"insert_before_line":{"type":"integer","description":"Insert new before the given line (1-based), leaving the original line untouched"},"insert_after_line":{"type":"integer","description":"Insert new after the given line (1-based), leaving the original line untouched"}},"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}},"path":{"type":"string","description":"[Single-file shortcut] To change one file, pass top-level path + edits directly instead of the files array"},"create":{"type":"boolean","description":"[Single-file shortcut] Use with top-level path"},"edits":{"type":"array","description":"[Single-file shortcut] Use with top-level path; same structure as files[].edits","items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"},"delete_start":{"type":"integer"},"delete_end":{"type":"integer"},"line_start":{"type":"integer"},"line_end":{"type":"integer"},"insert_before_line":{"type":"integer"},"insert_after_line":{"type":"integer"}},"additionalProperties":false}},"verify":{"type":"array","description":"Post-apply verification","items":{"type":"object","properties":{"type":{"type":"string","enum":["contains","not_contains"]},"path":{"type":"string"},"text":{"type":"string"}},"required":["type","path","text"],"additionalProperties":false}},"diff":{"type":"boolean","description":"Whether to return a diff, default true"}},"additionalProperties":false}"""
         )
     )
 
@@ -419,7 +422,8 @@ object CodeEditTools {
      * 返回 null 表示不是可安全纠正的形状，交给 [buildFilesDiagnosis] 报错。
      */
     private fun normalizeTopLevelSingleFile(args: JSONObject): JSONArray? {
-        val path = args.optString("path", "").trim()
+        // 兼容 path 与 file 两种单文件写法（模型常把 path 写成 file）
+        val path = args.str("path").ifBlank { args.str("file") }.trim()
         if (path.isEmpty()) return null
         // edits 可能在顶层，也可能只有单个 old/new
         val topEdits = args.optJSONArray("edits")
@@ -431,7 +435,7 @@ object CodeEditTools {
                     args.has("delete_start") -> JSONArray().put(
                 JSONObject().apply {
                     args.keys().forEach { k ->
-                        if (k != "path" && k != "create") put(k, args.opt(k))
+                        if (k != "path" && k != "file" && k != "create") put(k, args.opt(k))
                     }
                 }
             )
@@ -459,12 +463,10 @@ object CodeEditTools {
         sb.append('\n')
 
         when {
-            args.has("path") -> {
-                sb.append("\n[错误] 检测到你传了顶层 `path`。code_edit 不支持单文件模式，必须包成数组：\n")
-                sb.append("{\"files\":[{\"path\":\"...\",\"edits\":[{\"old\":\"...\",\"new\":\"...\"}]}]}\n")
-            }
-            args.has("file") -> {
-                sb.append("\n[错误] 参数名应为 `files`（复数），不是 `file`。\n")
+            args.has("path") || args.has("file") -> {
+                val key = if (args.has("path")) "path" else "file"
+                sb.append("\n[错误] 检测到单文件写法 `$key`，但缺少 edits/old/new。单文件模式要写成：\n")
+                sb.append("{\"$key\":\"...\",\"edits\":[{\"old\":\"...\",\"new\":\"...\"}]}\n")
             }
             args.has("edits") -> {
                 sb.append("\n[错误] `edits` 必须放在 files 数组的每一项里，不能放顶层。\n")
@@ -670,117 +672,113 @@ object CodeEditTools {
             val ending = detectLineEnding(original)
             val originalLf = toLf(original)
 
-            // 混用检查：line_* / insert_* / delete_* 与 old/new 不能在同一文件内混用。
-            // 工具描述说"old/new 先应用，line_* 后应用"，实际实现是"line_* 先应用，old/new 后应用"。
-            // 混用时 old 锚点基于原文件，但会在 line_* 修改后的内容里找 → 容易找不到或找到错位置。
-            // 宁可让 AI 看到明确错误重试，也不要基于错位的锚点静默做错误编辑。
-            if ((lineOps.isNotEmpty() || delOps.isNotEmpty()) && ops.isNotEmpty()) {
-                errors.add(
-                    "$pathStr：同一文件不能混用行号操作（line_* / insert_* / delete_*）和锚点操作（old/new）。" +
-                            "请分两次 code_edit 调用，或统一用一种方式。"
-                )
-                continue
-            }
-
-            // 逐个锚点校验唯一性，并在内存里累积替换
+            // ── 统一坐标系修复（锚点漂移）────────────────────────────────
+            // 所有操作（old/new 锚点、line_*、delete_*）都基于「原始文件」定位和校验，
+            // 然后合并成一张编辑表，统一按原始行号从后往前应用。
+            // 这样任何一次改动都不会改变后续操作的定位基准——从根本上消除
+            // 「改了 1~3 行，第 5 行的锚点就找不到」这类漂移。
             var applied = 0
             var anchorError = false
             val appliedEdits = mutableListOf<AppliedEdit>()
-
-            // 行号类操作先做 line_start/line_end 与 delete_start/delete_end 都以
-            // 「原文件行号」为准，所以必须在锚点替换之前、按行号从后往前应用。
-            // 否则锚点替换改变行数后行号就错位了（旧代码的 delete 就有这个隐患）。
-            var working = originalLf
             val lineSpans = mutableListOf<LineSpan>()
+            val originalLines = originalLf.split('\n')
+            var working = originalLf
+
+            // 行号类操作：直接以原始行号入表
             lineOps.forEach { lineSpans.add(LineSpan(it.start, it.end, toLf(it.new), it.mode)) }
             delOps.forEach { lineSpans.add(LineSpan(it.start, it.end, "")) }
-            if (lineSpans.isNotEmpty()) {
-                val lines = working.split('\n').toMutableList()
-                var rangeError = false
-                for (s in lineSpans) {
-                    if (s.end > lines.size) {
-                        errors.add(
-                            "$pathStr：按行号操作的行号超出文件行数（start=${s.start}, end=${s.end}, 文件共 ${lines.size} 行）"
-                        )
-                        rangeError = true
-                        break
-                    }
-                }
-                if (rangeError) continue
-                for (s in lineSpans.sortedByDescending { it.start }) {
-                    val newLines = if (s.newText.isEmpty()) emptyList() else s.newText.split('\n')
-                    when (s.mode) {
-                        LineMode.REPLACE -> {
-                            val removed = lines.subList(s.start - 1, s.end).toList()
-                            // 括号平衡检查：行号替换最常见的致命错误是「只替换了代码块的一部分」，
-                            // 比如想换整个 when 分支却只圈了 3 行，结果把循环体切掉，
-                            // 编译报上百个语法错误，只能从备份恢复重做。
-                            // 这里对比「被删掉的行」和「新写入的行」的括号净变化，
-                            // 不一致就拒绝，让模型自己发现圈错了范围。
-                            val removedText = removed.joinToString("\n")
-                            val removedDelta = bracketDelta(removedText)
-                            val newDelta = bracketDelta(s.newText)
-                            if (removedDelta != newDelta) {
-                                errors.add(
-                                    "$pathStr：行号替换后括号不平衡（L${s.start}-${s.end}）。" +
-                                            "被替换的 L${s.start}-${s.end} 括号净变化 $removedDelta，" +
-                                            "新内容括号净变化 $newDelta。\n" +
-                                            "这通常意味着你只圈了代码块的一部分（比如漏了循环体或分支结尾）。\n" +
-                                            "请检查 line_end 是否覆盖完整代码块，或改用 old 锚点。"
-                                )
-                                opError = true
-                                break
-                            }
-                            for (i in s.end - 1 downTo s.start - 1) lines.removeAt(i)
-                            lines.addAll(s.start - 1, newLines)
-                            appliedEdits.add(
-                                AppliedEdit(removedText, s.newText, s.start, s.start)
-                            )
-                        }
-                        LineMode.INSERT_BEFORE, LineMode.INSERT_AFTER -> {
-                            // 插入点：前插在 start-1，后插在 end（即 start）
-                            val at = if (s.mode == LineMode.INSERT_BEFORE) s.start - 1 else s.end
-                            lines.addAll(at, newLines)
-                            appliedEdits.add(
-                                AppliedEdit("", s.newText, at + 1, at + 1)
-                            )
-                        }
-                    }
-                    applied++
-                }
-                working = lines.joinToString("\n")
-            }
+
+            // 锚点类操作：先在原始文件上定位成行号区间，再入表。
+            // 关键：校验与定位全部用 originalLf，绝不用累积修改后的 working。
             for ((j, op) in ops.withIndex()) {
                 val oldLf = toLf(op.old)
                 val newLf = toLf(op.new)
-                val count = countOccurrences(working, oldLf)
+                val count = countOccurrences(originalLf, oldLf)
                 if (count == 0) {
-                    errors.add("$pathStr：edits[$j] 的 old 在文件中找不到\n" + anchorFailureHint(working, oldLf))
+                    errors.add("$pathStr：edits[$j] 的 old 在文件中找不到\n" + anchorFailureHint(originalLf, oldLf))
                     anchorError = true
                     break
                 }
                 if (count > 1) {
-                    // 短锚点重复时，额外提示“锚点太短”，
-                    // 引导模型扩大范围而不是盲目重试。
                     val shortHint = if (oldLf.lines().size <= 2) {
                         "\n    [警告] 锚点只有 ${oldLf.lines().size} 行，太短容易重复。建议带上前后各 1~2 行上下文。"
                     } else ""
                     errors.add(
                         "$pathStr：edits[$j] 的 old 在文件中出现 $count 次（必须恰好 1 次），请扩大锚点范围" +
-                                shortHint + "\n" + anchorFailureHint(working, oldLf)
+                                shortHint + "\n" + anchorFailureHint(originalLf, oldLf)
                     )
                     anchorError = true
                     break
                 }
-                val at = working.indexOf(oldLf)
-                val oldStartLine = working.substring(0, at).count { it == '\n' } + 1
-                // 只替换第一处（前面已校验唯一，这里显式限次更防御）
-                working = working.replaceFirst(oldLf, newLf)
-                // 替换起点行号不变，新内容就从原锚点起始行开始
-                appliedEdits.add(AppliedEdit(oldLf, newLf, oldStartLine, oldStartLine))
-                applied++
+                val at = originalLf.indexOf(oldLf)
+                val startLine = originalLf.substring(0, at).count { it == '\n' } + 1
+                val endLine = startLine + oldLf.count { it == '\n' }
+                lineSpans.add(LineSpan(startLine, endLine, newLf, LineMode.REPLACE))
+                appliedEdits.add(AppliedEdit(oldLf, newLf, startLine, endLine))
             }
             if (anchorError) continue
+
+            // 统一按原始行号从后往前应用。先做重叠/越界校验，全部合法才动手。
+            if (lineSpans.isNotEmpty()) {
+                var rangeError = false
+                for ((start, end) in lineSpans) {
+                    if (start < 1 || end > originalLines.size) {
+                        errors.add(
+                            "$pathStr：编辑区间超出文件行数（start=$start, end=$end, 文件共 ${originalLines.size} 行）"
+                        )
+                        rangeError = true
+                        break
+                    }
+                }
+                // 重叠检测：两个区间互相包含会静默丢改动，提前拒绝。
+                if (!rangeError) {
+                    val sorted = lineSpans.sortedBy { it.start }
+                    for (i in 1 until sorted.size) {
+                        if (sorted[i].start <= sorted[i - 1].end) {
+                            errors.add(
+                                "$pathStr：编辑区间重叠（L${sorted[i - 1].start}-${sorted[i - 1].end} 与 " +
+                                        "L${sorted[i].start}-${sorted[i].end}），锚点可能指向同一段内容，请合并成一次替换"
+                            )
+                            rangeError = true
+                            break
+                        }
+                    }
+                }
+                if (rangeError) continue
+
+                val lines = originalLines.toMutableList()
+                for ((start, end, newText, mode) in lineSpans.sortedByDescending { it.start }) {
+                    val newLines = if (newText.isEmpty()) emptyList() else newText.split('\n')
+                    when (mode) {
+                        LineMode.REPLACE -> {
+                            val removed = lines.subList(start - 1, end).toList()
+                            val removedText = removed.joinToString("\n")
+                            val removedDelta = bracketDelta(removedText)
+                            val newDelta = bracketDelta(newText)
+                            if (removedDelta != newDelta) {
+                                errors.add(
+                                    "$pathStr：替换后括号不平衡（L$start-$end）。" +
+                                            "被替换的 L$start-$end 括号净变化 $removedDelta，" +
+                                            "新内容括号净变化 $newDelta。\n" +
+                                            "这通常意味着圈选范围不完整（比如漏了循环体或分支结尾）。\n" +
+                                            "请检查区间边界，或改用更精确的锚点。"
+                                )
+                                opError = true
+                                break
+                            }
+                            for (i in end - 1 downTo start - 1) lines.removeAt(i)
+                            lines.addAll(start - 1, newLines)
+                        }
+                        LineMode.INSERT_BEFORE, LineMode.INSERT_AFTER -> {
+                            val at = if (mode == LineMode.INSERT_BEFORE) start - 1 else end
+                            lines.addAll(at, newLines)
+                        }
+                    }
+                    applied++
+                }
+                if (opError) continue
+                working = lines.joinToString("\n")
+            }
 
             // 转回原行尾风格：未修改行保留原行尾，仅对修改行应用主行尾。
             // 旧实现 fromLf(working, ending) 是无差别全文替换，

@@ -1,5 +1,8 @@
 package net.xinkong.furagent.data
 
+import net.xinkong.furagent.shared.schedule.ScheduleStoreCore
+import net.xinkong.furagent.shared.util.describe
+
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
@@ -24,58 +27,7 @@ import java.util.*
 
 // TaskCondition / ConditionResult 已移入 shared/util/ConditionEvaluator.kt
 
-data class ScheduledTask(
-    val id: String,
-    val triggerTime: Long,
-    val packageName: String,
-    val appName: String,
-    /** once / daily / weekly / interval / cron */
-    val repeatMode: String = "once",
-    val repeatDays: List<Int> = emptyList(),
-    /** 每 N 秒重复一次（repeatMode == "interval" 时生效，最小 1 秒） */
-    val intervalSeconds: Int = 0,
-    /** 标准 5 段 cron："分 时 日 月 周" */
-    val cronExpression: String = "",
-    /**
-     * 统一动作枚举（与桌面端一致）：
-     * notify / run_command / run_workflow / open_app / run_tool / run_agent
-     * 旧数据里的 send_notification / run_cron 读入时自动归一。
-     */
-    val action: String = "open_app",
-    val command: String = "",
-    /** run_tool 专用：工具名与 JSON 参数（与桌面端字段对齐） */
-    val toolName: String = "",
-    val toolArgs: String = "",
-    /** 桌面端 open_app 用的路径字段；Android 用 packageName，此字段仅保数据互通不丢 */
-    val appPath: String = "",
-    val notificationTitle: String = "",
-    val notificationContent: String = "",
-    val workflowName: String = "",
-    val conditions: List<TaskCondition> = emptyList(),
-    val conditionMode: String = "and",
-    val skipIfNotMet: Boolean = true,
-    /**
-     * 是否启用。
-     * true（默认）：正常注册 AlarmManager，TaskReceiver 正常执行。
-     * false：不注册 alarm（setEnabled 时会 cancel），TaskReceiver 会跳过。
-     * 反序列化缺省 true，兼容旧数据。
-     */
-    val enabled: Boolean = true,
-    val description: String = "",
-    /**
-     * AI 主动说话 run_agent 动作专用：要发给 AI 的 prompt。
-     * action == "run_agent" 时必填。
-     */
-    val prompt: String = "",
-    /**
-     * 会话级任务 绑定到特定会话 ID。
-     * 非空时：
-     *   - run_agent 结果写回该会话（作为 assistant 消息）
-     *   - 会话删除时自动清理关联任务
-     * 空时为全局任务，结果走系统通知。
-     */
-    val sessionId: String = ""
-)
+typealias ScheduledTask = net.xinkong.furagent.shared.schedule.ScheduledTask
 
 object ScheduleStore {
     private const val FILE_NAME = "schedules.json"
@@ -84,108 +36,15 @@ object ScheduleStore {
     const val MIN_INTERVAL_SECONDS = net.xinkong.furagent.shared.data.ScheduleLimits.MIN_INTERVAL_SECONDS
     const val MAX_INTERVAL_SECONDS = net.xinkong.furagent.shared.data.ScheduleLimits.MAX_INTERVAL_SECONDS
 
-    /** 双端统一动作枚举（数据以桌面端为规范） */
-    val VALID_ACTIONS = listOf(
-        "notify", "run_command", "run_workflow", "open_app", "run_tool", "run_agent"
-    )
+    val VALID_ACTIONS = ScheduleStoreCore.VALID_ACTIONS
 
-    /** 旧动作名 → 统一名（读旧数据 / 旧 intent 兼容；写出一律用统一名） */
-    fun normalizeAction(raw: String): String = when (raw) {
-        "send_notification" -> "notify"
-        "run_cron" -> "run_command"
-        else -> raw
-    }
+    fun normalizeAction(raw: String): String = ScheduleStoreCore.normalizeAction(raw)
 
-    private fun file(context: Context) = File(context.filesDir, FILE_NAME)
 
     // 序列化
 
-    fun list(context: Context): List<ScheduledTask> {
-        return try {
-            val f = file(context)
-            if (!f.exists()) return emptyList()
-            val arr = JSONArray(f.readText(Charsets.UTF_8))
-            val list = mutableListOf<ScheduledTask>()
-            var skipped = 0
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i)
-                if (o == null) { skipped++; continue }
-                try {
-                    val repeatDaysArr = o.optJSONArray("repeatDays")
-                    val repeatDays = mutableListOf<Int>()
-                    if (repeatDaysArr != null) {
-                        for (j in 0 until repeatDaysArr.length()) {
-                            val d = repeatDaysArr.optInt(j, -1)
-                            if (d in 0..6) repeatDays.add(d)
-                        }
-                    }
-
-                    val condArr = o.optJSONArray("conditions")
-                    val conds = mutableListOf<TaskCondition>()
-                    if (condArr != null) {
-                        for (j in 0 until condArr.length()) {
-                            val c = condArr.optJSONObject(j) ?: continue
-                            conds.add(
-                                TaskCondition(
-                                    type = c.optString("type", ""),
-                                    operator = c.optString("operator", "eq"),
-                                    value = c.optString("value", ""),
-                                    value2 = c.optString("value2", "")
-                                )
-                            )
-                        }
-                    }
-
-                    list.add(
-                        ScheduledTask(
-                            id = o.optString("id", ""),
-                            triggerTime = o.optLong("triggerTime", 0L),
-                            packageName = o.optString("packageName", ""),
-                            appName = o.optString("appName", ""),
-                            repeatMode = o.optString("repeatMode", "once"),
-                            repeatDays = repeatDays,
-                            intervalSeconds = o.optInt("intervalSeconds", 0)
-                                .coerceIn(0, MAX_INTERVAL_SECONDS),
-                            cronExpression = o.optString("cronExpression", ""),
-                            action = normalizeAction(o.optString("action", "open_app")),
-                            command = o.optString("command", ""),
-                            toolName = o.optString("toolName", ""),
-                            toolArgs = o.optString("toolArgs", ""),
-                            appPath = o.optString("appPath", ""),
-                            notificationTitle = o.optString("notificationTitle", ""),
-                            notificationContent = o.optString("notificationContent", ""),
-                            workflowName = o.optString("workflowName", ""),
-                            conditions = conds,
-                            conditionMode = o.optString("conditionMode", "and"),
-                            skipIfNotMet = o.optBoolean("skipIfNotMet", true),
-                            // 缺省 true，兼容旧数据
-                            enabled = o.optBoolean("enabled", true),
-                            description = o.optString("description", ""),
-                            prompt = o.optString("prompt", ""),
-                            sessionId = o.optString("sessionId", "")
-                        )
-                    )
-                } catch (e: Exception) {
-                    skipped++
-                    AgentLogger.log(
-                        "Schedule",
-                        "task[$i] 解析失败，已跳过：${e.javaClass.simpleName}: ${e.message}"
-                    )
-                }
-            }
-            if (skipped > 0) {
-                AgentLogger.log("Schedule", "已跳过 $skipped 个异常任务，保留 ${list.size} 个")
-            }
-            list.sortedBy { it.triggerTime }
-        } catch (e: Exception) {
-            AgentLogger.log(
-                "Schedule",
-                "读取定时任务失败，已备份损坏文件：${e.javaClass.simpleName}: ${e.message}"
-            )
-            FileRecovery.backupCorrupted(file(context))
-            emptyList()
-        }
-    }
+    fun list(context: Context): List<ScheduledTask> =
+        ScheduleStoreCore.load(context.filesDir)
 
     fun add(context: Context, task: ScheduledTask) {
         val list = list(context).toMutableList()
@@ -249,62 +108,14 @@ object ScheduleStore {
             }
             null
         } catch (e: Exception) {
-            val msg = "切换任务状态失败（$id）：${e.javaClass.simpleName}: ${e.message}"
+            val msg = "切换任务状态失败（$id）：${e.describe}"
             AgentLogger.log("ERR", msg)
             msg
         }
     }
 
-    fun save(context: Context, list: List<ScheduledTask>) {
-        try {
-            val arr = JSONArray()
-            list.forEach { t ->
-                arr.put(JSONObject().apply {
-                    put("id", t.id)
-                    put("triggerTime", t.triggerTime)
-                    put("packageName", t.packageName)
-                    put("appName", t.appName)
-                    put("repeatMode", t.repeatMode)
-                    put("intervalSeconds", t.intervalSeconds)
-                    put("cronExpression", t.cronExpression)
-                    put("action", normalizeAction(t.action))
-                    put("command", t.command)
-                    put("toolName", t.toolName)
-                    put("toolArgs", t.toolArgs)
-                    put("appPath", t.appPath)
-                    put("notificationTitle", t.notificationTitle)
-                    put("notificationContent", t.notificationContent)
-                    put("workflowName", t.workflowName)
-                    put("conditionMode", t.conditionMode)
-                    put("skipIfNotMet", t.skipIfNotMet)
-                    // 序列化 enabled
-                    put("enabled", t.enabled)
-                    put("description", t.description)
-                    put("prompt", t.prompt)
-                    put("sessionId", t.sessionId)
-                    put("repeatDays", JSONArray().apply {
-                        t.repeatDays.forEach { d -> put(d) }
-                    })
-                    put("conditions", JSONArray().apply {
-                        t.conditions.forEach { c ->
-                            put(JSONObject().apply {
-                                put("type", c.type)
-                                put("operator", c.operator)
-                                put("value", c.value)
-                                put("value2", c.value2)
-                            })
-                        }
-                    })
-                })
-            }
-            net.xinkong.furagent.shared.util.JsonFile.atomicWrite(file(context), arr.toString())
-        } catch (e: Exception) {
-            AgentLogger.log(
-                "ERR",
-                "保存定时任务失败（${list.size} 个）：${e.javaClass.simpleName}: ${e.message}"
-            )
-        }
-    }
+    fun save(context: Context, list: List<ScheduledTask>) =
+        ScheduleStoreCore.saveAll(context.filesDir, list)
 
     // 闹钟注册
 
@@ -372,7 +183,7 @@ object ScheduleStore {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "注册闹钟失败（${task.id.take(8)} / ${task.repeatMode}）：${e.javaClass.simpleName}: ${e.message}，尝试降级"
+                "注册闹钟失败（${task.id.take(8)} / ${task.repeatMode}）：${e.describe}，尝试降级"
             )
             try {
                 if (!alarmManager.canScheduleExactAlarms()) {
@@ -387,7 +198,7 @@ object ScheduleStore {
             } catch (e2: Exception) {
                 AgentLogger.log(
                     "ERR",
-                    "注册闹钟降级失败（${task.id.take(8)}）：${e2.javaClass.simpleName}: ${e2.message}"
+                    "注册闹钟降级失败（${task.id.take(8)}）：${e2.describe}"
                 )
             }
         }
@@ -412,59 +223,18 @@ object ScheduleStore {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "取消闹钟失败（${id.take(8)}）：${e.javaClass.simpleName}: ${e.message}"
+                "取消闹钟失败（${id.take(8)}）：${e.describe}"
             )
         }
     }
 
     // 下次触发时间
 
-    fun calculateNextTrigger(task: ScheduledTask): Long? {
-        if (task.repeatMode == "once") return null
-        val now = System.currentTimeMillis()
+    fun calculateNextTrigger(task: ScheduledTask): Long? =
+        ScheduleStoreCore.calculateNextTrigger(task)
 
-        if (task.repeatMode == "interval") {
-            if (task.intervalSeconds <= 0) return null
-            val intervalMs = task.intervalSeconds * 1000L
-            var next = task.triggerTime + intervalMs
-            while (next <= now) next += intervalMs
-            return next
-        }
-
-        if (task.repeatMode == "cron" && task.cronExpression.isNotBlank()) {
-            return nextCronTime(task.cronExpression, now)
-        }
-
-        val cal = Calendar.getInstance().apply { timeInMillis = task.triggerTime }
-
-        return when (task.repeatMode) {
-            "daily" -> {
-                cal.add(Calendar.DAY_OF_YEAR, 1)
-                while (cal.timeInMillis <= now) cal.add(Calendar.DAY_OF_YEAR, 1)
-                cal.timeInMillis
-            }
-            "weekly" -> {
-                if (task.repeatDays.isEmpty()) return null
-                repeat(8) {
-                    cal.add(Calendar.DAY_OF_YEAR, 1)
-                    val dow = cal.get(Calendar.DAY_OF_WEEK) - 1
-                    if (task.repeatDays.contains(dow) && cal.timeInMillis > now) {
-                        return cal.timeInMillis
-                    }
-                }
-                null
-            }
-            else -> null
-        }
-    }
-
-    fun formatInterval(seconds: Int): String = when {
-        seconds <= 0 -> "未设置"
-        seconds < 60 -> "每 $seconds 秒"
-        seconds % 3600 == 0 -> "每 ${seconds / 3600} 小时"
-        seconds % 60 == 0 -> "每 ${seconds / 60} 分钟"
-        else -> "每 $seconds 秒"
-    }
+    fun formatInterval(seconds: Int): String =
+        net.xinkong.furagent.shared.util.ScheduleFormatting.formatInterval(seconds)
 
     // Cron 解析
 
@@ -477,23 +247,8 @@ object ScheduleStore {
 
     // 条件评估
 
-    fun evaluateConditions(context: Context, task: ScheduledTask): ConditionResult {
-        if (task.conditions.isEmpty()) return ConditionResult(true)
-
-        val results = task.conditions.map { evaluate(context, it) }
-
-        return if (task.conditionMode == "or") {
-            if (results.any { it.met }) ConditionResult(true)
-            else ConditionResult(
-                false,
-                "所有 OR 条件都不满足：" + results.joinToString(" | ") { it.reason }
-            )
-        } else {
-            val firstFail = results.firstOrNull { !it.met }
-            if (firstFail != null) ConditionResult(false, firstFail.reason)
-            else ConditionResult(true)
-        }
-    }
+    fun evaluateConditions(context: Context, task: ScheduledTask): ConditionResult =
+        ScheduleStoreCore.evaluateConditions(task) { evaluate(context, it) }
 
     private fun evaluate(context: Context, cond: TaskCondition): ConditionResult {
         return try {
@@ -515,7 +270,7 @@ object ScheduleStore {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "条件 ${cond.type} 评估异常：${e.javaClass.simpleName}: ${e.message}"
+                "条件 ${cond.type} 评估异常：${e.describe}"
             )
             ConditionResult(false, "条件 ${cond.type} 评估异常：${e.message}")
         }

@@ -32,3 +32,18 @@ class SessionIdElement(val id: String) : AbstractCoroutineContextElement(Session
  */
 suspend fun currentSessionId(): String =
     currentCoroutineContext()[SessionIdElement]?.id ?: ""
+
+/**
+ * 读当前会话所属分组，空串=全局/未分组。
+ * 桌面端可从 sessionId 现场解析（SessionStore 无需 Context），无需额外的协程元素。
+ * 子会话（sub_ 前缀）自身无分组时继承母会话的分组。
+ */
+suspend fun currentGroupId(): String {
+    val sid = currentSessionId()
+    if (sid.isBlank()) return ""
+    val store = net.xinkong.furagent.desktop.data.DesktopSessionStore
+    val own = runCatching { store.load(sid)?.groupId.orEmpty() }.getOrDefault("")
+    if (own.isNotBlank()) return own
+    val parentId = runCatching { store.load(sid)?.parentId }.getOrNull()
+    return if (parentId != null) runCatching { store.load(parentId)?.groupId.orEmpty() }.getOrDefault("") else ""
+}

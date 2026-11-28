@@ -107,13 +107,9 @@ object DateFormats {
     fun formatDateTimeNoSec(millis: Long): String = tlDateTimeNoSec.get()!!.format(Date(millis))
     fun formatDateTimeNoSec(): String = tlDateTimeNoSec.get()!!.format(Date())
 
-    fun formatDateTimeWeekday(millis: Long): String = tlDateTimeWeekday.get()!!.format(Date(millis))
-
     fun formatDateWeekday(millis: Long): String = tlDateWeekday.get()!!.format(Date(millis))
 
     fun formatShortDateTime(millis: Long): String = tlShortDateTime.get()!!.format(Date(millis))
-
-    fun formatShortDateTimeSec(millis: Long): String = tlShortDateTimeSec.get()!!.format(Date(millis))
 
     fun formatTime(millis: Long): String = tlTime.get()!!.format(Date(millis))
     fun formatTime(): String = tlTime.get()!!.format(Date())
@@ -125,23 +121,16 @@ object DateFormats {
 
     fun formatTimeMs(millis: Long): String = tlTimeMs.get()!!.format(Date(millis))
 
-    fun formatDateTimeWeekdayCN(millis: Long): String = tlDateTimeWeekdayCN.get()!!.format(Date(millis))
-
     // 公共 SDF 实例访问器（供需要 SimpleDateFormat 实例的调用方）
     fun fullMsFormatter(): SimpleDateFormat = tlFullMs.get()!!
     fun dateFormatter(): SimpleDateFormat = tlDate.get()!!
     fun dateTimeFormatter(): SimpleDateFormat = tlDateTime.get()!!
-    fun fileTsFormatter(): SimpleDateFormat = tlFileTs.get()!!
     fun dateTimeNoSecFormatter(): SimpleDateFormat = tlDateTimeNoSec.get()!!
     fun dateTimeWeekdayFormatter(): SimpleDateFormat = tlDateTimeWeekday.get()!!
     fun dateWeekdayFormatter(): SimpleDateFormat = tlDateWeekday.get()!!
     fun shortDateTimeFormatter(): SimpleDateFormat = tlShortDateTime.get()!!
     fun shortDateTimeSecFormatter(): SimpleDateFormat = tlShortDateTimeSec.get()!!
     fun timeFormatter(): SimpleDateFormat = tlTime.get()!!
-    fun timeShortFormatter(): SimpleDateFormat = tlTimeShort.get()!!
-    fun fileTsNoMsFormatter(): SimpleDateFormat = tlFileTsNoMs.get()!!
-    fun timeMsFormatter(): SimpleDateFormat = tlTimeMs.get()!!
-    fun hourTsFormatter(): SimpleDateFormat = tlHourTs.get()!!
     fun dateTimeWeekdayCNFormatter(): SimpleDateFormat = tlDateTimeWeekdayCN.get()!!
 
     // 解析方法
@@ -151,7 +140,7 @@ object DateFormats {
         tlFullMs.get()!!.parse(text)?.time
     } catch (_: Exception) { null }
 
-    /** 解析 yyyy-MM-dd HH:mm:ss 格式的时间戳字符串 */
+    /** 解析 yyyy-MM-dd HH:mm:ss 格式的时间戳（Markdown 导出/导入用）。 */
     fun parseDateTime(text: String): Long? = try {
         tlDateTime.get()!!.parse(text)?.time
     } catch (_: Exception) { null }
@@ -172,9 +161,9 @@ object DateFormats {
             else -> return null
         }
         return try {
-            java.text.SimpleDateFormat(fmt, java.util.Locale.getDefault()).apply {
+            SimpleDateFormat(fmt, Locale.getDefault()).apply {
                 isLenient = false
-                timeZone = java.util.TimeZone.getTimeZone("UTC")
+                timeZone = TimeZone.getTimeZone("UTC")
             }.parse(t) ?: return null
             t
         } catch (_: Exception) { null }
@@ -183,8 +172,8 @@ object DateFormats {
     /** 旧版把信息时点误存为毫秒时间戳时，按 UTC 迁回 YYYY-MM-DD（精度不可恢复，按日存储）。 */
     fun legacyMillisToDate(ms: Long): String = try {
         if (ms <= 0L) ""
-        else java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).apply {
-            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        else SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
         }.format(ms)
     } catch (_: Exception) { "" }
 
@@ -203,8 +192,8 @@ object DateFormats {
     /** 固定 UTC 时区格式化日期，供 prompt 显示，保证双端跨时区一致。 */
     fun utcDate(ms: Long): String = try {
         if (ms <= 0L) ""
-        else java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).apply {
-            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        else SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
         }.format(ms)
     } catch (_: Exception) { "" }
 }

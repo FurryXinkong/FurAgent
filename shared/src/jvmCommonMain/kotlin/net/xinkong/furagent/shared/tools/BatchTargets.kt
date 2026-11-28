@@ -32,6 +32,9 @@ object BatchTargets {
      */
     fun resolve(args: JSONObject, resolve: (String) -> String?): ResolveResult {
         val out = LinkedHashSet<String>()
+        // 统一上限：与工具 schema 声明的 1-2000 一致，paths/path/dir+glob 三种来源共用。
+        // 原先这里硬编码 500，导致 max_targets>500 永远失效（schema 承诺 2000 却做不到）。
+        val maxTargets = args.optInt("max_targets", 500).coerceIn(1, 2000)
 
         // 1) paths 数组：明确的多个路径
         if (args.has("paths") && args.opt("paths") is JSONArray) {
@@ -62,7 +65,6 @@ object BatchTargets {
             val glob = args.optString("glob", "*").trim().ifEmpty { "*" }
             val globRegex = globToRegex(glob)
             val maxDepth = args.optInt("max_depth", 15).coerceIn(1, 50)
-            val maxTargets = args.optInt("max_targets", 500).coerceIn(1, 2000)
             val includeDirs = args.optBoolean("include_dirs", false)
             val matched = ArrayList<String>()
             try {
@@ -85,8 +87,8 @@ object BatchTargets {
         if (out.isEmpty()) {
             return ResolveResult(error = "未提供目标：请传 paths 数组、path，或 dir + glob")
         }
-        if (out.size > 500) {
-            return ResolveResult(error = "一次最多操作 500 个目标，实际 ${out.size} 个；请缩小 glob 或分批")
+        if (out.size > maxTargets) {
+            return ResolveResult(error = "一次最多操作 $maxTargets 个目标，实际 ${out.size} 个；请缩小 glob 或分批，或调大 max_targets（上限 2000）")
         }
 
         // 危险根路径校验（在去重之后统一做）

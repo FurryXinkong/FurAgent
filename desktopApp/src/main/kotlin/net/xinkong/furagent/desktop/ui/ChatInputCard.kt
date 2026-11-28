@@ -1,4 +1,8 @@
 package net.xinkong.furagent.desktop.ui
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.shared.ui.CompactDropdownMenu
+import net.xinkong.furagent.shared.ui.CompactDropdownMenuItem
 
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -30,11 +34,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import net.xinkong.furagent.desktop.data.DesktopPaths
 import net.xinkong.furagent.desktop.data.DesktopSettingsHolder
 import net.xinkong.furagent.desktop.system.NativeFilePicker
-import net.xinkong.furagent.desktop.ui.theme.Radius
-import net.xinkong.furagent.desktop.ui.theme.Shadow
+import net.xinkong.furagent.desktop.system.VoiceRecorder
+import net.xinkong.furagent.shared.media.CloudMediaClient
+import net.xinkong.furagent.shared.media.CloudMediaConfigStore
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.Shadow
 import net.xinkong.furagent.shared.ContextUsageStore
 import net.xinkong.furagent.shared.ThinkingLevel
 import net.xinkong.furagent.shared.icons.Icons
@@ -77,6 +86,9 @@ fun ChatInputCard(
     var focused by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var ctxPanelOpen by remember { mutableStateOf(false) }
+    // 压缩比例必须走 Compose state：DesktopSettingsHolder 是普通 @Volatile 变量，
+    // 只写它不会触发重组，滑块要等别的状态（如预算）变化才刷新。
+    var compactRatio by remember { mutableStateOf(DesktopSettingsHolder.current.compactRatioPercent) }
     val ctxUsage by ContextUsageStore.state.collectAsState()
     var lastError by remember { mutableStateOf<String?>(null) }
 
@@ -95,6 +107,21 @@ fun ChatInputCard(
 
     val currentAttachments by rememberUpdatedState(attachments)
     val currentOnAttachmentsChange by rememberUpdatedState(onAttachmentsChange)
+
+    // 文件拖拽：窗口层收到的文件走与 Ctrl+V 相同的 PendingAttachment 流水线。
+    LaunchedEffect(Unit) {
+        FileDropBus.files.collect { files ->
+            val added = files.map { f ->
+                val ext = f.extension.lowercase()
+                PendingAttachment(f.absolutePath, f.name, ext in IMAGE_EXTS)
+            }
+            if (added.isNotEmpty()) {
+                currentOnAttachmentsChange(currentAttachments + added)
+                net.xinkong.furagent.desktop.system.DesktopLogger.info("INPUT", "拖入 ${added.size} 个文件")
+            }
+        }
+    }
+
     DisposableEffect(Unit) {
         val dispatcher = object : java.awt.KeyEventDispatcher {
             override fun dispatchKeyEvent(e: KeyEvent): Boolean {
@@ -117,10 +144,36 @@ fun ChatInputCard(
 
             private fun dispatchKeyEventInner(e: KeyEvent): Boolean {
                 if (!ChatFocusTracker.chatPageVisible) return false
+                // 编辑已发送消息时，行内编辑框优先接收图片，图不会掉进底部主输入框。
+                val inlinePaste = net.xinkong.furagent.shared.ui.InlineEditorPasteTarget.focused
                 if (e.id == KeyEvent.KEY_PRESSED &&
                     e.keyCode == KeyEvent.VK_V &&
                     (e.modifiersEx and InputEvent.CTRL_DOWN_MASK) != 0
                 ) {
+                    // 先查文件列表：文件管理器里 Ctrl+C 一个文件（APK/PDF/任意类型）后粘贴。
+                    // 之前只读 imageFlavor，导致复制的文件完全读不到。
+                    val files = SafeClipboard.getFiles()
+                    if (files.isNotEmpty()) {
+                        try {
+                            val added = files.mapNotNull { path ->
+                                val f = File(path)
+                                if (!f.exists()) return@mapNotNull null
+                                val ext = f.extension.lowercase()
+                                PendingAttachment(f.absolutePath, f.name, ext in IMAGE_EXTS)
+                            }
+                            if (added.isEmpty()) return false
+                            if (inlinePaste != null) {
+                                added.filter { it.isImage }.forEach { inlinePaste(it.path) }
+                                return true
+                            }
+                            currentOnAttachmentsChange(currentAttachments + added)
+                            return true
+                        } catch (ex: Exception) {
+                            lastError = "粘贴文件失败：${ex.message}"
+                            return false
+                        }
+                    }
+                    // 再查图片（截图/画图复制的图片）
                     val img = SafeClipboard.getImage() ?: return false
                     try {
                         val w = img.getWidth(null)
@@ -132,9 +185,13 @@ fun ChatInputCard(
                         g.drawImage(img, 0, 0, null)
                         g.dispose()
                         javax.imageio.ImageIO.write(buffered, "png", tmp)
-                        currentOnAttachmentsChange(
-                            currentAttachments + PendingAttachment(tmp.absolutePath, tmp.name, true)
-                        )
+                        if (inlinePaste != null) {
+                            inlinePaste(tmp.absolutePath)
+                        } else {
+                            currentOnAttachmentsChange(
+                                currentAttachments + PendingAttachment(tmp.absolutePath, tmp.name, true)
+                            )
+                        }
                         return true
                     } catch (ex: Exception) {
                         lastError = "粘贴失败：${ex.message}"
@@ -196,14 +253,14 @@ fun ChatInputCard(
 
                 AnimatedVisibility(
                     visible = attachments.isNotEmpty(),
-                    enter = fadeIn(tween(180)) +
+                    enter = fadeIn(furSpec(Motion.NORMAL_MS)) +
                             expandVertically(
-                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                animationSpec = furSpec(Motion.NORMAL_MS),
                                 expandFrom = Alignment.Top
                             ),
-                    exit = fadeOut(tween(140)) +
+                    exit = fadeOut(furSpec(Motion.QUICK_MS)) +
                             shrinkVertically(
-                                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                                animationSpec = furSpec(Motion.NORMAL_MS),
                                 shrinkTowards = Alignment.Top
                             )
                 ) {
@@ -215,12 +272,12 @@ fun ChatInputCard(
                         attachments.forEach { att ->
                             AnimatedVisibility(
                                 visible = true,
-                                enter = fadeIn(tween(160)) +
-                                        expandVertically(tween(200)) +
-                                        expandHorizontally(tween(200)),
-                                exit = fadeOut(tween(120)) +
-                                        shrinkVertically(tween(160)) +
-                                        shrinkHorizontally(tween(160))
+                                enter = fadeIn(furSpec(Motion.QUICK_MS)) +
+                                        expandVertically(furSpec(Motion.NORMAL_MS)) +
+                                        expandHorizontally(furSpec(Motion.NORMAL_MS)),
+                                exit = fadeOut(furSpec(Motion.QUICK_MS)) +
+                                        shrinkVertically(furSpec(Motion.QUICK_MS)) +
+                                        shrinkHorizontally(furSpec(Motion.QUICK_MS))
                             ) {
                                 AttachmentThumb(
                                     att = att,
@@ -293,8 +350,10 @@ fun ChatInputCard(
                     // 上下文用量：放在添加附件按钮左边。
                     ContextUsageChip(
                         ratio = ctxUsage.ratio,
+                        compactRatio = net.xinkong.furagent.shared.CompactionPolicy.normalize(compactRatio),
                         expanded = ctxPanelOpen,
                         onToggle = { ctxPanelOpen = !ctxPanelOpen },
+                        onDismiss = { ctxPanelOpen = false },
                         panel = {
                             ContextUsagePanelContent(
                                 usage = ctxUsage,
@@ -303,11 +362,21 @@ fun ChatInputCard(
                                     val s = DesktopSettingsHolder.current.copy(contextTokenBudgetK = k)
                                     DesktopSettingsHolder.current = s
                                     s.save()
-                                    ContextUsageStore.report(ctxUsage.copy(budgetK = k))
+                                    // 用 setBudgetK 记住用户设定：Agent 每轮 report 用旧
+                                    // settings 快照的 budgetK，会覆盖这里直接 report 的值。
+                                    ContextUsageStore.setBudgetK(k)
+                                },
+                                compactRatioPercent = compactRatio,
+                                onCompactRatioChange = { p ->
+                                    compactRatio = p
+                                    val s = DesktopSettingsHolder.current.copy(compactRatioPercent = p)
+                                    DesktopSettingsHolder.current = s
+                                    s.save()
                                 },
                                 onCompactNow = {
-                                    ContextUsageStore.requestCompact()
-                                    ctxPanelOpen = false
+                                    // 当场压缩：面板内显示 loading，完成后摘要条常驻聊天区。
+                                    // 不再弹 3 秒就消失、什么也没干的 Toast。
+                                    ContextUsageStore.startCompact()
                                 },
                                 onDismiss = { ctxPanelOpen = false }
                             )
@@ -320,16 +389,16 @@ fun ChatInputCard(
                             IconActionButton(
                                 Icons.Default.Add,
                                 onClick = { menuOpen = true },
-                                contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.more"),
+                                contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("common.more"),
                                 tint = TextSecondary()
                             )
                         }
-                        DropdownMenu(
+                        CompactDropdownMenu(
                             expanded = menuOpen,
                             onDismissRequest = { menuOpen = false },
                             containerColor = CardColor()
                         ) {
-                            DropdownMenuItem(
+                            CompactDropdownMenuItem(
                                 text = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Default.Image, null, tint = TextSecondary(), modifier = Modifier.size(16.dp))
@@ -339,7 +408,7 @@ fun ChatInputCard(
                                 },
                                 onClick = { menuOpen = false; pickImages() }
                             )
-                            DropdownMenuItem(
+                            CompactDropdownMenuItem(
                                 text = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null, tint = TextSecondary(), modifier = Modifier.size(16.dp))
@@ -351,6 +420,48 @@ fun ChatInputCard(
                             )
                         }
                     }
+
+                    // 语音输入：点一下开始录音，再点一下转文字（走云端 ASR，复用 cloud_media 配置）。
+                    var recognizing by remember { mutableStateOf(false) }
+                    val voiceScope = rememberCoroutineScope()
+                    HoverTip(net.xinkong.furagent.shared.i18n.Localization.t("ui.voice_input")) {
+                        IconActionButton(
+                            if (recognizing) Icons.Default.Stop else Icons.Default.Mic,
+                            onClick = {
+                                if (recognizing) {
+                                    recognizing = false
+                                    voiceScope.launch(Dispatchers.IO) {
+                                        val wav = VoiceRecorder.stop()
+                                        if (wav == null || wav.length() == 0L) {
+                                            ToastBus.warn(net.xinkong.furagent.shared.i18n.Localization.t("voice.no_speech"))
+                                            return@launch
+                                        }
+                                        val cfg = CloudMediaConfigStore.load(DesktopPaths.dataDir())
+                                        val r = try {
+                                            CloudMediaClient.asr(cfg, wav)
+                                        } finally {
+                                            wav.delete()
+                                        }
+                                        withContext(Dispatchers.Main) {
+                                            if (r.ok && r.text.isNotBlank()) {
+                                                val merged = listOf(fieldValue.text, r.text).filter { it.isNotBlank() }.joinToString(" ")
+                                                fieldValue = TextFieldValue(merged)
+                                                onInputChange(merged)
+                                            } else {
+                                                ToastBus.error(r.message)
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    if (VoiceRecorder.start()) recognizing = true
+                                    else ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("voice.recognition_unavailable"))
+                                }
+                            },
+                            contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.voice_input"),
+                            tint = if (recognizing) ErrorColor() else TextSecondary()
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
 
                     if (isLoading) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -386,7 +497,7 @@ fun ChatInputCard(
                         // 渐变淡入：从「不可发」到「可发」时不会硬切
                         val sendGradAlpha by androidx.compose.animation.core.animateFloatAsState(
                             targetValue = if (canSend) 1f else 0f,
-                            animationSpec = tween(200),
+                            animationSpec = furSpec(Motion.NORMAL_MS),
                             label = "sendButtonGradient"
                         )
                         Box(

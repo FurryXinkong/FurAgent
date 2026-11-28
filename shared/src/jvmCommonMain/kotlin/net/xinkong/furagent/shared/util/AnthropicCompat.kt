@@ -384,7 +384,7 @@ object AnthropicCompat {
                             val toolIdx = blockToTool[idx] ?: continue
                             val acc = toolCalls.getOrPut(toolIdx) { ToolCallAccumulator() }
                             val partial = delta.optString("partial_json", "")
-                            if (partial.isNotEmpty()) acc.arguments.append(partial)
+                            if (partial.isNotEmpty()) acc.arguments.append(sanitizeJsonControlChars(partial))
                         }
                     }
                 }
@@ -422,6 +422,10 @@ object AnthropicCompat {
         val usage = if (sawUsage) {
             ApiUsage(inputTokens, outputTokens, inputTokens + outputTokens, "anthropic")
         } else null
+        // 与 OpenAI 路径一致：全部分片累积完成后统一修复非法转义。
+        // Windows 路径里的单反斜杠（\W / \M）会让 org.json 抛 Illegal escape，
+        // 否则会被上层 finish_reason 检测误判成「参数截断」而整次拒绝执行。
+        toolCalls.values.forEach { it.repairEscapes() }
         return SseParseResult(toolCalls, finishReason, usage)
     }
 

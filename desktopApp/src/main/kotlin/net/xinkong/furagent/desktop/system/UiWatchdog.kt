@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.system
 
+import net.xinkong.furagent.shared.util.describe
+
 import net.xinkong.furagent.desktop.system.UiWatchdog.CHECK_INTERVAL_MS
 import net.xinkong.furagent.desktop.system.UiWatchdog.STUCK_THRESHOLD_MS
 import net.xinkong.furagent.shared.util.DateFormats
@@ -145,7 +147,7 @@ object UiWatchdog {
             DesktopLogger.error("WATCHDOG", "UI 卡死 ${idleMs}ms，线程栈已写入 ${f.absolutePath}")
         } catch (e: Throwable) {
             try {
-                DesktopLogger.error("WATCHDOG", "dump 线程栈失败：${e.javaClass.simpleName}: ${e.message}")
+                DesktopLogger.error("WATCHDOG", "dump 线程栈失败：${e.describe}")
             } catch (_: Throwable) { }
         }
     }

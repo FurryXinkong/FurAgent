@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.tools
 
+import net.xinkong.furagent.shared.util.str
+import net.xinkong.furagent.shared.util.strOr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.xinkong.furagent.shared.tools.ToolResult
@@ -24,8 +26,8 @@ object ScreenshotTools {
     val TOOLS: List<ToolDef> = listOf(
         ToolDef(
             "screenshot", "屏幕截图",
-            "截取整个屏幕并保存为 PNG，图片会自动附加到下一轮对话（AI 能看到）。可选 save_path（支持 ~ 开头，父目录不存在会自动创建）、screen_index。不传 save_path 时保存到 ~/.furagent/temp/screenshots/。需要当前模型支持图片输入。",
-            """{"type":"object","properties":{"save_path":{"type":"string"},"screen_index":{"type":"integer"}}}"""
+            "截取整个屏幕并保存为 PNG，图片会自动附加到下一轮对话（AI 能看到）。可选 save_path（支持 ~ 开头，父目录不存在会自动创建）、screen_index。传 window_match（窗口标题子串）时改为抓取该窗口——即使它在后台或被遮挡也能抓到（仅 Windows）。不传 save_path 时保存到 ~/.furagent/temp/screenshots/。需要当前模型支持图片输入。",
+            """{"type":"object","properties":{"save_path":{"type":"string"},"screen_index":{"type":"integer"},"window_match":{"type":"string"}}}"""
         )
     )
 
@@ -55,8 +57,9 @@ object ScreenshotTools {
     }
 
     private suspend fun doScreenshot(args: JSONObject): ToolResult = withContext(Dispatchers.IO) {
-        val savePathArg = args.optString("save_path", "").trim()
+        val savePathArg = args.str("save_path")
         val screenIndex = args.optInt("screen_index", -1)
+        val windowMatch = args.str("window_match")
         try {
             val savePath = expandHome(savePathArg.ifBlank {
                 val dir = net.xinkong.furagent.desktop.data.DesktopPaths.screenshotsDir()
@@ -82,6 +85,34 @@ object ScreenshotTools {
             }
             if (target.exists() && target.isDirectory) {
                 return@withContext ToolResult.fail("save_path 指向的是目录，不是文件：$savePath")
+            }
+
+            // window_match：抓指定窗口（可后台/遮挡），走 JNA PrintWindow。
+            if (windowMatch.isNotBlank()) {
+                if (!net.xinkong.furagent.desktop.system.native.Win32Native.isAvailable) {
+                    return@withContext ToolResult.fail(
+                        "抓窗口仅 Windows 支持，且需要 JNA 可用：${
+                            net.xinkong.furagent.desktop.system.native.Win32Native.lastError()
+                                ?: "未知原因"
+                        }"
+                    )
+                }
+                val captured = net.xinkong.furagent.desktop.system.native.Win32Native
+                    .captureWindow(windowMatch)
+                    ?: return@withContext ToolResult.fail(
+                        "未找到标题包含「$windowMatch」的窗口，或抓取失败"
+                    )
+                val written = ImageIO.write(captured.image, "png", target)
+                if (!written) return@withContext ToolResult.fail("PNG 编码失败：$savePath")
+                if (!target.exists() || target.length() == 0L) {
+                    return@withContext ToolResult.fail("截图写入失败：文件未生成或为空（$savePath）")
+                }
+                net.xinkong.furagent.desktop.core.PendingImages.push(savePath)
+                return@withContext ToolResult.ok(
+                    "已抓取窗口「${captured.title}」：$savePath（${captured.image.width}x${captured.image.height}，${
+                        formatFileSize(target.length())
+                    }）。此方式可抓后台/被遮挡窗口。图片已附加到下一轮对话，AI 能看到。"
+                )
             }
 
             val robot = Robot()

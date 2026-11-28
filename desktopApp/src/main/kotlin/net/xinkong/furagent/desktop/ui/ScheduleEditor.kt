@@ -1,4 +1,9 @@
 package net.xinkong.furagent.desktop.ui
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.FurSectionTitle
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.shared.ui.CompactDropdownMenu
+import net.xinkong.furagent.shared.ui.CompactDropdownMenuItem
 
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -20,7 +25,7 @@ import net.xinkong.furagent.desktop.data.ScheduleStore
 import net.xinkong.furagent.desktop.data.ScheduledTask
 import net.xinkong.furagent.desktop.data.WorkflowStore
 import net.xinkong.furagent.desktop.tools.DesktopTools
-import net.xinkong.furagent.desktop.ui.theme.Radius
+import net.xinkong.furagent.shared.ui.Radius
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.util.DateFormats
 import net.xinkong.furagent.shared.util.TaskCondition
@@ -74,10 +79,11 @@ fun ScheduleEditorDialog(
     GlassDialog(
         title = if (initial == null) net.xinkong.furagent.shared.i18n.Localization.t("ui.new_scheduled_task") else net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_scheduled_task"),
         onDismiss = onDismiss,
+        fullScreen = true,
         width = 640.dp,
         content = {
             Column(
-                Modifier.heightIn(max = 580.dp).verticalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 GlassTextField(
@@ -93,7 +99,7 @@ fun ScheduleEditorDialog(
                 ) { enabled = it }
 
                 Spacer(Modifier.height(4.dp))
-                SectionLabel(net.xinkong.furagent.shared.i18n.Localization.t("ui.trigger_method"))
+                FurSectionTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.trigger_method"))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     RepeatChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.one_time"), "once", repeatMode) { repeatMode = it }
                     RepeatChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.interval"), "interval", repeatMode) { repeatMode = it }
@@ -130,7 +136,7 @@ fun ScheduleEditorDialog(
                 }
 
                 Spacer(Modifier.height(4.dp))
-                SectionLabel(net.xinkong.furagent.shared.i18n.Localization.t("ui.action_2"))
+                FurSectionTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.action_2"))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ActionChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.notification"), "notify", action) { action = it }
                     ActionChip(net.xinkong.furagent.shared.i18n.Localization.t("ui.tools"), "run_tool", action) { action = it }
@@ -175,13 +181,13 @@ fun ScheduleEditorDialog(
                                     onClick = { expanded = true },
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                DropdownMenu(
+                                CompactDropdownMenu(
                                     expanded = expanded,
                                     onDismissRequest = { expanded = false },
                                     containerColor = CardColor()
                                 ) {
                                     workflows.forEach { w ->
-                                        DropdownMenuItem(
+                                        CompactDropdownMenuItem(
                                             text = { Text(w.name, fontSize = 12.sp) },
                                             onClick = { workflowName = w.name; expanded = false }
                                         )
@@ -223,17 +229,17 @@ fun ScheduleEditorDialog(
                                 onClick = { sessionExpanded = true },
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            DropdownMenu(
+                            CompactDropdownMenu(
                                 expanded = sessionExpanded,
                                 onDismissRequest = { sessionExpanded = false },
                                 containerColor = CardColor()
                             ) {
-                                DropdownMenuItem(
+                                CompactDropdownMenuItem(
                                     text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.unbound_notification_only"), fontSize = 12.sp) },
                                     onClick = { agentSessionId = ""; sessionExpanded = false }
                                 )
                                 sessions.forEach { s ->
-                                    DropdownMenuItem(
+                                    CompactDropdownMenuItem(
                                         text = { Text(s.title, fontSize = 12.sp) },
                                         onClick = { agentSessionId = s.id; sessionExpanded = false }
                                     )
@@ -246,7 +252,7 @@ fun ScheduleEditorDialog(
 
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    SectionLabel(net.xinkong.furagent.shared.i18n.Localization.t("ui.trigger_condition"))
+                    FurSectionTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.trigger_condition"))
                     Spacer(Modifier.weight(1f))
                     SecondaryButton(net.xinkong.furagent.shared.i18n.Localization.t("common.add"), onClick = {
                         editingConditionIndex = -1
@@ -265,21 +271,15 @@ fun ScheduleEditorDialog(
                         key("cond_$i") {
                             AnimatedVisibility(
                                 visible = true,
-                                enter = fadeIn(tween(180)) +
-                                        expandVertically(tween(220, easing = FastOutSlowInEasing)),
-                                exit = fadeOut(tween(120)) +
-                                        shrinkVertically(tween(160))
+                                enter = fadeIn(furSpec(Motion.NORMAL_MS)) +
+                                        expandVertically(furSpec(Motion.NORMAL_MS)),
+                                exit = fadeOut(furSpec(Motion.QUICK_MS)) +
+                                        shrinkVertically(furSpec(Motion.QUICK_MS))
                             ) {
                                 GlassCard(padding = PaddingValues(10.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
                                             Text(conditionLabel(c), fontSize = 12.sp, color = TextPrimary())
-                                            Text(
-                                                c.type,
-                                                fontSize = 10.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = TextMuted()
-                                            )
                                         }
                                         IconActionButton(Icons.Default.Edit, {
                                             editingConditionIndex = i
@@ -296,17 +296,37 @@ fun ScheduleEditorDialog(
                     GlassSwitchRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.skip_this_run_when_conditions_are_not_met"), null, skipIfNotMet) { skipIfNotMet = it }
                 }
 
+                // 条件编辑器就地展开，取代原来的二级模态弹窗。
+                AnimatedVisibility(visible = editingCondition != null,
+                    enter = fadeIn(furSpec(Motion.QUICK_MS)) + expandVertically(furSpec(Motion.NORMAL_MS)),
+                    exit = fadeOut(furSpec(Motion.QUICK_MS)) + shrinkVertically(furSpec(Motion.QUICK_MS))
+                ) {
+                    editingCondition?.let { cond ->
+                        ConditionEditorCard(
+                            initial = cond,
+                            onDismiss = { editingCondition = null; editingConditionIndex = -1 },
+                            onSave = { newCond ->
+                                conditions = if (editingConditionIndex >= 0) {
+                                    conditions.toMutableList().also { it[editingConditionIndex] = newCond }
+                                } else conditions + newCond
+                                editingCondition = null
+                                editingConditionIndex = -1
+                            }
+                        )
+                    }
+                }
+
                 AnimatedVisibility(
                     visible = errorMsg != null,
-                    enter = fadeIn(tween(160)) + expandVertically(tween(200)),
-                    exit = fadeOut(tween(120)) + shrinkVertically(tween(160))
+                    enter = fadeIn(furSpec(Motion.QUICK_MS)) + expandVertically(furSpec(Motion.NORMAL_MS)),
+                    exit = fadeOut(furSpec(Motion.QUICK_MS)) + shrinkVertically(furSpec(Motion.QUICK_MS))
                 ) {
                     Text(errorMsg ?: "", color = ErrorColor(), fontSize = 12.sp)
                 }
             }
         },
         actions = {
-            TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary()) }
+            TextButton(onClick = { EditorPageBus.close() }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"), color = TextSecondary()) }
             TextButton(onClick = {
                 val parsed = try { sdf.parse(triggerText)?.time } catch (_: Exception) { null }
                 val intervalSec = intervalText.toIntOrNull() ?: 0
@@ -320,7 +340,7 @@ fun ScheduleEditorDialog(
                     action == "run_tool" && toolName.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.select_a_tool")
                     action == "run_workflow" && workflowName.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.select_a_workflow")
                     action == "open_app" && appPath.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_the_app_path")
-                    action == "run_command" && command.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_a_command_2")
+                    action == "run_command" && command.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_a_command")
                     action == "run_agent" && agentPrompt.isBlank() -> errorMsg = net.xinkong.furagent.shared.i18n.Localization.t("ui.enter_the_content_to_send_to_ai")
                     else -> {
                         val triggerTime = when (repeatMode) {
@@ -351,27 +371,15 @@ fun ScheduleEditorDialog(
                             description = description
                         )
                         onSave(task)
+                        EditorPageBus.close()
                     }
                 }
-            }) {
-                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save"), color = AccentColor(), fontWeight = FontWeight.SemiBold)
+            }, shape = RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius)) {
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("common.save"), fontWeight = FontWeight.SemiBold)
             }
         }
     )
 
-    editingCondition?.let { cond ->
-        ConditionEditorDialog(
-            initial = cond,
-            onDismiss = { editingCondition = null; editingConditionIndex = -1 },
-            onSave = { newCond ->
-                conditions = if (editingConditionIndex >= 0) {
-                    conditions.toMutableList().also { it[editingConditionIndex] = newCond }
-                } else conditions + newCond
-                editingCondition = null
-                editingConditionIndex = -1
-            }
-        )
-    }
 }
 
 // Chip —— 薄包装，实际渲染复用公共库 GlassChip（Glass.kt）
@@ -402,14 +410,14 @@ private fun ToolPicker(currentTool: String, onChange: (String) -> Unit) {
             onClick = { expanded = true },
             modifier = Modifier.fillMaxWidth()
         )
-        DropdownMenu(
+        CompactDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
             containerColor = CardColor(),
             modifier = Modifier.heightIn(max = 400.dp)
         ) {
             DesktopTools.TOOLS.forEach { t ->
-                DropdownMenuItem(
+                CompactDropdownMenuItem(
                     text = {
                         Column {
                             Text(t.displayName, fontSize = 12.sp, color = TextPrimary())
@@ -430,65 +438,109 @@ private fun ToolPicker(currentTool: String, onChange: (String) -> Unit) {
 
 // 条件描述
 
-private fun conditionLabel(c: TaskCondition): String = when (c.type) {
-    "time_between" -> "时间范围：${c.value}"
-    "weekday_in" -> "星期：${c.value}"
-    "network_available" -> "网络可用 = ${c.value}"
-    "process_running" -> "进程运行：${c.value}"
-    "command_matches" -> "命令输出匹配：${c.value}"
-    else -> "${c.type} ${c.operator} ${c.value}"
+private fun conditionLabel(c: TaskCondition): String {
+    val label = net.xinkong.furagent.shared.i18n.Localization.t(
+        net.xinkong.furagent.shared.ui.ConditionUi.labelKey(c.type)
+    )
+    return "$label：${net.xinkong.furagent.shared.ui.ConditionUi.display(c.type, c.value)}"
 }
 
 // 条件编辑器
 
 @Composable
-private fun ConditionEditorDialog(
+private fun ConditionEditorCard(
     initial: TaskCondition,
     onDismiss: () -> Unit,
     onSave: (TaskCondition) -> Unit
 ) {
     var type by remember { mutableStateOf(initial.type.ifBlank { "time_between" }) }
     var value by remember { mutableStateOf(initial.value) }
-    var operator by remember { mutableStateOf(initial.operator) }
+    var operator by remember { mutableStateOf(
+        if (initial.type == "battery_level" && initial.operator == "eq") "lte" else initial.operator
+    ) }
+    var weekdays by remember {
+        mutableStateOf(initial.value.split(",").mapNotNull { it.trim().toIntOrNull() }.toSet())
+    }
 
-    GlassDialog(
-        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_condition"),
-        onDismiss = onDismiss,
-        width = 500.dp,
-        content = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.condition_type"), fontSize = 12.sp, color = TextSecondary())
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ConditionTypeRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.time_range"), "time_between", net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_09_00_18_00"), type) { type = it }
-                    ConditionTypeRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.day_of_week"), "weekday_in", net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_1_2_3_4_5"), type) { type = it }
-                    ConditionTypeRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.network_available"), "network_available", "true / false", type) { type = it }
-                    ConditionTypeRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.process_running"), "process_running", net.xinkong.furagent.shared.i18n.Localization.t("ui.process_name_e_g_qq_exe"), type) { type = it }
-                    ConditionTypeRow(net.xinkong.furagent.shared.i18n.Localization.t("ui.command_output_matches"), "command_matches", net.xinkong.furagent.shared.i18n.Localization.t("ui.command_regex"), type) { type = it }
-                }
-
-                GlassTextField(
-                    value, { value = it },
-                    label = net.xinkong.furagent.shared.i18n.Localization.t("ui.condition_value"),
-                    placeholder = when (type) {
-                        "time_between" -> "09:00-18:00"
-                        "weekday_in" -> "1,2,3,4,5"
-                        "network_available" -> "true"
-                        "process_running" -> "QQ.exe"
-                        "command_matches" -> "echo hi|hi"
-                        else -> ""
-                    }
-                )
+    GlassCard(padding = PaddingValues(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_condition"), fontSize = 13.sp,
+                    color = TextPrimary(), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                IconActionButton(Icons.Default.Close, onDismiss, tint = TextSecondary(), size = 22.dp)
             }
-        },
-        actions = {
-            TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary()) }
-            TextButton(onClick = {
-                if (value.isNotBlank()) {
-                    onSave(TaskCondition(type = type, operator = operator, value = value))
+            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.condition_type"), fontSize = 12.sp, color = TextSecondary())
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                net.xinkong.furagent.shared.ui.ConditionUi.visibleTypes.forEach { key ->
+                    val hintKey = net.xinkong.furagent.shared.ui.ConditionUi.hintKey(key)
+                    ConditionTypeRow(
+                        net.xinkong.furagent.shared.i18n.Localization.t(
+                            net.xinkong.furagent.shared.ui.ConditionUi.labelKey(key)
+                        ),
+                        key,
+                        if (hintKey == null) "" else net.xinkong.furagent.shared.i18n.Localization.t(hintKey),
+                        type
+                    ) { picked ->
+                        type = picked
+                        operator = if (picked == "battery_level") "lte" else "eq"
+                        if (picked == "weekday_in") value = weekdays.sorted().joinToString(",")
+                        if (net.xinkong.furagent.shared.ui.ConditionUi.isBoolean(picked) && value.isBlank()) value = "true"
+                    }
                 }
-            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.ok"), color = AccentColor(), fontWeight = FontWeight.SemiBold) }
+            }
+
+            when {
+                net.xinkong.furagent.shared.ui.ConditionUi.isBoolean(type) -> {
+                    GlassSwitchRow(
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.condition_yes"),
+                        null,
+                        value.lowercase() in setOf("true", "1", "yes", "是", "on")
+                    ) { on -> value = if (on) "true" else "false" }
+                }
+                type == "weekday_in" -> {
+                    Text(
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.condition_weekdays_hint"),
+                        fontSize = 12.sp, color = TextSecondary()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        (1..7).forEach { d ->
+                            val on = d in weekdays
+                            Button(onClick = {
+                                weekdays = if (on) weekdays - d else weekdays + d
+                                value = weekdays.sorted().joinToString(",")
+                            }) {
+                                Text(
+                                    "周" + ("一二三四五六日".getOrNull(d - 1)?.toString() ?: ""),
+                                    fontWeight = if (on) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    val hintKey = net.xinkong.furagent.shared.ui.ConditionUi.hintKey(type)
+                    GlassTextField(
+                        value, { value = it },
+                        label = net.xinkong.furagent.shared.i18n.Localization.t("ui.condition_value"),
+                        placeholder = if (hintKey == null) "" else net.xinkong.furagent.shared.i18n.Localization.t(hintKey)
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"), color = TextSecondary()) }
+                Button(
+                    onClick = {
+                        if (value.isNotBlank()) {
+                            onSave(TaskCondition(type = type, operator = operator, value = value))
+                        }
+                    },
+                    enabled = value.isNotBlank(),
+                    shape = RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius)
+                ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.confirm"), fontWeight = FontWeight.SemiBold) }
+            }
         }
-    )
+    }
 }
 
 @Composable
@@ -499,21 +551,26 @@ private fun ConditionTypeRow(
     val selected = current == typeValue
     val bg by animateColorAsState(
         if (selected) AccentSoft() else CardColor(),
-        tween(140), label = "condTypeRowBg"
+        furSpec(Motion.QUICK_MS), label = "condTypeRowBg"
     )
     val borderColor by animateColorAsState(
         if (selected) AccentColor() else BorderColor(),
-        tween(140), label = "condTypeRowBorder"
+        furSpec(Motion.QUICK_MS), label = "condTypeRowBorder"
     )
 
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Radius.SM_PLUS))
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ItemRadius))
             .background(bg)
-            .border(1.dp, borderColor, RoundedCornerShape(Radius.SM_PLUS))
+            .border(
+                net.xinkong.furagent.shared.ui.FurUi.BorderWidth,
+                borderColor,
+                RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ItemRadius)
+            )
             .clickable { onSelect(typeValue) }
-            .padding(12.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
@@ -525,9 +582,8 @@ private fun ConditionTypeRow(
             )
             Text(
                 hint,
-                fontSize = 10.sp,
-                color = TextMuted(),
-                fontFamily = FontFamily.Monospace
+                fontSize = net.xinkong.furagent.shared.ui.FurUi.CaptionText,
+                color = TextMuted()
             )
         }
         if (selected) {

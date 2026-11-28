@@ -1,6 +1,16 @@
 package net.xinkong.furagent.desktop.ui
 
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.desktop.system.DesktopPlatform
+import net.xinkong.furagent.shared.ui.CompactDropdownMenu
+import net.xinkong.furagent.shared.ui.CompactDropdownMenuItem
+import net.xinkong.furagent.shared.data.Workflow
+
 import androidx.compose.animation.*
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
@@ -9,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,8 +36,12 @@ import net.xinkong.furagent.desktop.data.*
 import net.xinkong.furagent.desktop.system.DesktopVersion
 import net.xinkong.furagent.desktop.system.TempCleaner
 import net.xinkong.furagent.desktop.system.openExternalUrl
-import net.xinkong.furagent.desktop.ui.theme.Radius
-import net.xinkong.furagent.desktop.ui.theme.Spacing
+import net.xinkong.furagent.shared.ui.FeatureTab
+import net.xinkong.furagent.shared.ui.SettingsNav
+import net.xinkong.furagent.shared.ui.KnowledgeNavItem
+import net.xinkong.furagent.shared.ui.KnowledgeNavGroupTitle
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.Spacing
 import net.xinkong.furagent.shared.ExpertPreset
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.update.UpdateChecker
@@ -45,7 +60,6 @@ val HIDDEN_GROUPS: List<Pair<String, String>> = listOf(
     "notification" to "ui.notifications_voice",
     "security" to "ui.security_confirmation",
     "env" to "ui.environment_detection",
-    "tools" to "ui.tools",
     "storage" to "ui.file_storage_location",
     "workflow" to "ui.workflow",
     "backup" to "ui.backup_restore",
@@ -82,6 +96,14 @@ fun SettingsPage(
     val hidden = settings.hiddenSettings
     fun isVisible(key: String) = key !in hidden
 
+    // 分组导航：设置组按 SettingsNav 归类，只渲染当前选中分组。
+    // 各组的展开状态保存在 settings.collapsedGroups，切分组不会丢失。
+    var selectedSection by rememberSaveable { mutableStateOf(SettingsNav.sections.first().key) }
+    fun inSection(groupKey: String): Boolean {
+        val section = SettingsNav.sectionOf(groupKey) ?: return true
+        return section == selectedSection
+    }
+
     fun toggleGroup(key: String) {
         val newCollapsed = if (key in settings.collapsedGroups) {
             settings.collapsedGroups - key
@@ -93,26 +115,75 @@ fun SettingsPage(
 
     fun isExpanded(key: String) = key !in settings.collapsedGroups
 
-    Column(Modifier.fillMaxSize()) {
-        PageTitleBar(title = net.xinkong.furagent.shared.i18n.Localization.t("ui.settings"), subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.model_appearance_security_tools_env_detection_backup"))
+    fun sectionSubtitle(key: String): String = when (key) {
+        "basics" -> "ui.settings_group_basics_hint"
+        "intelligence" -> "ui.settings_group_intelligence_hint"
+        "privacy" -> "ui.settings_group_privacy_hint"
+        "system" -> "ui.settings_group_system_hint"
+        else -> "ui.settings_subtitle_configure_agent"
+    }
+
+    Row(Modifier.fillMaxSize()) {
+        // 左侧分组导航：与知识库页同一套设计语言（196dp / 34dp 行 / hover 显底 / 12sp）。
+        Column(
+            Modifier
+                .width(196.dp)
+                .fillMaxHeight()
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                .padding(horizontal = 8.dp, vertical = 12.dp)
+        ) {
+            KnowledgeNavGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("common.settings"))
+            SettingsNav.sections.forEach { section ->
+                KnowledgeNavItem(
+                    label = net.xinkong.furagent.shared.i18n.Localization.t(section.titleKey),
+                    icon = section.icon,
+                    selected = section.key == selectedSection,
+                    onClick = { selectedSection = section.key }
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.settings_subtitle_configure_agent"),
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        }
+
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+        PageTitleBar(
+            title = net.xinkong.furagent.shared.i18n.Localization.t("common.settings"),
+            subtitle = net.xinkong.furagent.shared.i18n.Localization.t(sectionSubtitle(selectedSection))
+        )
 
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            Column(
+            val reduceMotion = net.xinkong.furagent.shared.ui.LocalReducedMotion.current
+            val sectionFadeMs = net.xinkong.furagent.shared.ui.Motion.duration(
+                net.xinkong.furagent.shared.ui.Motion.NORMAL_MS, reduceMotion
+            )
+            androidx.compose.animation.AnimatedContent(
+                targetState = selectedSection,
+                transitionSpec = {
+                    fadeIn(tween(sectionFadeMs)) togetherWith fadeOut(tween(sectionFadeMs))
+                },
+                label = "settingsSection"
+            ) { activeSection ->
+            ScrollableColumn(
                 Modifier
                     .widthIn(max = 1400.dp)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
                     .padding(
                         horizontal = Spacing.PAGE_H,
                         vertical = Spacing.PAGE_V,
                     )
                     .animateContentSize(
-                        animationSpec = tween(260, easing = FastOutSlowInEasing)
+                        animationSpec = furSpec(Motion.SLOW_MS)
                     ),
                 verticalArrangement = Arrangement.spacedBy(Spacing.CARD_GAP)
             ) {
                 // 外观
-                if (isVisible("appearance")) {
+                if (isVisible("appearance") && inSection("appearance")) {
                     SettingGroup(
                         title = net.xinkong.furagent.shared.i18n.Localization.t("ui.appearance"),
                         groupKey = "appearance",
@@ -165,7 +236,7 @@ fun SettingsPage(
                 }
 
                 // 文件
-                if (isVisible("files")) {
+                if (isVisible("files") && inSection("files")) {
                     SettingGroup(
                         title = net.xinkong.furagent.shared.i18n.Localization.t("ui.file"),
                         groupKey = "files",
@@ -213,7 +284,7 @@ fun SettingsPage(
                 }
 
                 // 模型
-                if (isVisible("model")) {
+                if (isVisible("model") && inSection("model")) {
                     SettingGroup(
                         title = net.xinkong.furagent.shared.i18n.Localization.t("ui.model"),
                         groupKey = "model",
@@ -293,11 +364,12 @@ fun SettingsPage(
                             settings = settings,
                             onSettingsChange = onSettingsChange
                         )
+
                     }
                 }
 
                 // 智能体
-                if (isVisible("agent")) {
+                if (isVisible("agent") && inSection("agent")) {
                     SettingGroup(
                         title = net.xinkong.furagent.shared.i18n.Localization.t("ui.agent"),
                         groupKey = "agent",
@@ -305,67 +377,14 @@ fun SettingsPage(
                         onToggle = { toggleGroup("agent") }
                     ) {
                         SubSection(net.xinkong.furagent.shared.i18n.Localization.t("ui.context")) {
-                            var turnsInput by remember { mutableStateOf(settings.maxTurns.toString()) }
-                            LaunchedEffect(settings.maxTurns) {
-                                if (turnsInput != settings.maxTurns.toString()) {
-                                    turnsInput = settings.maxTurns.toString()
-                                }
-                            }
                             var loopsInput by remember { mutableStateOf(settings.maxToolCallLoops.toString()) }
                             LaunchedEffect(settings.maxToolCallLoops) {
                                 if (loopsInput != settings.maxToolCallLoops.toString()) {
                                     loopsInput = settings.maxToolCallLoops.toString()
                                 }
                             }
-                            var budgetInput by remember {
-                                mutableStateOf(settings.contextTokenBudgetK.toString())
-                            }
-                            LaunchedEffect(settings.contextTokenBudgetK) {
-                                if (budgetInput != settings.contextTokenBudgetK.toString()) {
-                                    budgetInput = settings.contextTokenBudgetK.toString()
-                                }
-                            }
-                            // Max context turns is kept internally as a fallback for old sessions,
-                            // but hidden: Context token limit is the user-facing control now.
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.context_token_limit_thousands"), fontSize = 13.sp, color = TextPrimary())
-                                    Text(
-                                        net.xinkong.furagent.shared.i18n.Localization.t("ui.beyond_this_oldest_tool_processes_are_omitted_first_while_co"),
-                                        fontSize = 11.sp,
-                                        color = TextMuted()
-                                    )
-                                }
-                                OutlinedTextField(
-                                    value = budgetInput,
-                                    onValueChange = { s ->
-                                        val filtered = s.filter { it.isDigit() }.take(6)
-                                        budgetInput = filtered
-                                        val v = filtered.toIntOrNull()
-                                        if (v != null) {
-                                            onSettingsChange(settings.copy(contextTokenBudgetK = v))
-                                        }
-                                    },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(Radius.SM),
-                                    modifier = Modifier.width(110.dp),
-                                    textStyle = androidx.compose.ui.text.TextStyle(
-                                        color = TextPrimary(),
-                                        fontSize = 13.sp,
-                                        fontFamily = FontFamily.Monospace
-                                    ),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedContainerColor = CardColor(),
-                                        unfocusedContainerColor = CardColor(),
-                                        focusedBorderColor = AccentColor(),
-                                        unfocusedBorderColor = BorderColor()
-                                    )
-                                )
-                            }
+                            // 上下文预算不再在此重复：输入框右下角的用量胶囊点开后可直接调节，
+                            // 那里能看到实际占用率，调节反馈更直观。
                             Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -430,12 +449,12 @@ fun SettingsPage(
                                         icon = Icons.Default.ExpandMore,
                                         modifier = Modifier.width(160.dp)
                                     ) { summaryMenuOpen = true }
-                                    DropdownMenu(
+                                    CompactDropdownMenu(
                                         expanded = summaryMenuOpen,
                                         onDismissRequest = { summaryMenuOpen = false },
                                         containerColor = CardColor()
                                     ) {
-                                        DropdownMenuItem(
+                                        CompactDropdownMenuItem(
                                             text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.disabled"), fontSize = 12.sp, color = TextPrimary()) },
                                             onClick = {
                                                 summaryMenuOpen = false
@@ -443,7 +462,7 @@ fun SettingsPage(
                                             }
                                         )
                                         settings.profiles.forEach { p ->
-                                            DropdownMenuItem(
+                                            CompactDropdownMenuItem(
                                                 text = { Text(p.name, fontSize = 12.sp, color = TextPrimary()) },
                                                 onClick = {
                                                     summaryMenuOpen = false
@@ -479,12 +498,12 @@ fun SettingsPage(
                                         icon = Icons.Default.ExpandMore,
                                         modifier = Modifier.width(160.dp)
                                     ) { compactMenuOpen = true }
-                                    DropdownMenu(
+                                    CompactDropdownMenu(
                                         expanded = compactMenuOpen,
                                         onDismissRequest = { compactMenuOpen = false },
                                         containerColor = CardColor()
                                     ) {
-                                        DropdownMenuItem(
+                                        CompactDropdownMenuItem(
                                             text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.follow_summary_model"), fontSize = 12.sp, color = TextPrimary()) },
                                             onClick = {
                                                 compactMenuOpen = false
@@ -492,7 +511,7 @@ fun SettingsPage(
                                             }
                                         )
                                         settings.chatProfiles().forEach { p ->
-                                            DropdownMenuItem(
+                                            CompactDropdownMenuItem(
                                                 text = { Text(p.name, fontSize = 12.sp, color = TextPrimary()) },
                                                 onClick = {
                                                     compactMenuOpen = false
@@ -529,12 +548,12 @@ fun SettingsPage(
                                         icon = Icons.Default.ExpandMore,
                                         modifier = Modifier.width(160.dp)
                                     ) { subAgentMenuOpen = true }
-                                    DropdownMenu(
+                                    CompactDropdownMenu(
                                         expanded = subAgentMenuOpen,
                                         onDismissRequest = { subAgentMenuOpen = false },
                                         containerColor = CardColor()
                                     ) {
-                                        DropdownMenuItem(
+                                        CompactDropdownMenuItem(
                                             text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.follow_main_model"), fontSize = 12.sp, color = TextPrimary()) },
                                             onClick = {
                                                 subAgentMenuOpen = false
@@ -542,7 +561,7 @@ fun SettingsPage(
                                             }
                                         )
                                         settings.chatProfiles().forEach { p ->
-                                            DropdownMenuItem(
+                                            CompactDropdownMenuItem(
                                                 text = { Text(p.name, fontSize = 12.sp, color = TextPrimary()) },
                                                 onClick = {
                                                     subAgentMenuOpen = false
@@ -588,7 +607,7 @@ fun SettingsPage(
                 }
 
                 // 图片压缩
-                if (isVisible("image")) {
+                if (isVisible("image") && inSection("image")) {
                     SettingGroup(
                         title = net.xinkong.furagent.shared.i18n.Localization.t("ui.image_compression"),
                         groupKey = "image",
@@ -644,7 +663,7 @@ fun SettingsPage(
                 }
 
                 // 通知与语音
-                if (isVisible("notification")) {
+                if (isVisible("notification") && inSection("notification")) {
                     SettingGroup(
                         title = net.xinkong.furagent.shared.i18n.Localization.t("ui.notifications_voice"),
                         groupKey = "notification",
@@ -652,19 +671,19 @@ fun SettingsPage(
                         onToggle = { toggleGroup("notification") }
                     ) {
                         GlassSwitchRow(
-                            net.xinkong.furagent.shared.i18n.Localization.t("ui.enable_tool_call_notifications"),
-                            net.xinkong.furagent.shared.i18n.Localization.t("ui.show_a_system_notification_when_ai_calls_a_tool"),
-                            settings.notificationsEnabled
-                        ) {
-                            onSettingsChange(settings.copy(notificationsEnabled = it))
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        GlassSwitchRow(
                             net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_read_ai_replies_aloud"),
                             net.xinkong.furagent.shared.i18n.Localization.t("ui.read_content_aloud_after_each_ai_reply"),
                             settings.autoSpeak
                         ) {
                             onSettingsChange(settings.copy(autoSpeak = it))
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        GlassSwitchRow(
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.notify_on_final_reply"),
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.notify_on_final_reply_desc"),
+                            settings.notifyFinalReply
+                        ) {
+                            onSettingsChange(settings.copy(notifyFinalReply = it))
                         }
                         Spacer(Modifier.height(10.dp))
                         Text(
@@ -685,22 +704,22 @@ fun SettingsPage(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             ExpertPreset.entries.forEach { preset ->
-                                FilterChip(
+                                FeatureTab(
+                                    label = net.xinkong.furagent.shared.i18n.Localization.t(preset.labelKey),
                                     selected = settings.expertPreset == preset.id,
-                                    onClick = {
-                                        onSettingsChange(settings.copy(expertPreset = preset.id))
-                                    },
-                                    label = {
-                                        Text(net.xinkong.furagent.shared.i18n.Localization.t(preset.labelKey))
-                                    }
-                                )
+                                    accent = MaterialTheme.colorScheme.primary,
+                                    unselectedBorder = MaterialTheme.colorScheme.outline,
+                                    unselectedText = MaterialTheme.colorScheme.onSurfaceVariant
+                                ) {
+                                    onSettingsChange(settings.copy(expertPreset = preset.id))
+                                }
                             }
                         }
                     }
                 }
 
                 // 安全确认
-                if (isVisible("security")) {
+                if (isVisible("security") && inSection("security")) {
                     SettingGroup(
                         title = net.xinkong.furagent.shared.i18n.Localization.t("ui.security_confirmation"),
                         groupKey = "security",
@@ -743,18 +762,11 @@ fun SettingsPage(
                         ) {
                             onSettingsChange(settings.copy(fileBackupEnabled = it))
                         }
-                        GlassSwitchRow(
-                            net.xinkong.furagent.shared.i18n.Localization.t("ui.include_tool_calls"),
-                            net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_export_includes_tool_calls_and_results_by_defau"),
-                            settings.exportIncludeToolCalls
-                        ) {
-                            onSettingsChange(settings.copy(exportIncludeToolCalls = it))
-                        }
                     }
                 }
 
                 // 环境检测
-                if (isVisible("env")) {
+                if (isVisible("env") && inSection("env")) {
                     SettingGroup(
                         title = net.xinkong.furagent.shared.i18n.Localization.t("ui.environment_detection"),
                         groupKey = "env",
@@ -771,7 +783,7 @@ fun SettingsPage(
 
                 // 工具开关已移至侧边栏「功能」页：内置工具按分类折叠，MCP 按服务器聚合。
                 // 文件存储位置
-                if (isVisible("storage")) {
+                if (isVisible("storage") && inSection("storage")) {
                     SettingGroup(
                         title = net.xinkong.furagent.shared.i18n.Localization.t("ui.file_storage_location"),
                         groupKey = "storage",
@@ -819,7 +831,7 @@ fun SettingsPage(
                         ) {
                             try {
                                 val dir = DesktopPaths.rootDir()
-                                val os = System.getProperty("os.name").lowercase()
+                                val os = DesktopPlatform.nameLower
                                 val cmd = when {
                                     os.contains("win") -> arrayOf("explorer", dir.absolutePath)
                                     os.contains("mac") -> arrayOf("open", dir.absolutePath)
@@ -832,7 +844,7 @@ fun SettingsPage(
                 }
 
                 // 工作流
-                if (isVisible("workflow")) {
+                if (isVisible("workflow") && inSection("workflow")) {
                     SettingGroup(
                         title = net.xinkong.furagent.shared.i18n.Localization.t("ui.workflow"),
                         groupKey = "workflow",
@@ -840,7 +852,10 @@ fun SettingsPage(
                         onToggle = { toggleGroup("workflow") }
                     ) {
                         HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.workflows_chain_multiple_tool_calls_into_a_named_flow_execut"))
-                        val workflows = remember(wfRefreshKey) { WorkflowStore.list() }
+                        var workflows by remember { mutableStateOf(emptyList<Workflow>()) }
+                        LaunchedEffect(wfRefreshKey) {
+                            workflows = withContext(Dispatchers.IO) { WorkflowStore.list() }
+                        }
                         if (workflows.isEmpty()) {
                             Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.no_workflows"), fontSize = 12.sp, color = TextMuted())
                         } else {
@@ -896,7 +911,7 @@ fun SettingsPage(
                 }
 
                 // 备份与恢复
-                if (isVisible("backup")) {
+                if (isVisible("backup") && inSection("backup")) {
                     SettingGroup(
                         title = net.xinkong.furagent.shared.i18n.Localization.t("ui.backup_restore"),
                         groupKey = "backup",
@@ -911,7 +926,7 @@ fun SettingsPage(
                 }
 
                 // 服务
-                if (isVisible("service")) {
+                if (isVisible("service") && inSection("service")) {
                     SettingGroup(
                         title = net.xinkong.furagent.shared.i18n.Localization.t("ui.service"),
                         groupKey = "service",
@@ -930,8 +945,12 @@ fun SettingsPage(
 
                         GlassDivider(color = BorderSubtle())
 
-                        var autostartEnabled by remember { mutableStateOf(isAutoStartEnabled()) }
+                        // reg query 会 fork 进程并 waitFor(3s)，绝不能在组合期跑。
+                        var autostartEnabled by remember { mutableStateOf(false) }
                         val autostartSupported = isAutoStartSupported()
+                        LaunchedEffect(Unit) {
+                            autostartEnabled = withContext(Dispatchers.IO) { isAutoStartEnabled() }
+                        }
 
                         GlassSwitchRow(
                             title = net.xinkong.furagent.shared.i18n.Localization.t("ui.launch_at_startup"),
@@ -943,14 +962,15 @@ fun SettingsPage(
                             checked = autostartEnabled,
                             enabled = autostartSupported
                         ) { want ->
-                            val (ok, msg) = setAutoStartEnabled(want)
-                            if (ok) {
-                                autostartEnabled = isAutoStartEnabled()
-                                onSettingsChange(settings.copy(launchOnBoot = autostartEnabled))
-                                infoMsg = if (autostartEnabled) net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_start_at_boot_enabled") else net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_start_at_boot_disabled")
-                            } else {
-                                infoMsg = msg
-                                autostartEnabled = isAutoStartEnabled()
+                            discoveryScope.launch {
+                                val (ok, msg) = withContext(Dispatchers.IO) { setAutoStartEnabled(want) }
+                                val enabled = withContext(Dispatchers.IO) { isAutoStartEnabled() }
+                                autostartEnabled = enabled
+                                if (ok) {
+                                    infoMsg = if (enabled) net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_start_at_boot_enabled") else net.xinkong.furagent.shared.i18n.Localization.t("ui.auto_start_at_boot_disabled")
+                                } else {
+                                    infoMsg = msg
+                                }
                             }
                         }
 
@@ -975,6 +995,7 @@ fun SettingsPage(
                 }
 
                 // 关于我们
+                if (inSection("about")) {
                 SettingGroup(
                     title = net.xinkong.furagent.shared.i18n.Localization.t("ui.about_us"),
                     groupKey = "about",
@@ -1027,8 +1048,10 @@ fun SettingsPage(
                         )
                     }
                 }
+                }
 
                 // 高级
+                if (inSection("advanced")) {
                 SettingGroup(
                     title = net.xinkong.furagent.shared.i18n.Localization.t("ui.advanced"),
                     groupKey = "advanced",
@@ -1061,9 +1084,12 @@ fun SettingsPage(
                         }
                     }
                 }
+                }
 
                 Spacer(Modifier.height(32.dp))
             }
+            }
+        }
         }
     }
 
@@ -1112,9 +1138,16 @@ fun SettingsPage(
                             val req = okhttp3.Request.Builder().url(url).get().apply {
                                 headers.forEach { (k, v) -> addHeader(k, v) }
                             }.build()
-                            val client = okhttp3.OkHttpClient()
-                            client.newCall(req).execute().use { resp ->
-                                resp.code to resp.body.string()
+                            // discover 的 httpGet 是 suspend，但 lambda 仍跑在 launch 的 Main dispatcher：
+                            // OkHttp execute() 是同步阻塞调用，必须显式切 IO，否则探测时整页卡死。
+                            withContext(Dispatchers.IO) {
+                                val client = okhttp3.OkHttpClient.Builder()
+                                    .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                                    .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                                    .build()
+                                client.newCall(req).execute().use { resp ->
+                                    resp.code to resp.body.string()
+                                }
                             }
                         }
                         if (r.ok) {
@@ -1280,7 +1313,7 @@ private fun SettingGroup(
             }
             val rotation by androidx.compose.animation.core.animateFloatAsState(
                 targetValue = if (expanded) 180f else 0f,
-                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                animationSpec = furSpec(Motion.NORMAL_MS),
                 label = "groupArrow"
             )
             Icon(
@@ -1295,14 +1328,14 @@ private fun SettingGroup(
 
         AnimatedVisibility(
             visible = expanded,
-            enter = fadeIn(tween(180)) +
+            enter = fadeIn(furSpec(Motion.NORMAL_MS)) +
                     expandVertically(
-                        animationSpec = tween(240, easing = FastOutSlowInEasing),
+                        animationSpec = furSpec(Motion.EXPAND_MS),
                         expandFrom = Alignment.Top
                     ),
-            exit = fadeOut(tween(140)) +
+            exit = fadeOut(furSpec(Motion.QUICK_MS)) +
                     shrinkVertically(
-                        animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        animationSpec = furSpec(Motion.NORMAL_MS),
                         shrinkTowards = Alignment.Top
                     )
         ) {
@@ -1323,63 +1356,6 @@ private fun SubSection(title: String, content: @Composable ColumnScope.() -> Uni
         }
         Spacer(Modifier.height(8.dp))
         Column(verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
-    }
-}
-
-// 工具行
-
-@Composable
-private fun ToolRow(
-    displayName: String,
-    toolName: String,
-    description: String,
-    enabled: Boolean,
-    onChange: (Boolean) -> Unit
-) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                displayName,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = if (enabled) TextPrimary() else TextMuted()
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                toolName,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-                color = TextMuted(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (description.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    description,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                    color = TextSecondary(),
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        Switch(
-            checked = enabled,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = OnAccent(),
-                checkedTrackColor = AccentColor(),
-                uncheckedThumbColor = TextSecondary(),
-                uncheckedTrackColor = CardStrongColor(),
-                uncheckedBorderColor = BorderColor()
-            )
-        )
     }
 }
 
@@ -1434,7 +1410,7 @@ private fun ApiKeySourceOption(
     val selected = current == value
     val bg by animateColorAsState(
         if (selected) AccentColor() else CardStrongColor(),
-        tween(140), label = "apiKeySourceBg"
+        furSpec(Motion.QUICK_MS), label = "apiKeySourceBg"
     )
     Box(
         modifier
@@ -1481,7 +1457,7 @@ private fun EnvStatusBlock() {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(ResultColor()))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "已从环境变量 ${ApiKeyResolver.ENV_NAME} 加载（长度 ${envKey.trim().length}）",
+                    "已从环境变量 ${ApiKeyResolver.ENV_NAME} 加载",
                     fontSize = 12.sp, color = ResultColor()
                 )
             }
@@ -1490,7 +1466,7 @@ private fun EnvStatusBlock() {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(ResultColor()))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "已从配置文件加载（长度 ${configKey.length}）",
+                    "已从配置文件加载",
                     fontSize = 12.sp, color = ResultColor()
                 )
             }
@@ -1555,24 +1531,15 @@ private fun StoragePathRow(label: String, path: String) {
             color = TextSecondary(),
             modifier = Modifier.weight(1f)
         )
-        IconActionButton(
-            icon = Icons.AutoMirrored.Filled.OpenInNew,
-            onClick = {
-                try {
-                    val dir = File(path)
-                    if (!dir.exists()) dir.mkdirs()
-                    val os = System.getProperty("os.name").lowercase()
-                    val cmd = when {
-                        os.contains("win") -> arrayOf("explorer", dir.absolutePath)
-                        os.contains("mac") -> arrayOf("open", dir.absolutePath)
-                        else -> arrayOf("xdg-open", dir.absolutePath)
-                    }
-                    ProcessBuilder(*cmd).start()
-                } catch (_: Exception) { }
-            },
-            tint = TextSecondary(),
-            size = 28.dp
-        )
+        HoverTip(net.xinkong.furagent.shared.i18n.Localization.t("ui.open_folder")) {
+            IconActionButton(
+                icon = Icons.AutoMirrored.Filled.OpenInNew,
+                onClick = { net.xinkong.furagent.desktop.openPathInSystem(path) },
+                contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.open_folder"),
+                tint = TextSecondary(),
+                size = 28.dp
+            )
+        }
     }
 }
 
@@ -1586,8 +1553,21 @@ internal fun PresetChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val bg = if (selected) AccentSoft() else CardStrongColor()
-    val borderColor = if (selected) AccentColor() else BorderColor()
+    val reduceMotion = net.xinkong.furagent.shared.ui.LocalReducedMotion.current
+    val bg by animateColorAsState(
+        targetValue = if (selected) AccentSoft() else CardStrongColor(),
+        animationSpec = net.xinkong.furagent.shared.ui.Motion.timed(
+            net.xinkong.furagent.shared.ui.Motion.QUICK_MS, reduceMotion
+        ),
+        label = "presetChipBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) AccentColor() else BorderColor(),
+        animationSpec = net.xinkong.furagent.shared.ui.Motion.timed(
+            net.xinkong.furagent.shared.ui.Motion.QUICK_MS, reduceMotion
+        ),
+        label = "presetChipBorder"
+    )
     Column(
         modifier.clip(RoundedCornerShape(Radius.SM)).background(bg)
             .border(1.dp, borderColor, RoundedCornerShape(Radius.SM))
@@ -1613,7 +1593,7 @@ private fun RowScope.ThemeOption(
     val selected = current == value
     val bg by animateColorAsState(
         if (selected) AccentColor() else CardStrongColor(),
-        tween(140), label = "themeOptBg"
+        furSpec(Motion.QUICK_MS), label = "themeOptBg"
     )
     Box(
         Modifier.weight(1f).clip(RoundedCornerShape(Radius.SM))
@@ -1636,7 +1616,7 @@ private fun RowScope.PromptModeOption(
     val selected = current == value
     val bg by animateColorAsState(
         if (selected) AccentColor() else CardStrongColor(),
-        tween(140), label = "promptModeBg"
+        furSpec(Motion.QUICK_MS), label = "promptModeBg"
     )
     Box(
         Modifier.weight(1f).clip(RoundedCornerShape(Radius.SM))
@@ -1663,7 +1643,11 @@ private fun TempCleanupSection(
     var usageKey by remember { mutableIntStateOf(0) }
     var cleaning by remember { mutableStateOf(false) }
 
-    val usage = remember(usageKey) { TempCleaner.generatedUsage() }
+    // generatedUsage 会遍历全部会话正文 + 整个 temp 目录，放 remember（UI 线程）会卡开页。
+    var usage by remember { mutableStateOf(0 to 0L) }
+    LaunchedEffect(usageKey) {
+        usage = withContext(Dispatchers.IO) { TempCleaner.generatedUsage() }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
@@ -1688,7 +1672,7 @@ private fun TempCleanupSection(
                 onClick = { usageKey++ },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
             ) {
-                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.refresh"), fontSize = 11.sp, color = AccentColor())
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("common.refresh"), fontSize = 11.sp, color = AccentColor())
             }
         }
 
@@ -1749,7 +1733,7 @@ private fun RowScope.TempCleanupOption(
     val selected = current == value
     val bg by animateColorAsState(
         if (selected) AccentColor() else CardStrongColor(),
-        tween(140), label = "tempCleanupBg"
+        furSpec(Motion.QUICK_MS), label = "tempCleanupBg"
     )
     Box(
         modifier.clip(RoundedCornerShape(Radius.SM))

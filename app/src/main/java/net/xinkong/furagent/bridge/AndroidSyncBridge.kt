@@ -31,14 +31,24 @@ object AndroidSyncBridge {
         )
     }
 
+    private fun sealForPeer(rel: String, text: String): String =
+        net.xinkong.furagent.shared.security.SyncSecretSeal.seal(text, PcBridgeClient.getPeerPublicKey())
+
+    private fun unsealFromPeer(rel: String, text: String): String =
+        net.xinkong.furagent.shared.security.SyncSecretSeal.unseal(text, PcBridgeClient.getPeerPublicKey())
+
     fun export(
         context: Context,
         device: String = "phone",
         sections: Set<String> = emptySet(),
         deviceName: String = PcBridgeClient.getLocalDeviceName()
     ): String {
-        val b = SyncBundle.collect(paths(context), device, sections, deviceName)
-        AgentLogger.log(
+        // 关键：SessionStore.save 有 500ms 写盘节流，最新聊天记录可能还在 pending 队列。
+        // 打包前强制落盘，否则 push 的是旧会话——这正是"手机最新聊天记录同步不过去"的根因之一。
+        try { SessionStore.flushPending(context) } catch (_: Exception) { }
+        val b = SyncBundle.collect(paths(context), device, sections, deviceName, ::sealForPeer)
+        // 自动同步每 15 秒一轮，打包明细属于调试信息。
+        AgentLogger.debug(
             "SYNC",
             "打包同步数据：${b.items.size} 项 | 来源设备=${b.displayName()} | 角色=${b.device}"
         )
@@ -67,26 +77,47 @@ object AndroidSyncBridge {
                     true
                 } else {
                     SessionStore.save(context, session)
+                    // 与桌面端一致：磁盘写了但 Compose state 不会自动更新，
+                    // 必须显式通知，否则用户看到的还是旧会话。
+                    net.xinkong.furagent.core.UiRefreshBus.post(
+                        net.xinkong.furagent.core.UiRefreshBus.RefreshEvent.Sessions(id)
+                    )
                     true
                 }
             }
         }
-        val report = SyncBundle.apply(paths(context), bundle, writer, dryRun)
+        val report = SyncBundle.apply(
+            paths(context), bundle, writer, dryRun,
+            unseal = ::unsealFromPeer,
+            onDeleteSession = { id ->
+                if (!dryRun) {
+                    SessionStore.delete(context, id)
+                    net.xinkong.furagent.core.UiRefreshBus.post(
+                        net.xinkong.furagent.core.UiRefreshBus.RefreshEvent.Sessions(id)
+                    )
+                }
+            }
+        )
         // SessionStore.save 有 500ms 写盘节流；同步合并后立即 flush，
         // 避免紧接着的指纹比对/再导出读到尚未落盘的旧会话，造成"指纹反复不同"。
         if (!dryRun && (report.added > 0 || report.updated > 0)) {
             try { SessionStore.flushPending(context) } catch (_: Exception) { }
+            // 同步会直接写 memory.json 并把 mtime 还原成来源端时间，缓存按 mtime 判新会漏判。
+            net.xinkong.furagent.data.MemoryStore.invalidateCache()
         }
-        AgentLogger.log(
-            "SYNC",
-                    "合并同步包：来源设备=${bundle.displayName()}（角色=${bundle.device}）| " +
-                    "新增 ${report.added} 更新 ${report.updated} 跳过 ${report.skipped}" +
-                    (if (origin.isBlank()) "" else " | 来源通道=$origin") +
-                    (if (dryRun) " | 预演未落盘" else "")
-        )
+        val line = "合并同步包：来源设备=${bundle.displayName()}（角色=${bundle.device}）| " +
+                "新增 ${report.added} 更新 ${report.updated} 跳过 ${report.skipped}" +
+                (if (origin.isBlank()) "" else " | 来源通道=$origin") +
+                (if (dryRun) " | 预演未落盘" else "")
+        // 与桌面端一致：无变更的空转写 DEBUG，真实变更才写 INFO。
+        if (report.added == 0 && report.updated == 0) AgentLogger.debug("SYNC", line)
+        else AgentLogger.info("SYNC", line)
         return report
     }
 
-    fun fingerprint(context: Context, device: String = "phone"): String =
-        SyncBundle.collect(paths(context), device, emptySet(), PcBridgeClient.getLocalDeviceName()).fingerprint()
+    fun fingerprint(context: Context, device: String = "phone"): String {
+        // 指纹必须反映最新会话（含节流窗口内的写入），否则会误判"两端一致"而跳过同步。
+        try { SessionStore.flushPending(context) } catch (_: Exception) { }
+        return SyncBundle.collect(paths(context), device, emptySet(), PcBridgeClient.getLocalDeviceName(), ::sealForPeer).fingerprint()
+    }
 }

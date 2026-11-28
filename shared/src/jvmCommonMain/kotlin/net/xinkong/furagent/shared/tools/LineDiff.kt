@@ -28,6 +28,24 @@ object LineDiff {
     }
 
     /**
+     * 记录编辑时的统一入口：二进制文件不算 diff，纯文本走 [diff]。
+     * 两端 HistoryStore.recordEdit 原先各自判空字节 + 判 0 字节，现收归 shared。
+     */
+    fun compute(oldBytes: ByteArray?, newBytes: ByteArray?, path: String): Result {
+        val isBinary = (oldBytes?.any { it == 0.toByte() } == true) ||
+            (newBytes?.any { it == 0.toByte() } == true)
+        return if (isBinary) {
+            Result("", 0, 0)
+        } else {
+            diff(
+                oldBytes?.toString(Charsets.UTF_8) ?: "",
+                newBytes?.toString(Charsets.UTF_8) ?: "",
+                path
+            )
+        }
+    }
+
+    /**
      * 中间差异区超过这个行数就不做 LCS（O(n*m) 会吃内存）。
      * 注意：先做公共前后缀裁剪，所以只有「整文件重写」才会碰到这个上限。
      */

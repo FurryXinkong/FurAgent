@@ -15,11 +15,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import net.xinkong.furagent.shared.icons.Icons
-import java.util.*
+import net.xinkong.furagent.shared.ui.LocalReducedMotion
+import net.xinkong.furagent.shared.ui.Motion
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -27,60 +25,17 @@ import kotlin.time.Duration.Companion.milliseconds
  *
  * 3 秒自动消失，也可点 × 提前关闭，最多同时堆叠 3 条。
  */
-object ToastBus {
+import net.xinkong.furagent.shared.system.FurToastBus
+typealias ToastBus = FurToastBus
 
-    enum class Level { INFO, WARN, ERROR }
-
-    data class Message(
-        val id: String,
-        val text: String,
-        val level: Level,
-        /** 可选动作：例如「打开文件夹」。有 action 的提示停留更久，且不点绝不触发。 */
-        val actionLabel: String? = null,
-        val action: (() -> Unit)? = null,
-        val timestamp: Long = System.currentTimeMillis()
-    )
-
-    private const val MAX_VISIBLE = 3
-
-    private val _messages = MutableStateFlow<List<Message>>(emptyList())
-    val messages: StateFlow<List<Message>> = _messages.asStateFlow()
-
-    fun info(text: String, actionLabel: String? = null, action: (() -> Unit)? = null) =
-        push(text, Level.INFO, actionLabel, action)
-    fun warn(text: String, actionLabel: String? = null, action: (() -> Unit)? = null) =
-        push(text, Level.WARN, actionLabel, action)
-    fun error(text: String) = push(text, Level.ERROR)
-
-    fun push(
-        text: String,
-        level: Level = Level.INFO,
-        actionLabel: String? = null,
-        action: (() -> Unit)? = null
-    ) {
-        if (text.isBlank()) return
-        // 体验优化 5 秒内相同内容去重，避免密集报错时同一消息堆 3 条
-        val now = System.currentTimeMillis()
-        if (_messages.value.any { it.text == text && now - it.timestamp < 5000L }) {
-            return
-        }
-        val msg = Message(UUID.randomUUID().toString(), text, level, actionLabel, action)
-        val newList = (_messages.value + msg).takeLast(MAX_VISIBLE)
-        _messages.value = newList
-    }
-
-    fun dismiss(id: String) {
-        _messages.value = _messages.value.filterNot { it.id == id }
-    }
-
-    fun clear() {
-        _messages.value = emptyList()
-    }
-}
 
 @Composable
 fun ToastHost(modifier: Modifier = Modifier) {
     val messages by ToastBus.messages.collectAsState()
+    val reduced = LocalReducedMotion.current
+    val fadeMs = Motion.duration(Motion.NORMAL_MS, reduced)
+    val placementMs = Motion.duration(Motion.SLOW_MS, reduced)
+    val exitMs = Motion.duration(Motion.QUICK_MS, reduced)
 
     LazyColumn(
         modifier = modifier.widthIn(min = 240.dp, max = 380.dp),
@@ -94,9 +49,9 @@ fun ToastHost(modifier: Modifier = Modifier) {
             val msg = messages[idx]
             Box(
                 Modifier.animateItem(
-                    fadeInSpec = tween(220),
-                    placementSpec = tween(260),
-                    fadeOutSpec = tween(180)
+                    fadeInSpec = tween(fadeMs),
+                    placementSpec = tween(placementMs),
+                    fadeOutSpec = tween(exitMs)
                 )
             ) {
                 ToastItem(msg, onDismiss = { ToastBus.dismiss(msg.id) })
@@ -106,12 +61,12 @@ fun ToastHost(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ToastItem(msg: ToastBus.Message, onDismiss: () -> Unit) {
+private fun ToastItem(msg: FurToastBus.Message, onDismiss: () -> Unit) {
     LaunchedEffect(msg.id) {
         // 带动作的提示停留更久（12s），给用户时间决定是否点击；不点则绝不执行动作。
         // 错误级 15s 兜底，普通提示 3s。
         val ttl = when {
-            msg.level == ToastBus.Level.ERROR -> 15_000L
+            msg.level == FurToastBus.Level.ERROR -> 15_000L
             msg.action != null -> 12_000L
             else -> 3_000L
         }
@@ -120,9 +75,9 @@ private fun ToastItem(msg: ToastBus.Message, onDismiss: () -> Unit) {
     }
 
     val (icon, tint) = when (msg.level) {
-        ToastBus.Level.INFO -> Icons.Default.Info to AccentColor()
-        ToastBus.Level.WARN -> Icons.Default.Warning to WarningColor()
-        ToastBus.Level.ERROR -> Icons.Default.Error to ErrorColor()
+        FurToastBus.Level.INFO -> Icons.Default.Info to AccentColor()
+        FurToastBus.Level.WARN -> Icons.Default.Warning to WarningColor()
+        FurToastBus.Level.ERROR -> Icons.Default.Error to ErrorColor()
     }
 
     GlassFloatingCard(
@@ -142,14 +97,16 @@ private fun ToastItem(msg: ToastBus.Message, onDismiss: () -> Unit) {
                 color = TextPrimary(),
                 modifier = Modifier.weight(1f).padding(top = 1.dp)
             )
-            if (msg.action != null && msg.actionLabel != null) {
+            val action = msg.action
+            val actionLabel = msg.actionLabel
+            if (action != null && actionLabel != null) {
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    msg.actionLabel,
+                    actionLabel,
                     fontSize = 12.sp,
                     color = AccentColor(),
                     modifier = Modifier.clickable {
-                        msg.action()
+                        action()
                         onDismiss()
                     }.padding(horizontal = 2.dp, vertical = 1.dp)
                 )

@@ -1,5 +1,12 @@
 package net.xinkong.furagent.desktop.tools
 
+import net.xinkong.furagent.shared.util.intIn
+import net.xinkong.furagent.shared.util.lower
+
+import net.xinkong.furagent.shared.util.str
+import net.xinkong.furagent.shared.util.strOr
+import net.xinkong.furagent.desktop.system.DesktopPlatform
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -7,6 +14,11 @@ import kotlinx.coroutines.withContext
 import net.xinkong.furagent.desktop.data.DesktopPaths
 import net.xinkong.furagent.desktop.system.DesktopNotifier
 import net.xinkong.furagent.desktop.system.SmtcController
+import net.xinkong.furagent.desktop.system.native.Win32Native
+import net.xinkong.furagent.desktop.system.GlobalHotkeyManager
+import net.xinkong.furagent.desktop.ui.SafeClipboard
+import net.xinkong.furagent.desktop.ui.HotkeyBus
+import com.sun.jna.platform.win32.WinReg
 import net.xinkong.furagent.shared.tools.ToolResult
 import net.xinkong.furagent.shared.util.formatFileSize
 import org.json.JSONObject
@@ -37,20 +49,21 @@ object SystemIntegrationTools {
 
     val TOOLS: List<ToolDef> = listOf(
         ToolDef(
-            "system", "系统集成",
-            "系统集成。" +
-                    "op=info 读取系统信息（OS/CPU/内存/GPU/主板/磁盘）；" +
-                    "op=volume 音量控制（action=up/down/mute，可选 step）；" +
-                    "op=media 媒体控制（action=play_pause/next/prev/stop/play，Windows 优先走 SMTC，回退键盘事件）；" +
-                    "op=media_info 读取当前正在播放的媒体信息（标题/艺术家/专辑/来源应用/进度/时长，仅 Windows SMTC）；" +
-                    "op=window 窗口控制（action=list/activate/minimize/maximize/close，除 list 外需 match）；" +
-                    "op=power 电源控制（action=shutdown/reboot/hibernate/sleep/logout/cancel，可选 delay_seconds）；" +
-                    "op=lock 锁屏；" +
-                    "op=notify 弹系统通知（title，content）；" +
-                    "op=clipboard_read 读剪贴板；" +
-                    "op=clipboard_write 写剪贴板（text）；" +
-                    "op=wallpaper 设置壁纸（path）。",
-            """{"type":"object","properties":{"op":{"type":"string","enum":["info","volume","media","media_info","window","power","lock","notify","clipboard_read","clipboard_write","wallpaper"]},"action":{"type":"string"},"step":{"type":"integer"},"match":{"type":"string"},"delay_seconds":{"type":"integer"},"title":{"type":"string"},"content":{"type":"string"},"text":{"type":"string"},"path":{"type":"string"}},"required":["op"]}"""
+            "system", "System",
+            "System integration (Windows/macOS/Linux)." +
+                    "op=info read system information (OS/CPU/memory/GPU/motherboard/disk); " +
+                    "op=volume volume control (action=up/down/mute, optional step); " +
+                    "op=media media control (action=play_pause/next/prev/stop/play; Windows prefers SMTC, falls back to key events); " +
+                    "op=media_info read currently playing media (title/artist/album/source app/progress/duration; Windows SMTC only); " +
+                    "op=window window control (action=list/activate/minimize/maximize/close/always_on_top/opacity; all except list require match; always_on_top uses on_top=true/false, opacity uses alpha=0..255; always-on-top/opacity use native JNA); " +
+                    "op=power power control (action=shutdown/reboot/hibernate/sleep/logout/cancel, optional delay_seconds); " +
+                    "op=lock lock the screen; " +
+                    "op=notify show a system notification (title, content); " +
+                    "op=clipboard_read read the clipboard; " +
+                    "op=clipboard_write write to the clipboard (text); " +
+                    "op=registry read-only Windows registry (action=get/list_keys/list_values, root=HKLM/HKCU/HKCR/HKU/HKCC, path=key path, name=value name; Windows only, native JNA); " +
+                    "op=hotkey system-wide global hotkeys (action=register/unregister/list; register needs combo like ctrl+alt+k, target=NEW_CHAT/SEARCH_SESSIONS/CLEAR_INPUT/OPEN_SETTINGS/TOGGLE_SIDEBAR, optional label; Windows only, native JNA).",
+            """{"type":"object","properties":{"op":{"type":"string","enum":["info","volume","media","media_info","window","power","lock","notify","clipboard_read","clipboard_write","registry","hotkey"]},"action":{"type":"string","description":"Operation-specific: window=list/activate/minimize/maximize/close/always_on_top/opacity; volume=up/down/mute; media=play_pause/play/next/prev/stop; power=shutdown/reboot/hibernate/sleep/logout/cancel(set delay_seconds); registry=get/list_keys/list_values; hotkey=register/unregister/list"},"on_top":{"type":"boolean"},"alpha":{"type":"integer"},"step":{"type":"integer"},"match":{"type":"string"},"delay_seconds":{"type":"integer"},"title":{"type":"string"},"content":{"type":"string"},"text":{"type":"string"},"path":{"type":"string"},"root":{"type":"string","enum":["HKLM","HKCU","HKCR","HKU","HKCC"]},"name":{"type":"string"},"combo":{"type":"string"},"target":{"type":"string","enum":["NEW_CHAT","SEARCH_SESSIONS","CLEAR_INPUT","OPEN_SETTINGS","TOGGLE_SIDEBAR"]},"id":{"type":"integer"}},"required":["op"]}"""
         )
     )
 
@@ -64,34 +77,175 @@ object SystemIntegrationTools {
         return doSystem(args)
     }
 
-    private val os: String get() = System.getProperty("os.name").lowercase(Locale.ROOT)
+    private val os: String get() = DesktopPlatform.nameLower
     private val isWin: Boolean get() = os.contains("win")
     private val isMac: Boolean get() = os.contains("mac")
-    private val isLinux: Boolean get() = !isWin && !isMac
 
     private suspend fun doSystem(args: JSONObject): ToolResult {
-        val op = args.optString("op", "").lowercase()
+        val op = args.str("op").lowercase()
         return when (op) {
             "info" -> systemInfo()
             "volume" -> doAudioVolume(args)
             "media" -> doMediaControl(args)
             "media_info" -> doMediaInfo()
-            "window" -> doWindowControl(args)
+            "window" -> {
+                val a = args.str("action").lowercase()
+                if (isWin && (a == "always_on_top" || a == "opacity")) windowJna(args)
+                else doWindowControl(args)
+            }
             "power" -> doPowerControl(args)
             "lock" -> doLockScreen()
             "notify" -> doNotify(args)
             "clipboard_read" -> doClipboardRead()
             "clipboard_write" -> doClipboardWrite(args)
-            "wallpaper" -> doSetWallpaper(args)
-            else -> ToolResult.fail("op 只能是 info / volume / media / media_info / window / power / lock / notify / clipboard_read / clipboard_write / wallpaper")
+            "registry" -> doRegistry(args)
+            "hotkey" -> doHotkey(args)
+            else -> ToolResult.fail("op must be info / volume / media / media_info / window / power / lock / notify / clipboard_read / clipboard_write / registry / hotkey")
+        }
+    }
+
+    // 系统级全局热键（JNA）——之前 HotkeyBus 只接窗口内按键，进程外无效。
+
+    /** 把 "ctrl+alt+k" 形式的组合键解析为 (modifiers, vk)。 */
+    private fun parseCombo(combo: String): Pair<Int, Int>? {
+        val parts = combo.lowercase().split("+").map { it.trim() }.filter { it.isNotBlank() }
+        if (parts.isEmpty()) return null
+        var mods = 0
+        var key: Int? = null
+        for (p in parts) {
+            when (p) {
+                "ctrl", "control" -> mods = mods or Win32Native.MOD_CONTROL
+                "alt" -> mods = mods or Win32Native.MOD_ALT
+                "shift" -> mods = mods or Win32Native.MOD_SHIFT
+                "win", "meta", "super" -> mods = mods or Win32Native.MOD_WIN
+                else -> {
+                    val vk = virtualKeyOf(p) ?: return null
+                    key = vk
+                }
+            }
+        }
+        val k = key ?: return null
+        return Pair(mods or Win32Native.MOD_NOREPEAT, k)
+    }
+
+    /** 常见键名 -> Win32 VK；支持单字母、数字、功能键。 */
+    private fun virtualKeyOf(name: String): Int? {
+        if (name.length == 1) {
+            val c = name[0].uppercaseChar()
+            if (c in 'A'..'Z') return c.code
+            if (c in '0'..'9') return c.code
+        }
+        return when (name) {
+            "space" -> 0x20
+            "enter", "return" -> 0x0D
+            "esc", "escape" -> 0x1B
+            "tab" -> 0x09
+            "backspace" -> 0x08
+            "up" -> 0x26
+            "down" -> 0x28
+            "left" -> 0x25
+            "right" -> 0x27
+            "f1" -> 0x70; "f2" -> 0x71; "f3" -> 0x72; "f4" -> 0x73
+            "f5" -> 0x74; "f6" -> 0x75; "f7" -> 0x76; "f8" -> 0x77
+            "f9" -> 0x78; "f10" -> 0x79; "f11" -> 0x7A; "f12" -> 0x7B
+            else -> null
+        }
+    }
+
+    private fun doHotkey(args: JSONObject): ToolResult {
+        if (!isWin) return ToolResult.fail("System-wide hotkeys are Windows-only")
+        if (!GlobalHotkeyManager.isRunning) {
+            return ToolResult.fail("Global hotkey manager is not running (JNA unavailable or init failed)")
+        }
+        return when (args.strOr("action", "list").lowercase()) {
+            "register" -> {
+                val combo = args.str("combo")
+                val (mods, vk) = parseCombo(combo)
+                    ?: return ToolResult.fail("Cannot parse combo; example: ctrl+alt+k / win+shift+s")
+                val target = args.str("target")
+                val action = try {
+                    HotkeyBus.Action.valueOf(target.uppercase())
+                } catch (_: Exception) {
+                    return ToolResult.fail("target must be NEW_CHAT / SEARCH_SESSIONS / CLEAR_INPUT / OPEN_SETTINGS / TOGGLE_SIDEBAR")
+                }
+                val label = args.str("label").ifBlank { "$combo -> $action" }
+                val id = GlobalHotkeyManager.register(mods, vk, action, label)
+                if (id > 0) ToolResult.ok("Registered global hotkey #$id: $combo -> $action (works even when FurAgent is unfocused)")
+                else ToolResult.fail("Registration failed: message loop not ready or post failed")
+            }
+            "unregister" -> {
+                val id = args.optInt("id", 0)
+                if (id <= 0) return ToolResult.fail("No valid id provided (use op=hotkey action=list)")
+                if (GlobalHotkeyManager.unregister(id)) ToolResult.ok("Unregistered hotkey #$id")
+                else ToolResult.fail("Unregister failed (post message failed)")
+            }
+            "list" -> {
+                val list = GlobalHotkeyManager.allBindings()
+                if (list.isEmpty()) ToolResult.ok("No global hotkeys registered")
+                else ToolResult.ok(
+                    "Registered ${list.size} global hotkeys:\n" +
+                        list.joinToString("\n") { "  #${it.id}  ${it.label}  -> ${it.action} (mods=${it.modifiers}, vk=${it.vk})" }
+                )
+            }
+            else -> ToolResult.fail("action must be register / unregister / list")
+        }
+    }
+
+    // 注册表只读（JNA）—— 之前因无 JNA 完全没做，列应用只能扫 .lnk。
+
+    private fun registryRoot(name: String): WinReg.HKEY? = when (name.uppercase()) {
+        "HKLM", "HKEY_LOCAL_MACHINE" -> WinReg.HKEY_LOCAL_MACHINE
+        "HKCU", "HKEY_CURRENT_USER" -> WinReg.HKEY_CURRENT_USER
+        "HKCR", "HKEY_CLASSES_ROOT" -> WinReg.HKEY_CLASSES_ROOT
+        "HKU", "HKEY_USERS" -> WinReg.HKEY_USERS
+        "HKCC", "HKEY_CURRENT_CONFIG" -> WinReg.HKEY_CURRENT_CONFIG
+        else -> null
+    }
+
+    private fun doRegistry(args: JSONObject): ToolResult {
+        if (!isWin) return ToolResult.fail("Registry access is Windows-only")
+        if (!Win32Native.isAvailable) {
+            return ToolResult.fail("JNA unavailable: ${Win32Native.lastError() ?: "unknown reason"}")
+        }
+        val action = args.strOr("action", "get").lowercase()
+        val rootName = args.strOr("root", "HKLM")
+        val root = registryRoot(rootName)
+            ?: return ToolResult.fail("root must be HKLM / HKCU / HKCR / HKU / HKCC")
+        val path = args.str("path")
+        if (path.isBlank()) return ToolResult.fail("path is required (registry key path)")
+
+        return when (action) {
+            "get" -> {
+                val name = args.str("name")
+                if (name.isBlank()) return ToolResult.fail("action=get requires name (value name)")
+                val s = Win32Native.registryGetString(root, path, name)
+                val i = if (s == null) Win32Native.registryGetInt(root, path, name) else null
+                val v = s ?: i?.toString()
+                if (v == null) ToolResult.fail("Value not found: $name at $rootName\$path")
+                else ToolResult.ok("$rootName\\$path  $name = $v")
+            }
+            "list_keys" -> {
+                val keys = Win32Native.registryGetKeys(root, path)
+                if (keys.isEmpty()) ToolResult.ok("No subkeys under $rootName\$path")
+                else ToolResult.ok("Subkeys of $rootName\$path:\n" + keys.joinToString("\n") { "  $it" })
+            }
+            "list_values" -> {
+                val values = Win32Native.registryGetValues(root, path)
+                if (values.isEmpty()) ToolResult.ok("No values under $rootName\$path")
+                else ToolResult.ok(
+                    "Values of $rootName\$path:\n" +
+                        values.entries.joinToString("\n") { "  ${it.key} = ${it.value}" }
+                )
+            }
+            else -> ToolResult.fail("action must be get / list_keys / list_values")
         }
     }
 
     // 媒体
 
     private suspend fun doMediaControl(args: JSONObject): ToolResult = withContext(Dispatchers.IO) {
-        val action = args.optString("action", "").trim().lowercase()
-        if (action.isBlank()) return@withContext ToolResult.fail("未提供 action")
+        val action = args.str("action").lowercase()
+        if (action.isBlank()) return@withContext ToolResult.fail("action is required")
 
         if (isWin && SmtcController.isAvailable()) {
             val smtcAction = when (action) {
@@ -110,9 +264,9 @@ object SystemIntegrationTools {
                         "（降级为 ${outcome.method}）"
                     } else ""
                     val statusNote = if (outcome.after.isNotBlank()) {
-                        "，当前状态：${statusText(outcome.after)}"
+                        "，当前Status: ${statusText(outcome.after)}"
                     } else ""
-                    return@withContext ToolResult.ok("已执行媒体控制（SMTC）$methodNote$statusNote")
+                    return@withContext ToolResult.ok("Media control executed (SMTC)$methodNote$statusNote")
                 }
             }
         }
@@ -122,13 +276,13 @@ object SystemIntegrationTools {
             isMac -> sendMediaKeyMac(action)
             else -> sendMediaKeyLinux(action)
         }
-        if (ok) ToolResult.ok("已执行媒体控制（键盘事件）：$action")
-        else ToolResult.fail("媒体控制失败：$action")
+        if (ok) ToolResult.ok("Media control executed (key events):$action")
+        else ToolResult.fail("Media control failed:$action")
     }
 
     private suspend fun doMediaInfo(): ToolResult = withContext(Dispatchers.IO) {
         if (!isWin) {
-            return@withContext ToolResult.fail("media_info 仅支持 Windows")
+            return@withContext ToolResult.fail("media_info is Windows-only")
         }
         if (!SmtcController.isAvailable()) {
             return@withContext ToolResult.fail(
@@ -136,30 +290,30 @@ object SystemIntegrationTools {
             )
         }
         val np = SmtcController.nowPlaying()
-            ?: return@withContext ToolResult.ok("当前没有正在播放的媒体")
+            ?: return@withContext ToolResult.ok("No media is currently playing")
 
         val sb = StringBuilder()
-        if (np.app.isNotBlank()) sb.append("来源应用：").append(np.app).append("\n")
-        if (np.status.isNotBlank()) sb.append("状态：").append(statusText(np.status)).append("\n")
-        if (np.title.isNotBlank()) sb.append("标题：").append(np.title).append("\n")
-        if (np.artist.isNotBlank()) sb.append("艺术家：").append(np.artist).append("\n")
-        if (np.album.isNotBlank()) sb.append("专辑：").append(np.album).append("\n")
+        if (np.app.isNotBlank()) sb.append("Source app: ").append(np.app).append("\n")
+        if (np.status.isNotBlank()) sb.append("Status: ").append(statusText(np.status)).append("\n")
+        if (np.title.isNotBlank()) sb.append("Title: ").append(np.title).append("\n")
+        if (np.artist.isNotBlank()) sb.append("Artist: ").append(np.artist).append("\n")
+        if (np.album.isNotBlank()) sb.append("Album: ").append(np.album).append("\n")
         if (np.durationMs > 0) {
-            sb.append("时长：").append(fmtMs(np.durationMs)).append("\n")
+            sb.append("Duration: ").append(fmtMs(np.durationMs)).append("\n")
             val pct = (np.positionMs.toDouble() / np.durationMs * 100).toInt()
-            sb.append("进度：").append(fmtMs(np.positionMs))
+            sb.append("Progress: ").append(fmtMs(np.positionMs))
                 .append("（").append(pct).append("%）\n")
         }
         ToolResult.ok(sb.toString().trim())
     }
 
     private fun statusText(raw: String): String = when (raw.lowercase()) {
-        "playing" -> "播放中"
-        "paused" -> "已暂停"
-        "stopped" -> "已停止"
-        "closed" -> "已关闭"
-        "opened" -> "已打开"
-        "changing" -> "切换中"
+        "playing" -> "playing"
+        "paused" -> "paused"
+        "stopped" -> "stopped"
+        "closed" -> "closed"
+        "opened" -> "opened"
+        "changing" -> "changing"
         else -> raw
     }
 
@@ -173,7 +327,7 @@ object SystemIntegrationTools {
         else String.format(Locale.US, "%d:%02d", m, s)
     }
 
-    private suspend fun sendMediaKeyWindows(action: String): Boolean {
+    private fun sendMediaKeyWindows(action: String): Boolean {
         val vk = when (action) {
             "play_pause", "toggle", "play" -> 0xB3
             "next" -> 0xB0
@@ -181,23 +335,8 @@ object SystemIntegrationTools {
             "stop" -> 0xB2
             else -> return false
         }
-        val script = $$"""
-            $code = @"
-            using System;
-            using System.Runtime.InteropServices;
-            public class Kbd {
-                [DllImport("user32.dll")]
-                public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-                public static void Press(byte vk) {
-                    keybd_event(vk, 0, 0, UIntPtr.Zero);
-                    keybd_event(vk, 0, 2, UIntPtr.Zero);
-                }
-            }
-"@
-            Add-Type -TypeDefinition $code
-            [Kbd]::Press($$vk)
-        """.trimIndent()
-        return runPowerShell(script, 8) != null
+        // JNA 进程内直调：不再 spawn PowerShell 现场编译 C# P/Invoke。
+        return Win32Native.isAvailable && Win32Native.keyDown(vk) && Win32Native.keyUp(vk)
     }
 
     private fun sendMediaKeyMac(action: String): Boolean {
@@ -233,50 +372,39 @@ object SystemIntegrationTools {
     // 音量
 
     private suspend fun doAudioVolume(args: JSONObject): ToolResult = withContext(Dispatchers.IO) {
-        val action = args.optString("action", "").trim().lowercase()
-        val step = args.optInt("step", 1).coerceIn(1, 50)
+        val action = args.str("action").lowercase()
+        val step = args.intIn("step", 1, 1, 50)
         when (action) {
             "up" -> {
                 val ok = sendVolumeKeys(action, step)
-                if (ok) ToolResult.ok("已调高音量 $step 档")
-                else ToolResult.fail("调高音量失败")
+                if (ok) ToolResult.ok("Volume increased by $step")
+                else ToolResult.fail("Failed to increase volume")
             }
             "down" -> {
                 val ok = sendVolumeKeys(action, step)
-                if (ok) ToolResult.ok("已调低音量 $step 档")
-                else ToolResult.fail("调低音量失败")
+                if (ok) ToolResult.ok("Volume decreased by $step")
+                else ToolResult.fail("Failed to decrease volume")
             }
             "mute" -> {
                 val ok = sendVolumeKeys(action, 1)
-                if (ok) ToolResult.ok("已切换静音")
-                else ToolResult.fail("切换静音失败")
+                if (ok) ToolResult.ok("Mute toggled")
+                else ToolResult.fail("Failed to toggle mute")
             }
-            else -> ToolResult.fail("action 只能是 up / down / mute")
+            else -> ToolResult.fail("action must be up / down / mute")
         }
     }
 
-    private suspend fun sendVolumeKeys(action: String, count: Int): Boolean {
+    private fun sendVolumeKeys(action: String, count: Int): Boolean {
         val n = count.coerceIn(1, 50)
         return when {
             isWin -> {
+                if (!Win32Native.isAvailable) return false
                 val vk = when (action) { "up" -> 0xAF; "down" -> 0xAE; "mute" -> 0xAD; else -> return false }
-                val script = $$"""
-                    $code = @"
-                    using System;
-                    using System.Runtime.InteropServices;
-                    public class Kbd {
-                        [DllImport("user32.dll")]
-                        public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-                        public static void Press(byte vk) {
-                            keybd_event(vk, 0, 0, UIntPtr.Zero);
-                            keybd_event(vk, 0, 2, UIntPtr.Zero);
-                        }
-                    }
-"@
-                    Add-Type -TypeDefinition $code
-                    1..$$n | ForEach-Object { [Kbd]::Press($$vk) }
-                """.trimIndent()
-                runPowerShell(script, 15) != null
+                repeat(n) {
+                    Win32Native.keyDown(vk)
+                    Win32Native.keyUp(vk)
+                }
+                true
             }
             isMac -> {
                 val key = when (action) { "up" -> 72; "down" -> 73; "mute" -> 74; else -> return false }
@@ -297,7 +425,11 @@ object SystemIntegrationTools {
                     else -> return false
                 }
                 val keys = List(n) { k }
-                if (runProcess(listOf("xdotool") + listOf("key") + keys, 10) != null) return true
+                if (runProcess(buildList {
+                        addAll(listOf("xdotool"))
+                        addAll(listOf("key"))
+                        addAll(keys)
+                    }, 10) != null) return true
                 runProcess(listOf("amixer", "-q", "sset", "Master", "toggle"), 5) != null
             }
         }
@@ -306,22 +438,54 @@ object SystemIntegrationTools {
     // 剪贴板
 
     private suspend fun doClipboardRead(): ToolResult = withContext(Dispatchers.IO) {
+        // 复用 SafeClipboard 已有的文本/文件/图片能力——之前工具层只读 stringFlavor，
+        // 导致剪贴板里是文件或图片时误报"剪贴板为空"，这是接线遗漏不是能力缺失。
+        val parts = mutableListOf<String>()
+
+        SafeClipboard.getText()?.takeIf { it.isNotBlank() }?.let {
+            parts.add("文本：\n$it")
+        }
+        val files = SafeClipboard.getFiles()
+        if (files.isNotEmpty()) {
+            parts.add("文件（${files.size} 个）：\n" + files.joinToString("\n") { "  $it" })
+        }
+        if (SafeClipboard.getImage() != null) {
+            parts.add("图片：剪贴板中含位图（可用 screenshot 类工具或粘贴到应用查看）")
+        }
+
+        // HTML / RTF：AWT DataFlavor 即可读，无需 JNA。
         try {
             val cb = Toolkit.getDefaultToolkit().systemClipboard
-            val text = try { cb.getData(DataFlavor.stringFlavor) as? String ?: "" }
-            catch (_: Exception) { "" }
-            if (text.isBlank()) ToolResult.ok("剪贴板为空") else ToolResult.ok("剪贴板内容：\n$text")
-        } catch (e: Exception) { ToolResult.fail("剪贴板读取失败：${e.message}") }
+            for ((flavor, label) in listOf(
+                "text/html" to "HTML",
+                "text/rtf" to "RTF",
+            )) {
+                try {
+                    val df = DataFlavor(flavor, label)
+                    if (cb.isDataFlavorAvailable(df)) {
+                        val s = when (val v = cb.getData(df)) {
+                            is java.io.InputStream -> v.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                            is String -> v
+                            else -> null
+                        }
+                        if (!s.isNullOrBlank()) parts.add("$label：\n${s.take(2000)}")
+                    }
+                } catch (_: Exception) { }
+            }
+        } catch (_: Exception) { }
+
+        if (parts.isEmpty()) ToolResult.ok("Clipboard is empty or contains only unsupported formats")
+        else ToolResult.ok("Clipboard contents:\n\n" + parts.joinToString("\n\n"))
     }
 
     private suspend fun doClipboardWrite(args: JSONObject): ToolResult = withContext(Dispatchers.IO) {
         try {
-            val text = args.optString("text", "")
-            if (text.isBlank()) return@withContext ToolResult.fail("clipboard_write 需要 text")
-            val cb = Toolkit.getDefaultToolkit().systemClipboard
-            cb.setContents(StringSelection(text), null)
-            ToolResult.ok("已写入剪贴板（${text.length} 字符）")
-        } catch (e: Exception) { ToolResult.fail("剪贴板写入失败：${e.message}") }
+            val text = args.str("text")
+            if (text.isBlank()) return@withContext ToolResult.fail("clipboard_write requires text")
+            if (!SafeClipboard.setText(text))
+                return@withContext ToolResult.fail("Failed to write clipboard (after 3 retries)")
+            ToolResult.ok("Wrote ${text.length} chars to clipboard")
+        } catch (e: Exception) { ToolResult.fail("Clipboard write failed: ${e.message}") }
     }
 
     // 锁屏 / 电源 / 通知
@@ -329,7 +493,10 @@ object SystemIntegrationTools {
     private suspend fun doLockScreen(): ToolResult = withContext(Dispatchers.IO) {
         try {
             when {
-                isWin -> ProcessBuilder("rundll32.exe", "user32.dll,LockWorkStation").start()
+                isWin -> {
+                    if (!Win32Native.lockWorkstation())
+                        return@withContext ToolResult.fail("Lock failed (JNA unavailable or rejected by OS)")
+                }
                 isMac -> ProcessBuilder("osascript", "-e",
                     "tell application \"System Events\" to keystroke \"q\" using {command down, control down}").start()
                 else -> {
@@ -338,81 +505,109 @@ object SystemIntegrationTools {
                     }
                 }
             }
-            ToolResult.ok("已锁屏")
-        } catch (e: Exception) { ToolResult.fail("锁屏失败：${e.message}") }
+            ToolResult.ok("Screen locked")
+        } catch (e: Exception) { ToolResult.fail("Lock failed: ${e.message}") }
     }
 
     private suspend fun doPowerControl(args: JSONObject): ToolResult = withContext(Dispatchers.IO) {
-        val action = args.optString("action", "").trim().lowercase()
-        val delay = args.optInt("delay_seconds", 0).coerceIn(0, 600)
+        val action = args.str("action").lowercase()
+        val delay = args.intIn("delay_seconds", 0, 0, 600)
         try {
             when (action) {
                 "shutdown" -> {
                     when {
-                        isWin -> ProcessBuilder("shutdown", "/s", "/t", delay.toString()).start()
+                        isWin -> {
+                            // 延迟关军用系统 shutdown /t（ExitWindowsEx 没有延迟参数）；
+                            // 立即关机走 JNA 以拿到真实失败结果。
+                            if (delay > 0) ProcessBuilder("shutdown", "/s", "/t", delay.toString()).start()
+                            else if (!Win32Native.shutdown(false)) return@withContext ToolResult.fail("Shutdown request denied")
+                        }
                         isMac -> ProcessBuilder("osascript", "-e",
                             "tell app \"System Events\" to shut down").start()
                         else -> ProcessBuilder("systemctl", "poweroff").start()
                     }
-                    ToolResult.ok("已排定关机（${delay}秒后）")
+                    ToolResult.ok("Shutdown scheduled in ${delay}s")
                 }
                 "reboot" -> {
                     when {
-                        isWin -> ProcessBuilder("shutdown", "/r", "/t", delay.toString()).start()
+                        isWin -> {
+                            if (delay > 0) ProcessBuilder("shutdown", "/r", "/t", delay.toString()).start()
+                            else if (!Win32Native.shutdown(true)) return@withContext ToolResult.fail("Reboot request denied")
+                        }
                         isMac -> ProcessBuilder("osascript", "-e",
                             "tell app \"System Events\" to restart").start()
                         else -> ProcessBuilder("systemctl", "reboot").start()
                     }
-                    ToolResult.ok("已排定重启（${delay}秒后）")
+                    ToolResult.ok("Reboot scheduled in ${delay}s")
                 }
                 "hibernate" -> {
                     when {
-                        isWin -> ProcessBuilder("shutdown", "/h").start()
-                        isMac -> return@withContext ToolResult.fail("macOS 不支持脚本休眠")
+                        isWin -> { if (!Win32Native.suspend(true)) return@withContext ToolResult.fail("Hibernate request denied") }
+                        isMac -> return@withContext ToolResult.fail("Scripted hibernate is unsupported on macOS")
                         else -> ProcessBuilder("systemctl", "hibernate").start()
                     }
-                    ToolResult.ok("已请求休眠")
+                    ToolResult.ok("Hibernate requested")
                 }
                 "sleep" -> {
                     when {
-                        isWin -> ProcessBuilder("rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0").start()
+                        isWin -> { if (!Win32Native.suspend(false)) return@withContext ToolResult.fail("Sleep request denied") }
                         isMac -> ProcessBuilder("pmset", "sleepnow").start()
                         else -> ProcessBuilder("systemctl", "suspend").start()
                     }
-                    ToolResult.ok("已请求睡眠")
+                    ToolResult.ok("Sleep requested")
                 }
                 "logout" -> {
                     when {
-                        isWin -> ProcessBuilder("shutdown", "/l").start()
+                        isWin -> { if (!Win32Native.logout()) return@withContext ToolResult.fail("Logout request denied") }
                         isMac -> ProcessBuilder("osascript", "-e",
                             "tell app \"System Events\" to log out").start()
                         else -> ProcessBuilder("loginctl", "terminate-user", "").start()
                     }
-                    ToolResult.ok("已请求注销")
+                    ToolResult.ok("Logout requested")
                 }
                 "cancel" -> {
-                    if (!isWin) return@withContext ToolResult.fail("仅 Windows 支持取消")
-                    ProcessBuilder("shutdown", "/a").start()
-                    ToolResult.ok("已取消排定的关机/重启")
+                    if (!isWin) return@withContext ToolResult.fail("Cancel is Windows-only")
+                    if (!Win32Native.abortShutdown()) return@withContext ToolResult.fail("Failed to cancel shutdown")
+                    ToolResult.ok("Cancelled scheduled shutdown/reboot")
                 }
-                else -> ToolResult.fail("action 只能是 shutdown / reboot / hibernate / sleep / logout / cancel")
+                else -> ToolResult.fail("action must be shutdown / reboot / hibernate / sleep / logout / cancel")
             }
-        } catch (e: Exception) { ToolResult.fail("电源操作失败：${e.message}") }
+        } catch (e: Exception) { ToolResult.fail("Power operation failed: ${e.message}") }
     }
 
-    private suspend fun doNotify(args: JSONObject): ToolResult {
-        val title = args.optString("title", "FurAgent").trim().ifBlank { "FurAgent" }
-        val content = args.optString("content", "").trim()
-        if (content.isBlank()) return ToolResult.fail("content 不能为空")
+    private fun doNotify(args: JSONObject): ToolResult {
+        val title = args.strOr("title", "FurAgent").ifBlank { "FurAgent" }
+        val content = args.str("content")
+        if (content.isBlank()) return ToolResult.fail("content is required")
         DesktopNotifier.notify(title, content)
-        return ToolResult.ok("已发送通知：$title")
+        return ToolResult.ok("Notification sent: $title")
+    }
+
+    /** 窗口置顶 / 透明度：JNA 原生，之前完全缺失的能力。 */
+    private fun windowJna(args: JSONObject): ToolResult {
+        if (!Win32Native.isAvailable) {
+            return ToolResult.fail("JNA unavailable: ${Win32Native.lastError() ?: "unknown reason"}")
+        }
+        val action = args.str("action").lowercase()
+        val match = args.str("match")
+        if (match.isBlank()) return ToolResult.fail("match is required (window title substring)")
+        val hwnd = Win32Native.findWindowByTitle(match)
+            ?: return ToolResult.fail("No visible window whose title contains '$match'")
+        val title = Win32Native.windowTitle(hwnd)
+        val ok = if (action == "always_on_top") {
+            Win32Native.setAlwaysOnTop(hwnd, args.optBoolean("on_top", true))
+        } else {
+            Win32Native.setWindowOpacity(hwnd, args.intIn("alpha", 200, 0, 255))
+        }
+        return if (ok) ToolResult.ok("Executed $action on window '$title'")
+        else ToolResult.fail("Failed to execute $action on window '$title'")
     }
 
     // 窗口控制
 
     private suspend fun doWindowControl(args: JSONObject): ToolResult = withContext(Dispatchers.IO) {
-        val action = args.optString("action", "").trim().lowercase()
-        val match = args.optString("match", "").trim()
+        val action = args.str("action").lowercase()
+        val match = args.str("match")
         when {
             isWin -> windowControlWindows(action, match)
             isMac -> windowControlMac(action, match)
@@ -420,154 +615,102 @@ object SystemIntegrationTools {
         }
     }
 
-    private suspend fun windowControlWindows(action: String, match: String): ToolResult {
+    private fun windowControlWindows(action: String, match: String): ToolResult {
+        if (!Win32Native.isAvailable) {
+            return ToolResult.fail("JNA unavailable: ${Win32Native.lastError() ?: "unknown reason"}")
+        }
         if (action == "list") {
-            val out = runPowerShell(
-                $$"Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | " +
-                        "Select-Object ProcessName,MainWindowTitle | Format-Table -AutoSize", 10
-            ) ?: return ToolResult.fail("枚举窗口失败")
-            return ToolResult.ok("当前窗口：\n$out")
+            val windows = Win32Native.listWindows()
+            if (windows.isEmpty()) return ToolResult.ok("No visible windows")
+            val sb = StringBuilder("当前窗口（${windows.size} 个）：\n")
+            windows.take(100).forEach {
+                sb.append("  ${it.title}  [${it.className}]\n")
+            }
+            if (windows.size > 100) sb.append("  ...(${windows.size - 100} more)\n")
+            return ToolResult.ok(sb.toString().trimEnd())
         }
-        if (match.isBlank()) return ToolResult.fail("除 list 外需要 match 参数")
-        val esc = match.replace("'", "''")
-        val script = when (action) {
-            "activate" -> $$"""
-                $p = Get-Process | Where-Object { $_.MainWindowTitle -like '*$$esc*' -or $_.ProcessName -like '*$$esc*' } | Select-Object -First 1
-                if ($p) {
-                    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class W { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); }'
-                    [W]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
-                    Write-Output "OK"
-                } else { Write-Output "NOTFOUND" }
-            """.trimIndent()
-            "minimize" -> $$"""
-                $p = Get-Process | Where-Object { $_.MainWindowTitle -like '*$$esc*' } | Select-Object -First 1
-                if ($p) {
-                    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class W { [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); }'
-                    [W]::ShowWindow($p.MainWindowHandle, 6) | Out-Null
-                    Write-Output "OK"
-                } else { Write-Output "NOTFOUND" }
-            """.trimIndent()
-            "maximize" -> $$"""
-                $p = Get-Process | Where-Object { $_.MainWindowTitle -like '*$$esc*' } | Select-Object -First 1
-                if ($p) {
-                    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class W { [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); }'
-                    [W]::ShowWindow($p.MainWindowHandle, 3) | Out-Null
-                    Write-Output "OK"
-                } else { Write-Output "NOTFOUND" }
-            """.trimIndent()
-            "close" -> $$"""
-                $p = Get-Process | Where-Object { $_.MainWindowTitle -like '*$$esc*' -or $_.ProcessName -like '*$$esc*' } | Select-Object -First 1
-                if ($p) { $p.CloseMainWindow() | Out-Null; Write-Output "OK" } else { Write-Output "NOTFOUND" }
-            """.trimIndent()
-            else -> return ToolResult.fail("action 不支持：$action")
+        if (match.isBlank()) return ToolResult.fail("match is required except for list")
+
+        // 用与 windowJna 相同的标题匹配，但支持更多动作。
+        val hwnd = Win32Native.findWindowByTitle(match)
+            ?: return ToolResult.fail("No visible window whose title contains '$match'")
+        val title = Win32Native.windowTitle(hwnd)
+        val ok = when (action) {
+            "activate" -> Win32Native.activateWindow(hwnd)
+            "minimize" -> Win32Native.minimizeWindow(hwnd)
+            "maximize" -> Win32Native.maximizeWindow(hwnd)
+            "close" -> Win32Native.closeWindow(hwnd)
+            else -> return ToolResult.fail("Unsupported action: $action")
         }
-        val out = runPowerShell(script, 10) ?: return ToolResult.fail("执行失败")
-        return if (out.contains("OK")) ToolResult.ok("已执行：$action $match")
-        else ToolResult.fail("未找到匹配的窗口：$match")
+        return if (ok) ToolResult.ok("Executed: $action $title")
+        else ToolResult.fail("Failed: $action $title")
     }
 
     private fun windowControlMac(action: String, match: String): ToolResult {
         if (action == "list") {
             val out = runProcess(listOf("osascript", "-e",
                 "tell application \"System Events\" to get name of every process whose background only is false"), 10)
-                ?: return ToolResult.fail("枚举失败")
-            return ToolResult.ok("当前应用：\n$out")
+                ?: return ToolResult.fail("Enumeration failed")
+            return ToolResult.ok("Current apps:\n$out")
         }
-        if (match.isBlank()) return ToolResult.fail("除 list 外需要 match 参数")
+        if (match.isBlank()) return ToolResult.fail("match is required except for list")
         val esc = match.replace("\"", "\\\"")
         val script = when (action) {
             "activate" -> "tell application \"$esc\" to activate"
             "close" -> "tell application \"$esc\" to quit"
             "minimize" -> "tell application \"$esc\" to set miniaturized of window 1 to true"
-            else -> return ToolResult.fail("macOS 不支持：$action")
+            else -> return ToolResult.fail("Unsupported on macOS: $action")
         }
         runProcess(listOf("osascript", "-e", script), 8)
-        return ToolResult.ok("已执行：$action $match")
+        return ToolResult.ok("Executed: $action $match")
     }
 
     private fun windowControlLinux(action: String, match: String): ToolResult {
         if (action == "list") {
-            val out = runProcess(listOf("wmctrl", "-l"), 8) ?: return ToolResult.fail("未安装 wmctrl")
-            return ToolResult.ok("当前窗口：\n$out")
+            val out = runProcess(listOf("wmctrl", "-l"), 8) ?: return ToolResult.fail("wmctrl is not installed")
+            return ToolResult.ok("Current windows:\n$out")
         }
-        if (match.isBlank()) return ToolResult.fail("除 list 外需要 match 参数")
+        if (match.isBlank()) return ToolResult.fail("match is required except for list")
         val cmd = when (action) {
             "activate" -> listOf("wmctrl", "-a", match)
             "close" -> listOf("wmctrl", "-c", match)
-            "minimize" -> return ToolResult.fail("wmctrl 不支持最小化")
+            "minimize" -> return ToolResult.fail("wmctrl does not support minimize")
             "maximize" -> listOf("wmctrl", "-r", match, "-b", "add,maximized_vert,maximized_horz")
-            else -> return ToolResult.fail("action 不支持：$action")
+            else -> return ToolResult.fail("Unsupported action: $action")
         }
-        runProcess(cmd, 8) ?: return ToolResult.fail("执行失败")
-        return ToolResult.ok("已执行：$action $match")
+        runProcess(cmd, 8) ?: return ToolResult.fail("Execution failed")
+        return ToolResult.ok("Executed: $action $match")
     }
 
-    // 壁纸
-
-    private suspend fun doSetWallpaper(args: JSONObject): ToolResult = withContext(Dispatchers.IO) {
-        val path = args.optString("path", "").trim()
-        if (path.isBlank()) return@withContext ToolResult.fail("未提供 path")
-        val file = File(path)
-        if (!file.exists() || !file.isFile) return@withContext ToolResult.fail("文件不存在：$path")
-        try {
-            when {
-                isWin -> {
-                    val escaped = file.absolutePath.replace("\\", "\\\\").replace("'", "''")
-                    val script = $$"""
-                        $code = @"
-                        using System;
-                        using System.Runtime.InteropServices;
-                        public class Wall {
-                            [DllImport("user32.dll", SetLastError=true)]
-                            public static extern int SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);
-                        }
-"@
-                        Add-Type -TypeDefinition $code
-                        [Wall]::SystemParametersInfo(20, 0, '$$escaped', 3)
-                    """.trimIndent()
-                    runPowerShell(script, 10)
-                }
-                isMac -> runProcess(listOf("osascript", "-e",
-                    "tell application \"System Events\" to set picture of every desktop to \"$path\""), 10)
-                else -> {
-                    if (runProcess(listOf("gsettings", "set", "org.gnome.desktop.background",
-                            "picture-uri", "file://$path"), 8) == null) {
-                        return@withContext ToolResult.fail("当前桌面环境不支持自动换壁纸")
-                    }
-                }
-            }
-            ToolResult.ok("已设置壁纸：$path")
-        } catch (e: Exception) { ToolResult.fail("设置壁纸失败：${e.message}") }
-    }
 
     // 系统信息
 
     private suspend fun systemInfo(): ToolResult = withContext(Dispatchers.IO) {
         val sb = StringBuilder()
         try {
-            sb.append("=== 系统 ===\n")
-            sb.append("操作系统：").append(System.getProperty("os.name"))
+            sb.append("=== System ===\n")
+            sb.append("OS: ").append(System.getProperty("os.name"))
                 .append(" ").append(System.getProperty("os.version"))
                 .append(" (").append(System.getProperty("os.arch")).append(")\n")
-            sb.append("用户名：").append(System.getProperty("user.name")).append("\n")
-            sb.append("主机名：").append(getHostname()).append("\n")
+            sb.append("User: ").append(System.getProperty("user.name")).append("\n")
+            sb.append("Host: ").append(getHostname()).append("\n")
 
             sb.append("\n=== CPU ===\n")
             sb.append(getCpuInfo())
 
-            sb.append("\n=== 内存 ===\n")
+            sb.append("\n=== Memory ===\n")
             sb.append(getMemoryInfo())
 
             sb.append("\n=== GPU ===\n")
             sb.append(getGpuInfo())
 
-            sb.append("\n=== 主板 ===\n")
+            sb.append("\n=== Motherboard ===\n")
             sb.append(getMotherboardInfo())
 
-            sb.append("\n=== 磁盘 ===\n")
+            sb.append("\n=== Disk ===\n")
             sb.append(getDiskInfo())
         } catch (e: Exception) {
-            sb.append("\n读取异常：${e.message}")
+            sb.append("\nRead error: ${e.message}")
         }
         ToolResult.ok(sb.toString().trim())
     }
@@ -576,22 +719,26 @@ object SystemIntegrationTools {
         java.net.InetAddress.getLocalHost().hostName
     } catch (_: Exception) { "unknown" }
 
-    private suspend fun getCpuInfo(): String {
+    private fun getCpuInfo(): String {
         val sb = StringBuilder()
         val cores = Runtime.getRuntime().availableProcessors()
-        sb.append("核心数：").append(cores).append("\n")
+        sb.append("Cores: ").append(cores).append("\n")
 
         val model = when {
-            isWin -> runPowerShell("(Get-CimInstance Win32_Processor).Name", 8)?.trim()
+            isWin -> Win32Native.registryGetString(
+                WinReg.HKEY_LOCAL_MACHINE,
+                "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                "ProcessorNameString",
+            )?.trim()
             isMac -> runProcess(listOf("sysctl", "-n", "machdep.cpu.brand_string"), 5)?.trim()
             else -> runProcess(listOf("sh", "-c",
                 "grep -m1 'model name' /proc/cpuinfo | cut -d: -f2"), 5)?.trim()
         }
-        if (!model.isNullOrBlank()) sb.append("型号：").append(model).append("\n")
+        if (!model.isNullOrBlank()) sb.append("Model: ").append(model).append("\n")
 
         val usage = getCpuUsagePercent()
         if (usage != null) {
-            sb.append("当前占用率：").append(String.format(Locale.US, "%.1f%%", usage)).append("\n")
+            sb.append("Current usage: ").append(String.format(Locale.US, "%.1f%%", usage)).append("\n")
         }
         return sb.toString()
     }
@@ -623,20 +770,20 @@ object SystemIntegrationTools {
             } catch (_: Throwable) { null }
 
             if (totalMem != null && totalMem > 0) {
-                sb.append("物理内存总量：").append(formatFileSize(totalMem)).append("\n")
+                sb.append("Total physical memory: ").append(formatFileSize(totalMem)).append("\n")
                 if (freeMem != null) {
                     val used = totalMem - freeMem
                     val pct = used * 100.0 / totalMem
-                    sb.append("已用：").append(formatFileSize(used))
+                    sb.append("Used: ").append(formatFileSize(used))
                         .append("（").append(String.format(Locale.US, "%.1f%%", pct)).append("）\n")
-                    sb.append("可用：").append(formatFileSize(freeMem)).append("\n")
+                    sb.append("Free: ").append(formatFileSize(freeMem)).append("\n")
                 }
             }
             if (committed != null && committed > 0) {
-                sb.append("已提交虚拟内存：").append(formatFileSize(committed)).append("\n")
+                sb.append("Committed virtual memory: ").append(formatFileSize(committed)).append("\n")
             }
         } catch (e: Throwable) {
-            sb.append("(读取系统内存信息失败：${e.message})\n")
+            sb.append("(Failed to read memory info: ${e.message})\n")
         }
         return sb.toString()
     }
@@ -651,23 +798,23 @@ object SystemIntegrationTools {
                         15
                     )
                     if (!out.isNullOrBlank()) sb.append(out.trim()).append("\n")
-                    else sb.append("(未获取到 GPU 信息)\n")
+                    else sb.append("(GPU info unavailable)\n")
                 }
                 isMac -> {
                     val out = runProcess(listOf("sh", "-c",
                         "system_profiler SPDisplaysDataType | grep -E 'Chipset Model|VRAM|Vendor'"), 15)
                     if (!out.isNullOrBlank()) sb.append(out.trim()).append("\n")
-                    else sb.append("(未获取到 GPU 信息)\n")
+                    else sb.append("(GPU info unavailable)\n")
                 }
                 else -> {
                     val out = runProcess(listOf("sh", "-c",
                         "lspci 2>/dev/null | grep -iE 'vga|3d|display'"), 8)
                     if (!out.isNullOrBlank()) sb.append(out.trim()).append("\n")
-                    else sb.append("(未获取到 GPU 信息)\n")
+                    else sb.append("(GPU info unavailable)\n")
                 }
             }
         } catch (e: Throwable) {
-            sb.append("(读取 GPU 信息失败：${e.message})\n")
+            sb.append("(Failed to read GPU info: ${e.message})\n")
         }
         return sb.toString()
     }
@@ -682,23 +829,23 @@ object SystemIntegrationTools {
                         10
                     )
                     if (!out.isNullOrBlank()) sb.append(out.trim()).append("\n")
-                    else sb.append("(未获取到主板信息)\n")
+                    else sb.append("(Motherboard info unavailable)\n")
                 }
                 isMac -> {
                     val out = runProcess(listOf("sh", "-c",
                         "system_profiler SPHardwareDataType | grep -E 'Model Identifier|Chip|Serial'"), 15)
                     if (!out.isNullOrBlank()) sb.append(out.trim()).append("\n")
-                    else sb.append("(未获取到主板信息)\n")
+                    else sb.append("(Motherboard info unavailable)\n")
                 }
                 else -> {
                     val out = runProcess(listOf("sh", "-c",
                         "cat /sys/devices/virtual/dmi/id/board_vendor /sys/devices/virtual/dmi/id/board_name 2>/dev/null"), 5)
                     if (!out.isNullOrBlank()) sb.append(out.trim()).append("\n")
-                    else sb.append("(未获取到主板信息)\n")
+                    else sb.append("(Motherboard info unavailable)\n")
                 }
             }
         } catch (e: Throwable) {
-            sb.append("(读取主板信息失败：${e.message})\n")
+            sb.append("(Failed to read motherboard info: ${e.message})\n")
         }
         return sb.toString()
     }
@@ -712,14 +859,14 @@ object SystemIntegrationTools {
                 val used = total - free
                 if (total > 0) {
                     sb.append(root.absolutePath)
-                        .append(" 总 ").append(formatFileSize(total))
-                        .append(" · 已用 ").append(formatFileSize(used))
-                        .append(" · 可用 ").append(formatFileSize(free))
+                        .append(" total ").append(formatFileSize(total))
+                        .append(" · used ").append(formatFileSize(used))
+                        .append(" · free ").append(formatFileSize(free))
                         .append("\n")
                 }
             }
         } catch (_: Exception) { }
-        return sb.toString().ifBlank { "(无磁盘信息)\n" }
+        return sb.toString().ifBlank { "(no disk info)\n" }
     }
 
     // PowerShell / Process 辅助

@@ -68,6 +68,52 @@ object SafeClipboard {
         return null
     }
 
+    /**
+     * 读剪贴板里的文件列表（文件管理器里 Ctrl+C 一个文件后）。
+     * 首选 javaFileListFlavor（Windows 资源管理器 / macOS Finder 都放这个），
+     * 兜底 text/uri-list（GNOME/KDE 等 Linux 文件管理器）。
+     * 返回文件的绝对路径；读不到返回空列表。
+     */
+    fun getFiles(): List<String> {
+        repeat(3) { attempt ->
+            try {
+                val cb = java.awt.Toolkit.getDefaultToolkit().systemClipboard
+                // 主路径：Java 标准文件列表 flavor
+                val fileFlavor = java.awt.datatransfer.DataFlavor.javaFileListFlavor
+                if (cb.isDataFlavorAvailable(fileFlavor)) {
+                    val data = cb.getData(fileFlavor)
+                    if (data is java.util.List<*>) {
+                        val paths = data.mapNotNull { (it as? java.io.File)?.absolutePath }
+                        if (paths.isNotEmpty()) return paths
+                    }
+                }
+                // 兜底：URI 列表文本（部分 Linux 文件管理器）
+                val uriFlavor = try {
+                    java.awt.datatransfer.DataFlavor("text/uri-list; class=java.io.InputStream", "uri-list")
+                } catch (_: Exception) { null }
+                if (uriFlavor != null && cb.isDataFlavorAvailable(uriFlavor)) {
+                    val stream = cb.getData(uriFlavor) as? java.io.InputStream
+                    if (stream != null) {
+                        val paths = stream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                            lines.map { it.trim() }
+                                .filter { it.startsWith("file://", ignoreCase = true) }
+                                .mapNotNull { runCatching { java.net.URI(it).path }.getOrNull() }
+                                .filter { it.isNotBlank() }
+                                .toList()
+                        }
+                        if (paths.isNotEmpty()) return paths
+                    }
+                }
+                return emptyList()
+            } catch (_: Throwable) {
+                if (attempt < 2) {
+                    try { Thread.sleep(60) } catch (_: InterruptedException) { }
+                }
+            }
+        }
+        return emptyList()
+    }
+
     fun getImage(): java.awt.Image? {
         repeat(3) { attempt ->
             try {

@@ -2,6 +2,7 @@ package net.xinkong.furagent.shared.util
 
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * 「等待子代理完成」工具 wait_sub_agents 的共享契约与纯算法（双端唯一真相源）。
@@ -70,18 +71,22 @@ object WaitSubAgentsContract {
         runningIds: () -> Set<String>
     ): WaitResult {
         val runningAtStart = runningIds()
-        val targets = if (onlyIds.isNotEmpty()) {
-            onlyIds.intersect(runningAtStart)
-        } else {
-            runningAtStart
-        }
+        // 指定了 ids 时，这些 id 就是目标——即使已经跑完（不在快照里）也算目标，
+        // 否则会得到"No sub-agent is running"而误导 AI 以为子代理没启动。
+        val targets = onlyIds.ifEmpty { runningAtStart }
         if (targets.isEmpty()) {
             return WaitResult(emptySet(), emptySet(), timedOut = false)
         }
+        // 调用瞬间就已不在运行快照里的指定 id：视为已完成，无需等待。
+        val alreadyDone = targets - runningAtStart
+        val pending = targets - alreadyDone
+        if (pending.isEmpty()) {
+            return WaitResult(finished = targets, stillRunning = emptySet(), timedOut = false)
+        }
 
-        val completed = withTimeoutOrNull(timeoutMs) {
-            while (runningIds().any { it in targets }) {
-                delay(POLL_INTERVAL_MS)
+        val completed = withTimeoutOrNull(timeoutMs.milliseconds) {
+            while (runningIds().any { it in pending }) {
+                delay(POLL_INTERVAL_MS.milliseconds)
             }
             true
         }
@@ -92,7 +97,7 @@ object WaitSubAgentsContract {
             runningIds().intersect(targets)
         }
         return WaitResult(
-            finished = targets - still,
+            finished = (targets - still) + alreadyDone,
             stillRunning = still,
             timedOut = completed != true
         )

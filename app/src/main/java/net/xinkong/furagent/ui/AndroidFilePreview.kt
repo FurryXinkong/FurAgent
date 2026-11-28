@@ -27,12 +27,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.skill.SkillStore
 import net.xinkong.furagent.shared.tools.ToolResult
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.util.describe
 import net.xinkong.furagent.system.notifyToast
-import net.xinkong.furagent.ui.theme.AppRadius
 import org.json.JSONObject
 import java.io.File
 
@@ -92,7 +96,7 @@ fun AndroidWebViewerPage(url: String, onBack: () -> Unit) {
             IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.back"),
+                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("common.back"),
                     modifier = Modifier.size(20.dp),
                     tint = MaterialTheme.colorScheme.onSurface
                 )
@@ -103,7 +107,7 @@ fun AndroidWebViewerPage(url: String, onBack: () -> Unit) {
                     .height(38.dp)
                     .background(
                         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        RoundedCornerShape(AppRadius.PILL)
+                        RoundedCornerShape(Radius.PILL)
                     )
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -135,7 +139,7 @@ fun AndroidWebViewerPage(url: String, onBack: () -> Unit) {
             IconButton(onClick = { webViewRef.value?.reload() }, modifier = Modifier.size(40.dp)) {
                 Icon(
                     Icons.Default.Refresh,
-                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.refresh"),
+                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("common.refresh"),
                     modifier = Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -287,8 +291,9 @@ private fun normalizeWebUrl(raw: String): String {
     return "https://$t"
 }
 
-/** 阅读器单次最多加载的行数：按行分页，不再按字节数截断（避免把一行拦腰砍断）。 */
-private const val READER_MAX_LINES = 20_000
+/** 行数上限与读取逻辑统一走 shared.util.TextFileReader（按行分页，避免拦腰截断）。 */
+private val READER_MAX_LINES: Int
+    get() = net.xinkong.furagent.shared.util.TextFileReader.MAX_LINES
 
 /**
  * 内置文本阅读器：带行号、等宽字体、可选中复制、深色主题自适应。
@@ -306,32 +311,16 @@ fun AndroidTextFileDialog(path: String, onDismiss: () -> Unit) {
     val fileName = remember(path) { File(path).name }
 
     LaunchedEffect(path) {
-        val result = withContext(Dispatchers.IO) {
-            try {
-                val acc = ArrayList<String>()
-                val copyBuf = StringBuilder()
-                var total = 0
-                File(path).useLines { seq ->
-                    val it = seq.iterator()
-                    while (it.hasNext()) {
-                        val line = it.next()
-                        total++
-                        if (acc.size < READER_MAX_LINES) {
-                            acc.add(line)
-                            copyBuf.append(line).append('\n')
-                        }
-                    }
-                }
-                Triple<List<String>, Boolean, String>(acc, total > acc.size, copyBuf.toString())
-            } catch (e: Exception) {
-                Triple(
-                    listOf("读取失败：${e.javaClass.simpleName}: ${e.message}"), false, ""
-                )
-            }
+        val result = net.xinkong.furagent.shared.util.TextFileReader.load(path)
+        if (result.error != null) {
+            lines = listOf("读取失败：${result.error}")
+            hasMore = false
+            loadedText = ""
+        } else {
+            lines = result.lines
+            hasMore = result.hasMore
+            loadedText = result.copyText
         }
-        lines = result.first
-        hasMore = result.second
-        loadedText = result.third
     }
 
     PocoAlertDialog(
@@ -350,7 +339,7 @@ fun AndroidTextFileDialog(path: String, onDismiss: () -> Unit) {
                 val c = lines
                 if (c == null) {
                     Text(
-                        net.xinkong.furagent.shared.i18n.Localization.t("ui.loading_2"),
+                        net.xinkong.furagent.shared.i18n.Localization.t("common.loading"),
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -363,9 +352,9 @@ fun AndroidTextFileDialog(path: String, onDismiss: () -> Unit) {
                 }
             }
         },
-        confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.close"),
+        confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.close"),
         onConfirm = onDismiss,
-        dismissText = net.xinkong.furagent.shared.i18n.Localization.t("ui.copy"),
+        dismissText = net.xinkong.furagent.shared.i18n.Localization.t("common.copy"),
         onDismissClick = {
             val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                     as android.content.ClipboardManager
@@ -471,13 +460,13 @@ fun AndroidPyRunDialog(path: String, onDismiss: () -> Unit) {
                     if (e is CancellationException) {
                         ensureActive()
                     }
-                    ToolResult.fail("执行异常：${e.javaClass.simpleName}: ${e.message}")
+                    ToolResult.fail("执行异常：${e.describe}")
                 }
                 result = r
                 running = false
             }
         },
-        dismissText = net.xinkong.furagent.shared.i18n.Localization.t("ui.close"),
+        dismissText = net.xinkong.furagent.shared.i18n.Localization.t("common.close"),
         onDismissClick = onDismiss
     )
 }

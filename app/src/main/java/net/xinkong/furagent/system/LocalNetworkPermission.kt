@@ -1,5 +1,7 @@
 package net.xinkong.furagent.system
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -45,7 +47,7 @@ object LocalNetworkPermission {
             // ROM 未定义该权限等情况：不阻塞，交由系统在真正访问局域网时决定
             AgentLogger.log(
                 "SYS",
-                "查询 $PERMISSION 失败：${e.javaClass.simpleName}: ${e.message}"
+                "查询 $PERMISSION 失败：${e.describe}"
             )
             true
         }
@@ -67,7 +69,7 @@ object LocalNetworkPermission {
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "请求 $PERMISSION 失败：${e.javaClass.simpleName}: ${e.message}"
+                "请求 $PERMISSION 失败：${e.describe}"
             )
             false
         }

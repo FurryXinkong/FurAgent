@@ -41,9 +41,14 @@ import net.xinkong.furagent.desktop.core.AgentRuntimeState
 import net.xinkong.furagent.desktop.core.DownloadManager
 import net.xinkong.furagent.desktop.core.TaskRuntime
 import net.xinkong.furagent.desktop.data.DesktopPaths
-import net.xinkong.furagent.desktop.ui.theme.Radius
 import net.xinkong.furagent.shared.icons.Icons
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.furDurationSpec
+import net.xinkong.furagent.shared.ui.furSpec
 import net.xinkong.furagent.shared.util.DownloadSpeedTracker
+import net.xinkong.furagent.shared.util.ToolRunStatus
+import net.xinkong.furagent.shared.util.formatDuration
 import org.json.JSONObject
 import java.awt.MouseInfo
 import java.awt.Point
@@ -298,13 +303,6 @@ private fun isMouseInHotZone(
 private fun lastOutputLine(s: String): String =
     s.lineSequence().map { it.trimEnd() }.lastOrNull { it.isNotBlank() } ?: ""
 
-/** 耗时格式化：12.3s / 1:05 */
-private fun formatElapsed(ms: Long): String {
-    val sec = ms / 1000.0
-    return if (sec < 60) "%.1fs".format(sec)
-    else "%d:%02d".format((ms / 60000).toInt(), ((ms / 1000) % 60).toInt())
-}
-
 /**
  * 卡片内容相对窗口的对齐方式。
  *
@@ -318,14 +316,6 @@ private fun formatElapsed(ms: Long): String {
  * 展开动画时窗口逐渐变大，露出的卡片内容也越来越多，
  * 视觉上就是"卡片从边缘滑出来"，内容全程不变形。
  */
-private fun contentAlignmentFor(side: DockSide): Alignment = when (side) {
-    DockSide.NONE -> Alignment.Center
-    DockSide.LEFT -> Alignment.CenterStart
-    DockSide.RIGHT -> Alignment.CenterEnd
-    DockSide.TOP -> Alignment.TopCenter
-    DockSide.BOTTOM -> Alignment.BottomCenter
-}
-
 // 主入口
 
 @Composable
@@ -351,11 +341,12 @@ private fun FloatingStatusWindowInner(visible: Boolean, onOpenMainWindow: () -> 
     val taskList by TaskRuntime.tasks.collectAsState()
     val downloads by DownloadManager.tasks.collectAsState()
     // 下载结束后任务仍留在列表里：小窗再显示 12 秒完成/失败反馈，然后自动收起。
-    // 用一个低频 tick 触发重组，否则完成后没有新事件，这行会永远挂在面板上。
+    // 用 1 秒 tick 触发重组：既驱动任务时长，也和主窗口浮条的刷新节奏一致，
+    // 避免两处「已运行」一个跳 2 秒、一个跳 1 秒。
     var tick by remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) {
         while (isActive) {
-            delay(2_000)
+            delay(1_000.milliseconds)
             tick = System.currentTimeMillis()
         }
     }
@@ -618,13 +609,17 @@ private fun ExpandedCard(
     onOpenMain: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 与主窗口浮条共用同一个「当前任务」口径：当前会话最新运行任务，
+    // 否则退回全局最新。两处不再各挑一条，时长数字才会对得上。
+    val focusedTask = TaskRuntime.primaryFor(runtimeState.currentSessionId) ?: runningTasks.lastOrNull()
+
     // 性能 不做 hover 检测（展开动画期间会与窗口动画争帧）
     val bg = CardColor()
     val borderColor by animateColorAsState(
         targetValue = if (runtimeState.isRunning) {
             AccentColor().copy(alpha = 0.55f)
         } else BorderColor(),
-        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        animationSpec = furSpec(Motion.NORMAL_MS),
         label = "cardBorder",
     )
 
@@ -694,7 +689,7 @@ private fun ExpandedCard(
                             else if (dl.status == DownloadManager.Status.FAILED) "✗"
                             else "✓"
                         } ${dl.fileName}",
-                        fontSize = 10.sp,
+                        fontSize = net.xinkong.furagent.shared.ui.FurUi.CaptionText,
                         fontWeight = FontWeight.Medium,
                         color = TextPrimary(),
                         maxLines = 1,
@@ -703,9 +698,13 @@ private fun ExpandedCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (isActive) DownloadSpeedTracker.formatSpeed(dl.speedBps)
-                            else if (dl.status == DownloadManager.Status.FAILED) net.xinkong.furagent.shared.i18n.Localization.t("ui.failed") else net.xinkong.furagent.shared.i18n.Localization.t("ui.done"),
-                        fontSize = 10.sp,
+                        text = if (isActive) buildString {
+                            // 已下载大小必须可见：即便拿不到 Content-Length，至少显示已下bytes
+                            append(net.xinkong.furagent.shared.util.formatFileSize(dl.downloadedBytes))
+                            if (dl.totalBytes > 0) append("/").append(net.xinkong.furagent.shared.util.formatFileSize(dl.totalBytes))
+                            append(" ").append(DownloadSpeedTracker.formatSpeed(dl.speedBps))
+                        } else if (dl.status == DownloadManager.Status.FAILED) net.xinkong.furagent.shared.i18n.Localization.t("ui.failed") else net.xinkong.furagent.shared.i18n.Localization.t("common.done"),
+                        fontSize = net.xinkong.furagent.shared.ui.FurUi.CaptionText,
                         fontFamily = FontFamily.Monospace,
                         color = AccentColor(),
                         maxLines = 1,
@@ -748,7 +747,7 @@ private fun ExpandedCard(
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = s.title,
-                                fontSize = 11.sp,
+                                fontSize = net.xinkong.furagent.shared.ui.Type.BodyS,
                                 fontWeight = FontWeight.Medium,
                                 color = TextPrimary(),
                                 maxLines = 1,
@@ -757,9 +756,8 @@ private fun ExpandedCard(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = if (s.currentToolName.isNotBlank()) s.currentToolName else net.xinkong.furagent.shared.i18n.Localization.t("ui.generating"),
-                                fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace,
+                                text = s.currentToolName.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.generating") },
+                                fontSize = net.xinkong.furagent.shared.ui.FurUi.CaptionText,
                                 color = if (s.currentToolName.isNotBlank()) WarningColor() else TextMuted(),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -767,8 +765,7 @@ private fun ExpandedCard(
                         }
                         Text(
                             text = sessionProgressText(s),
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontSize = net.xinkong.furagent.shared.ui.FurUi.CaptionText,
                             color = TextMuted(),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -780,7 +777,7 @@ private fun ExpandedCard(
                 if (hidden > 0) {
                     Text(
                         text = net.xinkong.furagent.shared.i18n.Localization.t("ui.p_more_conversations_running_p1", hidden),
-                        fontSize = 10.sp,
+                        fontSize = net.xinkong.furagent.shared.ui.FurUi.CaptionText,
                         color = TextMuted(),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -788,7 +785,7 @@ private fun ExpandedCard(
                     )
                 }
             } else {
-                val task = runningTasks.lastOrNull()
+                val task = focusedTask
                 if (task != null) {
                     // 任务行：正在执行什么 + 已经跑了多久
                     Row(
@@ -797,7 +794,7 @@ private fun ExpandedCard(
                     ) {
                         Text(
                             text = task.displayName,
-                            fontSize = 11.sp,
+                            fontSize = net.xinkong.furagent.shared.ui.Type.BodyS,
                             fontWeight = FontWeight.Medium,
                             color = WarningColor(),
                             maxLines = 1,
@@ -806,8 +803,8 @@ private fun ExpandedCard(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = formatElapsed(task.elapsedMs),
-                            fontSize = 10.sp,
+                            text = formatDuration(task.elapsedMs),
+                            fontSize = net.xinkong.furagent.shared.ui.FurUi.CaptionText,
                             fontFamily = FontFamily.Monospace,
                             color = TextMuted(),
                         )
@@ -819,8 +816,7 @@ private fun ExpandedCard(
                     if (line.isNotBlank()) {
                         Text(
                             text = line,
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontSize = net.xinkong.furagent.shared.ui.FurUi.CaptionText,
                             color = TextSecondary(),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -830,7 +826,7 @@ private fun ExpandedCard(
                 } else {
                     Text(
                         text = detailText(runtimeState),
-                        fontSize = 11.sp,
+                        fontSize = net.xinkong.furagent.shared.ui.Type.BodyS,
                         fontFamily = FontFamily.Monospace,
                         color = TextSecondary(),
                         maxLines = 2,
@@ -840,8 +836,8 @@ private fun ExpandedCard(
                 }
             }
 
-            if (runningTasks.isNotEmpty()) {
-                val task = runningTasks.last()
+            if (focusedTask != null) {
+                val task = focusedTask
                 val progress = task.progress
                 if (progress != null) {
                     LinearProgressIndicator(
@@ -879,7 +875,7 @@ private fun StatusDot(
         initialValue = 1f,
         targetValue = if (runtimeState.isRunning) 0.45f else 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
+            animation = furDurationSpec<Float>(Motion.SLOW_MS),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "dotAlpha",
@@ -904,14 +900,14 @@ private fun SmallButton(
     val hovered by interaction.collectIsHoveredAsState()
     val bg by animateColorAsState(
         targetValue = if (hovered) CardStrongColor() else Color.Transparent,
-        animationSpec = tween(120),
+        animationSpec = furSpec(Motion.QUICK_MS),
         label = "btnBg",
     )
 
     Box(
         Modifier
-            .size(24.dp)
-            .background(bg, RoundedCornerShape(Radius.TINY))
+            .size(32.dp)
+            .background(bg, RoundedCornerShape(Radius.SM))
             .clip(RoundedCornerShape(Radius.TINY))
             .clickable(
                 interactionSource = interaction,
@@ -936,7 +932,7 @@ private fun IndeterminateBar() {
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
+            animation = furDurationSpec<Float>(Motion.SLOW_MS),
             repeatMode = RepeatMode.Restart,
         ),
         label = "indetShift",
@@ -979,7 +975,7 @@ private fun sessionProgressText(s: AgentRuntimeState.SessionRuntime): String {
             val preview = s.streamingText.takeLast(120).replace("\n", " ").trim()
             preview.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.generating") }
         }
-        s.thinking.isNotBlank() -> s.thinking.take(80)
+        s.thinking.isNotBlank() -> ToolRunStatus.display(s.thinking).take(80)
         else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.processing")
     }
 }
@@ -993,7 +989,7 @@ private fun detailText(state: AgentRuntimeState.State): String {
             val preview = state.streamingText.takeLast(200).replace("\n", " ").trim()
             preview.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.generating") }
         }
-        state.thinking.isNotBlank() -> state.thinking.take(120)
+        state.thinking.isNotBlank() -> ToolRunStatus.display(state.thinking).take(120)
         else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.processing")
     }
 }

@@ -3,9 +3,10 @@
 )
 package net.xinkong.furagent.desktop.ui
 
-import androidx.compose.animation.*
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -18,7 +19,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toComposeImageBitmap
@@ -33,45 +33,56 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import net.xinkong.furagent.desktop.data.DesktopMessage
 import net.xinkong.furagent.desktop.data.DesktopSessionStore
-import net.xinkong.furagent.desktop.data.HistoryStore
 import net.xinkong.furagent.desktop.system.DesktopSpeechHelper
 import net.xinkong.furagent.desktop.tools.DesktopTools.SubSessionProgress
-import net.xinkong.furagent.desktop.ui.theme.Radius
-import net.xinkong.furagent.desktop.ui.theme.Shadow
+import net.xinkong.furagent.shared.balance.BalanceMonitor
+import net.xinkong.furagent.shared.data.ChatMessage
 import net.xinkong.furagent.shared.icons.Icons
-import net.xinkong.furagent.shared.tools.BackupHelper
-import net.xinkong.furagent.shared.tools.TrashHelper
-import net.xinkong.furagent.shared.ui.InlineBlocks
-import net.xinkong.furagent.shared.ui.stripInlineBlocks
+import net.xinkong.furagent.shared.ui.*
+import net.xinkong.furagent.shared.ui.Motion
 import net.xinkong.furagent.shared.util.*
-import java.awt.Desktop
 import java.io.File
 
 @Composable
 internal fun MessageItemWithMenu(
-    msg: DesktopMessage,
-    onCopy: (DesktopMessage) -> Unit,
-    onRegenerate: (DesktopMessage) -> Unit,
-    onEditAndRegenerate: (DesktopMessage) -> Unit,
-    onReExecute: (DesktopMessage) -> Unit,
-    onDelete: (DesktopMessage) -> Unit,
+    msg: ChatMessage,
+    onCopy: (ChatMessage) -> Unit,
+    onRegenerate: (ChatMessage) -> Unit,
+    onEditAndRegenerate: (ChatMessage) -> Unit,
+    onReExecute: (ChatMessage) -> Unit,
+    onContinue: (ChatMessage) -> Unit,
+    onDelete: (ChatMessage) -> Unit,
     onImageClick: (String) -> Unit,
     toolStatus: Boolean? = null,
     /** 与上一条消息同分钟时传 false：不渲染时间戳行，气泡间不再被重复时间戳撑开。 */
-    showTime: Boolean = true
+    showTime: Boolean = true,
+    /** 该消息是否处于就地编辑态：气泡原位变成编辑卡，不再弹居中大 Dialog。 */
+    editing: Boolean = false,
+    onCancelEdit: () -> Unit = {},
+    onSaveEdit: (ChatMessage, String) -> Unit = { _, _ -> }
 ) {
-    // 思考过程独立成块渲染（一层折叠），不套消息菜单
+    // 思考过程独立成块渲染（一层折叠）；仍套自定义复制菜单——
+    // 原生右键菜单被 NoNativeTextMenu 全局屏蔽，若不套菜单该类消息将完全无法复制（诉求 #8）。
     if (msg.type == "reasoning") {
-        Box(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-            ReasoningStep(msg.content)
+        CopyableWorkItem(msg = msg, onCopy = onCopy) {
+            Box(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                ReasoningStep(msg.content)
+            }
         }
+        return
+    }
+    // 就地编辑：气泡原位替换成编辑卡，点外部即取消，不遮罩、不居中、不打断上下文。
+    if (editing) {
+        InlineEditCard(
+            msg = msg,
+            onCancel = onCancelEdit,
+            onSave = { draft -> onSaveEdit(msg, draft) }
+        )
         return
     }
     var menuOpen by remember { mutableStateOf(false) }
     var menuOffset by remember { mutableStateOf(Offset.Zero) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     Box {
         Box(
@@ -92,6 +103,9 @@ internal fun MessageItemWithMenu(
             MessageRow(msg, onImageClick, toolStatus, showTime)
         }
 
+        // 菜单关闭时不要留下 1dp 锚点 Box：它带 offset 且是独立命中节点，
+        // 菜单反复开关后残留的锚点堆叠在消息区，可能吞掉那一小片区域的点击。
+        if (menuOpen) {
         Box(
             Modifier
                 .offset {
@@ -99,19 +113,19 @@ internal fun MessageItemWithMenu(
                 }
                 .size(1.dp)
         ) {
-            DropdownMenu(
+            CompactDropdownMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
                 containerColor = CardColor()
             ) {
-                DropdownMenuItem(
-                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy"), fontSize = 12.sp, color = TextPrimary()) },
+                CompactDropdownMenuItem(
+                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.copy"), fontSize = 12.sp, color = TextPrimary()) },
                     onClick = { menuOpen = false; onCopy(msg) }
                 )
 
                 // 朗读此消息（仅 assistant 的 text 消息）
                 if (msg.role == "assistant" && msg.type == "text" && msg.content.isNotBlank()) {
-                    DropdownMenuItem(
+                    CompactDropdownMenuItem(
                         text = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
@@ -128,7 +142,7 @@ internal fun MessageItemWithMenu(
                             menuOpen = false
                             val clean = cleanForSpeech(msg.content)
                             if (clean.isNotBlank()) {
-                                val ok = DesktopSpeechHelper.speak(clean)
+                                val ok = DesktopSpeechHelper.speakSmart(clean)
                                 if (ok) ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.reading_aloud"))
                                 else ToastBus.warn(net.xinkong.furagent.shared.i18n.Localization.t("ui.read_aloud_failed_not_supported_by_this_system"))
                             }
@@ -137,14 +151,14 @@ internal fun MessageItemWithMenu(
                 }
 
                 if (msg.type == "tool_call") {
-                    DropdownMenuItem(
+                    CompactDropdownMenuItem(
                         text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.re_run"), fontSize = 12.sp, color = TextPrimary()) },
                         onClick = { menuOpen = false; onReExecute(msg) }
                     )
                 }
                 // 体验优化 任意 text 类型都可编辑
                 if (msg.type == "text") {
-                    DropdownMenuItem(
+                    CompactDropdownMenuItem(
                         text = {
                             Text(
                                 if (msg.role == "user") net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_and_regenerate") else net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_this_message_content"),
@@ -154,39 +168,27 @@ internal fun MessageItemWithMenu(
                         onClick = { menuOpen = false; onEditAndRegenerate(msg) }
                     )
                 }
+                if (msg.interrupted && msg.role == "assistant" && msg.type == "text") {
+                    CompactDropdownMenuItem(
+                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.continue_generation"), fontSize = 12.sp, color = TextPrimary()) },
+                        onClick = { menuOpen = false; onContinue(msg) }
+                    )
+                }
                 if (msg.role == "assistant" && msg.type == "text") {
-                    DropdownMenuItem(
+                    CompactDropdownMenuItem(
                         text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.regenerate"), fontSize = 12.sp, color = TextPrimary()) },
                         onClick = { menuOpen = false; onRegenerate(msg) }
                     )
                 }
-                DropdownMenuItem(
-                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), fontSize = 12.sp, color = ErrorColor()) },
-                    onClick = { menuOpen = false; showDeleteConfirm = true }
+                CompactDropdownMenuItem(
+                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.delete"), fontSize = 12.sp, color = ErrorColor()) },
+                    onClick = { menuOpen = false; onDelete(msg) }
                 )
             }
         }
+        }
     }
 
-    if (showDeleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_message")) },
-            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_this_message_this_cannot_be_undone")) },
-            confirmButton = {
-                TextButton(onClick = { showDeleteConfirm = false; onDelete(msg) }) {
-                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = ErrorColor(), fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary())
-                }
-            },
-            shape = RoundedCornerShape(Radius.DIALOG),
-            containerColor = CardColor()
-        )
-    }
 }
 
 // 空状态
@@ -247,10 +249,44 @@ internal fun EmptyChatState(hasApiKey: Boolean, onOpenSettings: () -> Unit, onPr
     }
 }
 
+/**
+ * 消息就地编辑卡：替代原来的居中大 Dialog。
+ * 草稿状态按消息 id 保存，进入编辑态才创建，滚动/重组不丢；取消即丢弃。
+ */
+@Composable
+internal fun InlineEditCard(
+    msg: ChatMessage,
+    onCancel: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    DesktopInlineEditor(
+        value = msg.content,
+        onSave = onSave,
+        onCancel = onCancel,
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_message"),
+        saveLabel = net.xinkong.furagent.shared.i18n.Localization.t("ui.save_and_regenerate"),
+        draftKey = msg.id,
+        singleLine = false
+    )
+}
+
 // 消息分发
 
+/**
+ * 代码块「复制」统一反馈（诉求 #8）：SafeClipboard.setText 有 3 次重试，
+ * 但返回 Boolean 此前被忽略——剪贴板被占时静默失败。这里成功/失败都出 Toast。
+ */
+private fun copyCodeWithFeedback(code: String) {
+    val ok = SafeClipboard.setText(code)
+    if (ok) {
+        ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.copied"))
+    } else {
+        ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_failed_clipboard_busy"))
+    }
+}
+
 @Composable
-internal fun MessageRow(msg: DesktopMessage, onImageClick: (String) -> Unit, toolStatus: Boolean? = null, showTime: Boolean = true) {
+internal fun MessageRow(msg: ChatMessage, onImageClick: (String) -> Unit, toolStatus: Boolean? = null, showTime: Boolean = true) {
     when (msg.type) {
         "tool_call" -> ToolCallRow(msg, toolStatus)
         "tool_result" -> {
@@ -273,7 +309,7 @@ object SubSessionNavigator {
 }
 
 @Composable
-internal fun SubSessionCard(msg: DesktopMessage) {
+internal fun SubSessionCard(msg: ChatMessage) {
     // 解析逻辑统一走 shared SubSessionInfo
     val info = remember(msg.content) { SubSessionInfo.parse(msg.content) } ?: return
     val subId = info.id
@@ -297,7 +333,7 @@ internal fun SubSessionCard(msg: DesktopMessage) {
 
     Surface(
         color = CardColor(),
-        shape = RoundedCornerShape(Radius.MD_MINUS),
+        shape = RoundedCornerShape(Radius.SM),
         border = BorderStroke(1.dp, BorderSubtle()),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -347,7 +383,7 @@ internal fun SubSessionCard(msg: DesktopMessage) {
 
 @Composable
 internal fun TextMessageRow(
-    msg: DesktopMessage,
+    msg: ChatMessage,
     isStreaming: Boolean = false,
     onImageClick: (String) -> Unit = {},
     showTime: Boolean = true
@@ -403,7 +439,7 @@ internal fun TextMessageRow(
                                         text = stripInlineBlocks(displayContent),
                                         color = TextPrimary(),
                                         plainText = isStreaming,
-                                        onCopyCode = { code -> SafeClipboard.setText(code) }
+                                        onCopyCode = ::copyCodeWithFeedback
                                     )
                                     if (isStreaming) {
                                         Spacer(Modifier.width(4.dp))
@@ -436,7 +472,7 @@ internal fun TextMessageRow(
                                         text = stripInlineBlocks(displayContent),
                                         color = TextPrimary(),
                                         plainText = isStreaming,
-                                        onCopyCode = { code -> SafeClipboard.setText(code) }
+                                        onCopyCode = ::copyCodeWithFeedback
                                     )
                                     if (isStreaming) {
                                         Spacer(Modifier.width(4.dp))
@@ -486,26 +522,6 @@ internal fun TextMessageRow(
     }
 }
 
-// 流式输出闪烁光标
-@Composable
-private fun BlinkingCursor(color: Color) {
-    val infiniteTransition = rememberInfiniteTransition(label = "cursor")
-    val alpha by infiniteTransition.animateFloat(
-        initialValue = 0.2f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(600, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "cursorAlpha"
-    )
-    Text(
-        "▎",
-        color = color.copy(alpha = alpha),
-        fontSize = 14.sp,
-        fontWeight = FontWeight.Bold
-    )
-}
 
 // 图片展示
 
@@ -569,13 +585,14 @@ internal fun MessageImage(path: String, onClick: () -> Unit = {}) {
 
 // 工具调用气泡
 
-// 原来外层 Row 上挂 clickable { expanded = !expanded }，
-// 会拦截所有 pointer 事件，SelectionContainer 拿不到手势/键盘焦点，
-// 导致"能选中但复制不了、Ctrl+C 无效、右键菜单也失效"。
-// 现在把展开/收起改到右上角的箭头 Box 上独立可点，外层不再拦截。
+// 展开/收起用 pointerInput + detectTapGestures 挂在气泡 Row 上：
+// - detectTapGestures 只在 touch slop 内抬起才触发 onTap，拖选手势优先交给
+//   内部 SelectionContainer，因此「点任意位置展开」与「拖选文字复制」不再互斥；
+// - 不再用 clickable（它会拦截所有 pointer，导致 Ctrl+C / 右键菜单失效）；
+// - 右上角箭头仅作视觉指示，不再单独 clickable（诉求 #3，C7 注释同步）。
 
 @Composable
-internal fun ToolCallRow(msg: DesktopMessage, status: Boolean? = null) {
+internal fun ToolCallRow(msg: ChatMessage, status: Boolean? = null) {
     val shadowColor = glassShadowColor()
     var expanded by remember(msg.id) { mutableStateOf(false) }
     val collapsible = remember(msg.content) { needsCollapse(msg.content) }
@@ -587,6 +604,10 @@ internal fun ToolCallRow(msg: DesktopMessage, status: Boolean? = null) {
                     .clip(RoundedCornerShape(Radius.MD))
                     .background(CardColor())
                     .border(1.dp, ToolColor().copy(alpha = 0.3f), RoundedCornerShape(Radius.MD))
+                    // 整块可点展开/收起：slop 内抬起才触发，拖选文字仍交给 SelectionContainer。
+                    .pointerInput(msg.id) {
+                        detectTapGestures(onTap = { expanded = !expanded })
+                    }
                     .animateContentSize(
                         animationSpec = spring(
                             dampingRatio = 0.78f,
@@ -631,11 +652,9 @@ internal fun ToolCallRow(msg: DesktopMessage, status: Boolean? = null) {
                                 animationSpec = spring(dampingRatio = 0.7f, stiffness = 400f),
                                 label = "toolCallArrow"
                             )
+                            // 箭头仅作视觉指示，整块展开由外层 pointerInput 负责。
                             Box(
-                                Modifier
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(Radius.XS))
-                                    .clickable { expanded = !expanded },
+                                Modifier.size(28.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -667,7 +686,7 @@ internal fun ToolCallRow(msg: DesktopMessage, status: Boolean? = null) {
 }
 
 @Composable
-internal fun ToolResultRow(msg: DesktopMessage, onImageClick: (String) -> Unit) {
+internal fun ToolResultRow(msg: ChatMessage, onImageClick: (String) -> Unit) {
     val shadowColor = glassShadowColor()
     var expanded by remember(msg.id) { mutableStateOf(false) }
 
@@ -807,110 +826,69 @@ internal fun ToolResultRow(msg: DesktopMessage, onImageClick: (String) -> Unit) 
 // 系统提示胶囊
 
 @Composable
-internal fun SystemNoteRow(msg: DesktopMessage) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-        Box(
-            Modifier.clip(RoundedCornerShape(Radius.PILL)).background(CardStrongColor())
-                .padding(horizontal = 12.dp, vertical = 4.dp)
-        ) {
-            Text(msg.content, fontSize = 11.sp, color = TextSecondary())
-        }
-    }
+internal fun SystemNoteRow(msg: ChatMessage) {
+    net.xinkong.furagent.shared.ui.SystemNoticePill(
+        text = msg.content,
+        surfaceColor = CardStrongColor(),
+        textColor = TextSecondary(),
+        shape = RoundedCornerShape(Radius.PILL)
+    )
 }
 
 // 深度思考面板（默认折叠，可展开）
 @Composable
-internal fun ReasoningPanel(text: String) {
-    val accent = Color(0xFF7C5CFF)
-    var expanded by remember { mutableStateOf(false) }
-    val lines = remember(text) { text.count { it == '\n' } + 1 }
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(Radius.MICRO))
-                .clickable { expanded = !expanded },
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                Icons.Default.Psychology,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(14.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                net.xinkong.furagent.shared.i18n.Localization.t("ui.deep_thinking_line", lines),
-                fontSize = 11.sp,
-                color = TextMuted()
-            )
-            Spacer(Modifier.weight(1f))
-            Icon(
-                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
-                tint = TextSecondary(),
-                modifier = Modifier.size(14.dp)
-            )
-        }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(tween(200)) + fadeIn(tween(160)),
-            exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
-        ) {
-            Text(
-                text,
-                fontSize = 12.sp,
-                color = TextSecondary(),
-                modifier = Modifier.padding(start = 20.dp, top = 4.dp)
-            )
-        }
-    }
-}
+internal fun ReasoningPanel(text: String) = MessageRenderers.ReasoningPanel(
+    text = text,
+    accent = AccentColor(),
+    muted = TextMuted(),
+    bodyColor = TextSecondary(),
+    headerShape = RoundedCornerShape(Radius.MICRO)
+)
 
 // 思考状态行
 
 @Composable
-internal fun DateSeparatorChip(text: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.Center
-    ) {
-        // 与 Android 端同名组件同构：无边框全圆角胶囊
-        Surface(
-            color = CardColor().copy(alpha = 0.6f),
-            shape = RoundedCornerShape(Radius.PILL)
-        ) {
-            Text(
-                text,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                color = TextMuted(),
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp)
-            )
-        }
-    }
-}
+internal fun DateSeparatorChip(text: String) = net.xinkong.furagent.shared.ui.DateSeparatorChip(
+    text = text,
+    surfaceColor = CardColor().copy(alpha = 0.6f),
+    textColor = TextMuted(),
+    shape = RoundedCornerShape(Radius.PILL)
+)
 
 @Composable
 internal fun ThinkingBubble(text: String) {
+    // 一张卡承载两种状态：工具执行中显示「执行中 <工具名> + 主参数摘要」，否则「思考中…」。
+    // 两种状态共用同一套 Surface / 边框 / 留白，避免出现两套视觉语言。
+    val run = ToolRunStatus.parse(text)
     val infiniteTransition = rememberInfiniteTransition(label = "thinking_desktop")
     val alpha by infiniteTransition.animateFloat(
         initialValue = 0.4f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
+            animation = furDurationSpec<Float>(Motion.SLOW_MS),
             repeatMode = RepeatMode.Reverse
         ),
         label = "thinkingAlpha"
     )
+    // 秒表统一基于真实开始时间 + formatDuration，与任务浮条、工具结果同一口径。
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(run?.startedAtMs) {
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val elapsedText = if (run != null && run.startedAtMs > 0)
+        formatDuration((nowMs - run.startedAtMs).coerceAtLeast(0L)) else ""
+    // 只显示主参数摘要，不把裸 JSON（如 {"name":"document"}）铺在消息流里。
+    val detail = if (run != null) toolArgsSummary(run.args) else text
     Surface(
         color = CardColor(),
         shape = RoundedCornerShape(Radius.MD),
-        border = BorderStroke(0.5.dp, ToolColor().copy(alpha = 0.3f))
+        border = BorderStroke(0.5.dp, ToolColor().copy(alpha = 0.35f))
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // 流体渐变呼吸点：替代原来的纯色转圈，与发送按钮/滑块同一套视觉语言
                 Box(
                     Modifier
                         .size(10.dp)
@@ -920,19 +898,33 @@ internal fun ThinkingBubble(text: String) {
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    net.xinkong.furagent.shared.i18n.Localization.t("ui.thinking"),
+                    if (run != null)
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.running")
+                    else
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.thinking"),
                     fontSize = 12.sp,
                     color = TextSecondary().copy(alpha = alpha),
                     fontWeight = FontWeight.Medium
                 )
+                if (run != null) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        run.tool, fontSize = 12.sp, color = ToolColor(),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (elapsedText.isNotBlank()) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(elapsedText, fontSize = 11.sp, color = TextMuted())
+                    }
+                }
             }
-            if (text.isNotBlank()) {
+            if (detail.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text,
+                    detail,
                     fontSize = 12.sp,
                     color = TextMuted(),
-                    maxLines = 3,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -985,7 +977,7 @@ internal fun ErrorBubble(text: String, onRetry: (() -> Unit)? = null) {
                 ) {
                     Icon(
                         Icons.Default.Refresh,
-                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.retry"),
+                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("common.retry"),
                         tint = AccentColor(),
                         modifier = Modifier.size(16.dp)
                     )
@@ -995,53 +987,28 @@ internal fun ErrorBubble(text: String, onRetry: (() -> Unit)? = null) {
     }
 }
 
-@Composable
-internal fun StatusRow(text: String) {
-    // UI 统一 与 ReasoningPanel / ToolCallRow 同款卡片风格。
-    Surface(
-        color = CardColor(),
-        shape = RoundedCornerShape(Radius.MD),
-        border = BorderStroke(1.dp, ToolColor().copy(alpha = 0.3f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(12.dp),
-                strokeWidth = 2.dp,
-                color = AccentColor()
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(text, fontSize = 12.sp, color = TextSecondary())
-        }
-    }
-}
-
 // 输入区上方：新对话横幅 / 修改文件卡 · 输入区下方：token 状态栏
 
 /** 用系统默认程序打开本地文件（点击修改文件卡里的文件/路径时用）。 */
 internal fun openLocalFile(path: String) {
-    try {
-        val f = File(path)
-        if (!f.exists()) {
-            net.xinkong.furagent.desktop.system.DesktopLogger.warn("Chat", "打开文件失败，文件不存在：$path")
-            return
-        }
-        if (Desktop.isDesktopSupported() &&
-            Desktop.getDesktop().isSupported(Desktop.Action.OPEN)
-        ) {
-            Desktop.getDesktop().open(f)
-        } else {
-            ProcessBuilder("rundll32", "url.dll,FileProtocolHandler", f.absolutePath).start()
-        }
-    } catch (e: Exception) {
-        net.xinkong.furagent.desktop.system.DesktopLogger.warn("Chat", "打开文件失败：${e.message}")
+    net.xinkong.furagent.desktop.system.DesktopFileLauncher.open(path).onFailure { e ->
+        net.xinkong.furagent.desktop.system.DesktopLogger.warn("Chat", "打开文件失败：$path · ${e.message}")
+        ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.open_failed"))
+    }
+}
+
+/** 在文件管理器中定位文件所在目录（与「用默认程序打开文件」是两种操作）。 */
+internal fun revealLocalFile(path: String) {
+    net.xinkong.furagent.desktop.system.DesktopFileLauncher.reveal(path).onFailure { e ->
+        net.xinkong.furagent.desktop.system.DesktopLogger.warn("Chat", "打开所在文件夹失败：$path · ${e.message}")
+        ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.reveal_failed"))
     }
 }
 @Composable
-internal fun ModifiedFilesCard(files: List<SessionAnalytics.ModifiedFile>) {
+internal fun ModifiedFilesCard(
+    files: List<SessionAnalytics.ModifiedFile>,
+    onOpenFile: (String) -> Unit = { openLocalFile(it) }
+) {
     // 体验 默认展开路径列表（不再需要先点一下才看到文件）
     var showPaths by remember { mutableStateOf(true) }
     // 展开的路径列表在 LazyColumn 里，滚轮会被外层吃掉；
@@ -1050,13 +1017,13 @@ internal fun ModifiedFilesCard(files: List<SessionAnalytics.ModifiedFile>) {
     val fileScope = rememberCoroutineScope()
     val totalSize = remember(files) { SessionAnalytics.totalSizeBytes(files) }
     val sizeStr = when {
-        totalSize >= 1024L * 1024 -> "%.1f MB".format(totalSize / 1024.0 / 1024)
+        totalSize >= 1024L * 1024 -> net.xinkong.furagent.shared.util.formatFileSize(totalSize)
         totalSize >= 1024 -> "%.1f KB".format(totalSize / 1024.0)
         else -> "$totalSize B"
     }
     Surface(
         color = CardColor(),
-        shape = RoundedCornerShape(Radius.MD_MINUS),
+        shape = RoundedCornerShape(Radius.SM),
         border = BorderStroke(1.dp, BorderSubtle()),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -1100,7 +1067,7 @@ internal fun ModifiedFilesCard(files: List<SessionAnalytics.ModifiedFile>) {
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(Radius.MICRO))
-                                .clickable { openLocalFile(f.path) }
+                                .clickable { onOpenFile(f.path) }
                                 .padding(vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1115,8 +1082,8 @@ internal fun ModifiedFilesCard(files: List<SessionAnalytics.ModifiedFile>) {
                             Spacer(Modifier.width(8.dp))
                             val actionLabel = when (f.lastAction) {
                                 "write" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.write")
-                                "edit" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.edit")
-                                "delete" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.delete")
+                                "edit" -> net.xinkong.furagent.shared.i18n.Localization.t("common.edit")
+                                "delete" -> net.xinkong.furagent.shared.i18n.Localization.t("common.delete")
                                 "move" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.move")
                                 "download" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.download")
                                 else -> f.lastAction
@@ -1134,13 +1101,31 @@ internal fun ModifiedFilesCard(files: List<SessionAnalytics.ModifiedFile>) {
     }
 }
 
+/** 模型余额，固定在顶栏最右侧。没查过或没开开关时什么都不占。 */
+@Composable
+private fun BalanceChip() {
+    val snapshot by BalanceMonitor.state.collectAsState()
+    val text = snapshot?.text.orEmpty()
+    if (text.isBlank()) return
+    Text(
+        "余额: $text",
+        fontSize = 11.sp,
+        color = TextSecondary(),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
 // 顶部功能区：子会话进度 + 子代理/修改历史入口（带边框，固定于消息区顶部）
 
 @Composable
 internal fun ChatTopBar(
     modifier: Modifier = Modifier,
     sessionId: String? = null,
-    onOpenHistory: () -> Unit = {}
+    onOpenHistory: () -> Unit = {},
+    temperature: Double = 0.1,
+    presencePenalty: Double = 0.0,
+    frequencyPenalty: Double = 0.0,
 ) {
     var subListOpen by remember { mutableStateOf(false) }
     var promptOpen by remember { mutableStateOf(false) }
@@ -1180,14 +1165,24 @@ internal fun ChatTopBar(
                 }
                 Spacer(Modifier.width(10.dp))
             }
-            OutlinedButton(
-                onClick = { subListOpen = true },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                border = BorderStroke(1.dp, BorderSubtle()),
-                shape = RoundedCornerShape(Radius.TINY),
-                modifier = Modifier.height(26.dp)
-            ) {
-                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.sub_agents"), fontSize = 12.sp, color = TextSecondary())
+            // P2 #9：子代理列表从全局居中大 Dialog 改为贴在按钮旁的 DropdownMenu 小浮层。
+            Box {
+                OutlinedButton(
+                    onClick = { subListOpen = true },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    border = BorderStroke(1.dp, BorderSubtle()),
+                    shape = RoundedCornerShape(Radius.TINY),
+                    modifier = Modifier.height(26.dp)
+                ) {
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.sub_agents"), fontSize = 12.sp, color = TextSecondary())
+                }
+                CompactDropdownMenu(
+                    expanded = subListOpen,
+                    onDismissRequest = { subListOpen = false },
+                    modifier = Modifier.widthIn(min = 280.dp, max = 380.dp)
+                ) {
+                    SubSessionListPanel(sessionId = sessionId, onDismiss = { subListOpen = false })
+                }
             }
             Spacer(Modifier.width(6.dp))
             OutlinedButton(
@@ -1217,6 +1212,10 @@ internal fun ChatTopBar(
                 }
             }
 
+            // 云端能力配置入口（ASR/TTS/OCR）：用户指定放在「提示词」右侧。
+            Spacer(Modifier.width(6.dp))
+            CloudMediaButton()
+
             // 子会话进度 放在最右边：占剩余空间，永远不会挤掉左边的按钮
             if (progress.running) {
                 Spacer(Modifier.width(10.dp))
@@ -1243,7 +1242,7 @@ internal fun ChatTopBar(
                                     }
                                     Text(
                                         line,
-                                        fontSize = 10.5.sp,
+                                        fontSize = net.xinkong.furagent.shared.ui.FurUi.CaptionText,
                                         color = TextSecondary(),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1276,7 +1275,7 @@ internal fun ChatTopBar(
                                         if (progress.phase.isNotBlank()) append(" · ${progress.phase}")
                                         if (progress.lastTool.isNotEmpty()) append(" · ${progress.lastTool}")
                                     },
-                                    fontSize = 10.5.sp,
+                                    fontSize = net.xinkong.furagent.shared.ui.FurUi.CaptionText,
                                     color = TextSecondary(),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -1301,6 +1300,9 @@ internal fun ChatTopBar(
                     }
                 }
             }
+            // 余额固定在最右侧：不参与子会话进度的 weight 分配
+            Spacer(Modifier.width(10.dp))
+            BalanceChip()
         }
         // 唯一边框：通栏底线（基础组件 HorizontalDivider，颜色与侧边栏分隔线一致）
         HorizontalDivider(
@@ -1308,10 +1310,12 @@ internal fun ChatTopBar(
             color = BorderColor()
         )
     }
-    if (subListOpen) SubSessionListDialog(sessionId = sessionId, onDismiss = { subListOpen = false })
     if (promptOpen && sessionId != null) {
         SessionPromptDialog(
             sessionId = sessionId,
+            temperature = temperature,
+            presencePenalty = presencePenalty,
+            frequencyPenalty = frequencyPenalty,
             onDismiss = { promptOpen = false },
             onSaved = { saved -> hasPrompt = saved.isNotBlank() }
         )
@@ -1325,73 +1329,189 @@ internal fun ChatTopBar(
 @Composable
 internal fun SessionPromptDialog(
     sessionId: String,
+    temperature: Double,
+    presencePenalty: Double,
+    frequencyPenalty: Double,
     onDismiss: () -> Unit,
     onSaved: (String) -> Unit
 ) {
     var text by remember { mutableStateOf("") }
     var loaded by remember(sessionId) { mutableStateOf(false) }
+    var noTools by remember(sessionId) { mutableStateOf(false) }
+    var noMemory by remember(sessionId) { mutableStateOf(false) }
+    var temp by remember(temperature) { mutableStateOf(temperature.toFloat()) }
+    // P2 #8：惩罚范围收窄到 ±1；历史配置里超出范围的值在这里 clamp 后再交给滑块。
+    var pres by remember(presencePenalty) { mutableStateOf(presencePenalty.toFloat().coerceIn(-1f, 1f)) }
+    var freq by remember(frequencyPenalty) { mutableStateOf(frequencyPenalty.toFloat().coerceIn(-1f, 1f)) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(sessionId) {
         scope.launch(Dispatchers.IO) {
-            val sp = DesktopSessionStore.load(sessionId)?.systemPrompt ?: ""
-            text = sp
+            val session = DesktopSessionStore.load(sessionId)
+            text = session?.systemPrompt ?: ""
+            noTools = session?.toolsDisabled == true
+            noMemory = session?.memoryDisabled == true
+            // 会话覆盖优先；未设置时沿用当前模型档位默认值。
+            val s = session?.sampling
+            temp = (s?.temperature ?: temperature).toFloat()
+            pres = (s?.presencePenalty ?: presencePenalty).toFloat().coerceIn(-1f, 1f)
+            freq = (s?.frequencyPenalty ?: frequencyPenalty).toFloat().coerceIn(-1f, 1f)
             loaded = true
         }
     }
     GlassDialog(
-        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.session_prompt"),
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.session_settings"),
         onDismiss = onDismiss,
+        fullScreen = true,
         width = 560.dp,
         content = {
-            Text(
-                net.xinkong.furagent.shared.i18n.Localization.t("ui.applies_only_to_this_conversation_appended_after_the_global_2"),
-                fontSize = 12.sp,
-                color = TextSecondary(),
-                lineHeight = 18.sp
-            )
-            Spacer(Modifier.height(10.dp))
-            if (!loaded) {
-                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.loading_2"), fontSize = 12.sp, color = TextMuted())
-            } else {
-                GlassTextField(
-                    text, { text = it },
-                    placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_always_reply_concisely_in_chinese_for_code_give_the_conc"),
-                    singleLine = false, minLines = 8, maxLines = 16
+            Column {
+                Text(
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.session_prompt_hint"),
+                    fontSize = 12.sp, color = TextSecondary(), lineHeight = 18.sp
                 )
+                Spacer(Modifier.height(10.dp))
+                if (!loaded) {
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("common.loading"), fontSize = 12.sp, color = TextMuted())
+                } else {
+                    GlassTextField(
+                        text, { text = it },
+                        placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_always_reply_concisely_in_chinese_for_code_give_the_conc"),
+                        singleLine = false, minLines = 6, maxLines = 16
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = BorderSubtle())
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.sampling_params_session_hint"),
+                    fontSize = 11.sp, color = TextSecondary(), lineHeight = 16.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                DesktopSamplingSlider(
+                    label = net.xinkong.furagent.shared.i18n.Localization.t("ui.sampling_temperature"),
+                    hint = net.xinkong.furagent.shared.i18n.Localization.t("ui.lower_is_more_stable_good_for_tool_use_higher_is_more_creati"),
+                    value = temp, range = 0f..1.5f, steps = 29
+                ) { temp = it }
+                Spacer(Modifier.height(10.dp))
+                DesktopSamplingSlider(
+                    label = net.xinkong.furagent.shared.i18n.Localization.t("ui.presence_penalty"),
+                    hint = net.xinkong.furagent.shared.i18n.Localization.t("ui.positive_encourages_new_topics_negative_encourages_repetitio"),
+                    value = pres, range = -1f..1f, steps = 19
+                ) { pres = it }
+                Spacer(Modifier.height(10.dp))
+                DesktopSamplingSlider(
+                    label = net.xinkong.furagent.shared.i18n.Localization.t("ui.frequency_penalty"),
+                    hint = net.xinkong.furagent.shared.i18n.Localization.t("ui.positive_suppresses_repeated_wording_negative_encourages_it"),
+                    value = freq, range = -1f..1f, steps = 19
+                ) { freq = it }
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = BorderSubtle())
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "本会话能力",
+                    fontSize = 12.sp, color = TextSecondary(), lineHeight = 18.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                SessionCapabilityToggle(
+                    label = "禁用工具调用",
+                    hint = "开着时这一轮不提供任何工具：不能读写文件、不能执行命令、不能操作电脑，只能纯文字回答。",
+                    checked = noTools
+                ) { noTools = it }
+                Spacer(Modifier.height(10.dp))
+                SessionCapabilityToggle(
+                    label = "禁用记忆",
+                    hint = "开着时不注入长期记忆、用户画像、记忆地图、项目画像、知识库与执行路径，只保留本会话的聊天记录。",
+                    checked = noMemory
+                ) { noMemory = it }
             }
         },
         actions = {
             OutlinedButton(
-                onClick = onDismiss,
+                onClick = { EditorPageBus.close() },
                 border = BorderStroke(1.dp, BorderSubtle()),
                 shape = RoundedCornerShape(Radius.TINY)
             ) {
-                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), fontSize = 13.sp, color = TextSecondary())
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"), fontSize = 13.sp, color = TextSecondary())
             }
             OutlinedButton(
                 onClick = {
                     val trimmed = text.trim()
-                    // 同步保存：load → copy → save，避免与紧随其后的发消息 persist 竞态
+                    val sampling = net.xinkong.furagent.shared.data.SessionSampling(
+                        temperature = temp.toDouble(),
+                        presencePenalty = pres.toDouble(),
+                        frequencyPenalty = freq.toDouble()
+                    )
                     runCatching {
                         DesktopSessionStore.load(sessionId)?.let { s ->
-                            DesktopSessionStore.save(s.copy(systemPrompt = trimmed))
+                            DesktopSessionStore.save(
+                                s.copy(
+                                    systemPrompt = trimmed,
+                                    sampling = sampling,
+                                    toolsDisabled = if (noTools) true else null,
+                                    memoryDisabled = if (noMemory) true else null
+                                )
+                            )
                         }
                     }
                     onSaved(trimmed)
-                    onDismiss()
+                    EditorPageBus.close()
                 },
                 border = BorderStroke(1.dp, AccentColor().copy(alpha = 0.6f)),
                 shape = RoundedCornerShape(Radius.TINY)
             ) {
-                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save"), fontSize = 13.sp, color = AccentColor())
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("common.save"), fontSize = 13.sp, color = AccentColor())
             }
         }
     )
 }
 
-/** 子代理入口：历史子会话列表（title 以 ↳ 开头），点击切入。 */
+/**
+ * 会话级能力开关的一行：左标题+说明，右 Switch。
+ * 与采样滑块同一视觉层级，放在 SessionPromptDialog 的「本会话能力」区块里。
+ */
 @Composable
-internal fun SubSessionListDialog(sessionId: String?, onDismiss: () -> Unit) {
+private fun SessionCapabilityToggle(
+    label: String,
+    hint: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, fontSize = 13.sp, color = TextPrimary())
+            Text(hint, fontSize = 11.sp, color = TextSecondary(), lineHeight = 16.sp)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun DesktopSamplingSlider(
+    label: String, hint: String, value: Float, range: ClosedFloatingPointRange<Float>, steps: Int,
+    onChange: (Float) -> Unit
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, fontSize = 13.sp, color = TextPrimary())
+            Spacer(Modifier.weight(1f))
+            Text(String.format(java.util.Locale.US, "%.2f", value), fontSize = 13.sp, color = AccentColor())
+        }
+        Text(hint, fontSize = 11.sp, color = TextSecondary())
+        GradientSlider(value = value, onValueChange = onChange, valueRange = range, steps = steps)
+    }
+}
+
+/**
+ * 子代理入口：历史子会话列表（title 以 ↳ 开头），点击切入。
+ * P2 #9：由全局居中大 Dialog 改为上下文用量同款就地浮层内容，
+ * 尺寸由内容决定、贴近触发按钮，不铺满全屏。
+ */
+@Composable
+internal fun SubSessionListPanel(sessionId: String?, onDismiss: () -> Unit) {
     var items by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
     var ownerId by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -1407,303 +1527,101 @@ internal fun SubSessionListDialog(sessionId: String?, onDismiss: () -> Unit) {
         }
     }
 
-    GlassDialog(
-        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.sub_agents_sessions"),
-        onDismiss = onDismiss,
-        width = 560.dp,
-        actions = {
-            OutlinedButton(
-                onClick = {
-                    scope.launch(Dispatchers.IO) {
-                        val owner = ownerId
-                        if (owner != null) {
-                            DesktopSessionStore.list()
-                                .filter { it.parentId == owner }
-                                .forEach { DesktopSessionStore.delete(it.id) }
-                        }
-                        items = if (owner == null) emptyList() else DesktopSessionStore.list()
-                            .filter { it.parentId == owner }
-                            .map { it.id to it.title }
-                    }
-                },
-                border = BorderStroke(1.dp, BorderSubtle()),
-                shape = RoundedCornerShape(Radius.TINY)
-            ) {
-                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_sub_sessions"), fontSize = 12.sp, color = ErrorColor())
-            }
-        },
-        content = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                if (items.isEmpty()) {
-                    Text(
-                        net.xinkong.furagent.shared.i18n.Localization.t("ui.no_sub_sessions_yet_when_ai_needs_a_fresh_context_for_a_subt"),
-                        fontSize = 12.sp,
-                        color = TextSecondary(),
-                        modifier = Modifier.padding(vertical = 12.dp)
-                    )
-                }
-                for ((i, pair) in items.withIndex()) {
-                    val (id, title) = pair
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                SubSessionNavigator.open?.invoke(id)
-                                onDismiss()
-                            }
-                            .padding(vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(16.dp), tint = TextSecondary())
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            title,
-                            fontSize = 13.sp,
-                            color = TextPrimary(),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text("→", fontSize = 13.sp, color = TextSecondary())
-                    }
-                    if (i != items.lastIndex) GlassDivider(color = BorderSubtle())
-                }
-            }
-        }
-    )
-}
-
-@Composable
-internal fun TokenStatusBar(messages: List<DesktopMessage>) {
-    val stats = remember(messages) { SessionAnalytics.sessionStats(messages) }
-    // 真实开销：按 Agent 每轮实际请求重放（输入 = 每轮整段历史之和）
-    val cost = remember(messages) { SessionAnalytics.costStats(messages) }
-    // 修改历史入口已挪到聊天页顶部功能区（ChatTopBar）
-    Row(
-        Modifier.fillMaxWidth().padding(top = 6.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            "${stats.rounds} 轮 · ${stats.toolSteps} 步 · ${cost.requests} 次请求 · 开销 ~${fmtTok(cost.totalTokens)} tok（输入 ${fmtTok(cost.promptTokens)} / 输出 ${fmtTok(cost.completionTokens)}）",
-            fontSize = 11.sp,
-            color = TextSecondary().copy(alpha = 0.75f)
-        )
-    }
-}
-
-
-
-// 修改历史 + 一键回档（聊天页底栏入口）
-
-@Composable
-internal fun BackupHistoryDialog(onDismiss: () -> Unit) {
-    val backupDir = remember {
-        BackupHelper.backupDirFor(TrashHelper.defaultTrashDir().absolutePath)
-    }
-    var entries by remember { mutableStateOf(emptyList<BackupHelper.BackupEntry>()) }
-    var status by remember { mutableStateOf<String?>(null) }
-    var expandedIdx by remember { mutableStateOf(-1) }
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(backupDir) {
-        entries = HistoryStore.listHistory(backupDir, 200)
-    }
-
-    GlassDialog(
-        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_history"),
-        onDismiss = onDismiss,
-        width = 860.dp,
-        actions = {},
-        content = {
-            Column(Modifier.heightIn(max = 580.dp)) {
-                // 概览：多少次修改、涉及多少文件、总增删行
-                val fileCount = entries.map { it.path }.distinct().size
-                val addTotal = entries.sumOf { it.added }
-                val delTotal = entries.sumOf { it.removed }
-                Text(
-                    if (entries.isEmpty()) net.xinkong.furagent.shared.i18n.Localization.t("ui.no_change_history")
-                    else "共 ${entries.size} 次修改 · $fileCount 个文件 · +$addTotal / -$delTotal",
-                    fontSize = 12.sp,
-                    color = TextSecondary(),
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
-                if (entries.isEmpty()) {
-                    Text(
-                        net.xinkong.furagent.shared.i18n.Localization.t("ui.after_enabling_pre_write_backup_restore_every_ai_write_edit") +
-                                net.xinkong.furagent.shared.i18n.Localization.t("ui.you_can_see_what_changed_lines_and_when_and_restore_with_one"),
-                        fontSize = 12.sp,
-                        color = TextSecondary(),
-                        modifier = Modifier.padding(vertical = 12.dp)
-                    )
-                }
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    for ((i, e) in entries.withIndex()) {
-                        HistoryEntryRow(
-                            entry = e,
-                            expanded = expandedIdx == i,
-                            onToggle = { expandedIdx = if (expandedIdx == i) -1 else i },
-                            onRestore = {
-                                scope.launch(Dispatchers.IO) {
-                                    status = net.xinkong.furagent.shared.i18n.Localization.t("ui.restoring")
-                                    val bytes = HistoryStore.readBackup(e)
-                                    if (bytes == null) {
-                                        status = net.xinkong.furagent.shared.i18n.Localization.t("ui.restore_failed_backup_file_missing")
-                                        return@launch
-                                    }
-                                    try {
-                                        val target = File(e.path)
-                                        target.parentFile?.mkdirs()
-                                        target.writeBytes(bytes)
-                                        status = "已回档：${e.path}"
-                                    } catch (ex: Exception) {
-                                        status = "回档失败：${ex.message}"
-                                    }
-                                }
-                            }
-                        )
-                        if (i != entries.lastIndex) GlassDivider(color = BorderSubtle())
-                    }
-                }
-                status?.let {
-                    Text(
-                        it,
-                        fontSize = 12.sp,
-                        color = TextPrimary(),
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                }
-            }
-        }
-    )
-}
-
-/** 修改历史的一行：时间 + 文件 + 动作 + 增删行数，点击展开 patch。 */
-@Composable
-internal fun HistoryEntryRow(
-    entry: BackupHelper.BackupEntry,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    onRestore: () -> Unit
-) {
-    val actionLabel = when (entry.action) {
-        "write" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.write")
-        "append" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.append")
-        "code_edit" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.edit")
-        else -> entry.action
-    }
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+    Column(Modifier.widthIn(min = 280.dp, max = 380.dp)) {
+        // 小标题行：与上下文用量面板一致，点 × 收起。
         Row(
-            Modifier.fillMaxWidth().clickable { onToggle() },
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                DateFormats.shortDateTimeSecFormatter()
-                    .format(java.util.Date(entry.ts)),
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-                color = TextMuted()
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                File(entry.path).name,
-                fontSize = 13.sp,
-                color = TextPrimary(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.sub_agents_sessions"),
+                fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary(),
                 modifier = Modifier.weight(1f)
             )
-            if (entry.added > 0) {
-                Text(
-                    "+${entry.added}",
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = ResultColor()
-                )
-                Spacer(Modifier.width(6.dp))
-            }
-            if (entry.removed > 0) {
-                Text(
-                    "-${entry.removed}",
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = ErrorColor()
-                )
-                Spacer(Modifier.width(6.dp))
-            }
-            Text(actionLabel, fontSize = 11.sp, color = TextSecondary())
-            Spacer(Modifier.width(10.dp))
             Text(
-                net.xinkong.furagent.shared.i18n.Localization.t("ui.restore"),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = AccentColor(),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(Radius.MICRO))
-                    .clickable { onRestore() }
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                "×", fontSize = 16.sp, color = TextSecondary(),
+                modifier = Modifier.clickable { onDismiss() }
             )
         }
-        Text(
-            entry.path,
-            fontSize = 10.5.sp,
-            color = TextMuted(),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 1.dp)
-        )
-        if (expanded) {
-            if (entry.patch.isBlank()) {
+        Column(
+            Modifier
+                .heightIn(max = 320.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp)
+        ) {
+            if (items.isEmpty()) {
                 Text(
-                    net.xinkong.furagent.shared.i18n.Localization.t("ui.no_text_diff_binary_file_or_file_created_deleted"),
-                    fontSize = 11.sp,
-                    color = TextMuted(),
-                    modifier = Modifier.padding(top = 6.dp)
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.no_sub_sessions_yet_when_ai_needs_a_fresh_context_for_a_subt"),
+                    fontSize = 12.sp,
+                    color = TextSecondary(),
+                    modifier = Modifier.padding(vertical = 12.dp)
                 )
-            } else {
-                PatchView(entry.patch)
+            }
+            for ((i, pair) in items.withIndex()) {
+                val (id, title) = pair
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            SubSessionNavigator.open?.invoke(id)
+                            onDismiss()
+                        }
+                        .padding(vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(16.dp), tint = TextSecondary())
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        title,
+                        fontSize = 13.sp,
+                        color = TextPrimary(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("→", fontSize = 13.sp, color = TextSecondary())
+                }
+                if (i != items.lastIndex) GlassDivider(color = BorderSubtle())
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
+            TextButton(onClick = {
+                scope.launch(Dispatchers.IO) {
+                    val owner = ownerId
+                    if (owner != null) {
+                        DesktopSessionStore.list()
+                            .filter { it.parentId == owner }
+                            .forEach { DesktopSessionStore.delete(it.id) }
+                    }
+                    items = if (owner == null) emptyList() else DesktopSessionStore.list()
+                        .filter { it.parentId == owner }
+                        .map { it.id to it.title }
+                }
+            }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                Text(
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_sub_sessions"),
+                    fontSize = 12.sp, color = ErrorColor()
+                )
             }
         }
     }
 }
 
+// 修改历史 + 一键回档（聊天页底栏入口）
+
 /** patch 渲染：+ 绿 / - 红 / @@ 蓝 / 上下文灰。 */
 @Composable
-internal fun PatchView(patch: String) {
-    // 不截断：diff 是审计依据，用户需要看到完整改动。
-    // 之前 take(300) 会砍掉大文件的 diff 尾部。
-    val lines = remember(patch) { patch.lines() }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 6.dp)
-            .clip(RoundedCornerShape(Radius.TINY))
-            .background(CardStrongColor())
-            .padding(8.dp)
-    ) {
-        lines.forEach { line ->
-            val color = when {
-                line.startsWith("+++") || line.startsWith("---") -> TextMuted()
-                line.startsWith("@@") -> AccentColor()
-                line.startsWith("+") -> ResultColor()
-                line.startsWith("-") -> ErrorColor()
-                else -> TextSecondary()
-            }
-            Text(
-                line,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-                color = color,
-                lineHeight = 16.sp
-            )
-        }
-    }
-}
+internal fun PatchView(patch: String) = MessageRenderers.PatchView(
+    patch = patch,
+    containerColor = CardStrongColor(),
+    containerShape = RoundedCornerShape(Radius.TINY),
+    metaColor = TextMuted(),
+    accent = AccentColor(),
+    addedColor = ResultColor(),
+    removedColor = ErrorColor(),
+    bodyColor = TextSecondary(),
+    topPadding = 6.dp
+)
 
 // 输入卡片 / ChipSurface / ThinkingToggleChip / ModelQuickSelector / AttachmentThumb
 // → 已拆到 ChatInputCard.kt

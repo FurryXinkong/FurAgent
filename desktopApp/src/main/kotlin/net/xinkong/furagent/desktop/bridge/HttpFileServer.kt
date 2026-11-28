@@ -7,6 +7,9 @@ import net.xinkong.furagent.desktop.data.DesktopSettingsHolder
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.desktop.system.DesktopNotifier
 import net.xinkong.furagent.shared.util.FileNaming
+import net.xinkong.furagent.shared.util.HttpTokenAuth
+import net.xinkong.furagent.shared.util.PairGuard
+import net.xinkong.furagent.shared.util.describe
 import java.io.File
 import java.net.InetSocketAddress
 import java.util.*
@@ -53,13 +56,14 @@ object HttpFileServer {
                 s.createContext("/sync_pull") { ex -> handleSyncPull(ex) }
                 s.createContext("/sync_push") { ex -> handleSyncPush(ex) }
                 s.createContext("/sync_fingerprint") { ex -> handleSyncFingerprint(ex) }
+                s.createContext("/memory_delete") { ex -> handleMemoryDelete(ex) }
                 s.start()
                 server = s
                 port = s.address.port
                 DesktopLogger.info("HttpServer", "已启动 :$port（短码=${getShortCode()}）")
                 return port to token
             } catch (e: Exception) {
-                DesktopLogger.warn("HttpServer", "端口 $p 启动失败：${e.javaClass.simpleName}: ${e.message}")
+                DesktopLogger.warn("HttpServer", "端口 $p 启动失败：${e.describe}")
             }
         }
         DesktopLogger.error("HttpServer", "所有端口均启动失败")
@@ -103,6 +107,10 @@ object HttpFileServer {
      */
     fun getShortCode(): String = deriveShortCode(token)
 
+    /** 手机端输入的三组数字配对码。 */
+    fun getPairCode(): String =
+        net.xinkong.furagent.shared.util.HttpTokenCodec.derivePairCode(token)
+
     /**
      * 主动刷新 token。
      */
@@ -113,7 +121,7 @@ object HttpFileServer {
         } catch (e: Exception) {
             DesktopLogger.warn(
                 "HttpServer",
-                "刷新 token 写盘失败：${e.javaClass.simpleName}: ${e.message}"
+                "刷新 token 写盘失败：${e.describe}"
             )
         }
         token = newToken
@@ -141,7 +149,7 @@ object HttpFileServer {
         } catch (e: Exception) {
             DesktopLogger.warn(
                 "HttpServer",
-                "读写 token 文件失败，使用临时 token：${e.javaClass.simpleName}: ${e.message}"
+                "读写 token 文件失败，使用临时 token：${e.describe}"
             )
             UUID.randomUUID().toString().replace("-", "")
         }
@@ -160,7 +168,8 @@ object HttpFileServer {
             val body = buildString {
                 append("ok\n")
                 append("port=").append(port).append('\n')
-                append("shortCode=").append(getShortCode()).append('\n')
+                // 安全：/ping 不校验 token，若返回 shortCode 则局域网任何人可
+                // 两步（/ping 拿短码 → /pair 换 token）绕过鉴权。短码只在 UI/日志展示。
                 append("tokenLength=").append(token.length).append('\n')
                 append("receiveDir=").append(receiveDir).append('\n')
                 append("receiveDirWritable=").append(writable).append('\n')
@@ -183,6 +192,11 @@ object HttpFileServer {
                 respond(ex, 405, "method not allowed", "text/plain")
                 return
             }
+            val source = ex.remoteAddress?.toString() ?: "unknown"
+            if (!PairGuard.allowed(source)) {
+                respond(ex, 429, "too many attempts", "text/plain")
+                return
+            }
             val params = parseQuery(ex.requestURI.query ?: "")
             val code = (params["code"] ?: "").trim().uppercase()
             if (code.isBlank()) {
@@ -190,17 +204,20 @@ object HttpFileServer {
                 return
             }
             val expected = getShortCode()
-            if (expected.isBlank() || code != expected) {
+            val pairCode = net.xinkong.furagent.shared.util.HttpTokenCodec.derivePairCode(token)
+            if (expected.isBlank() || (code != expected && code != pairCode)) {
+                PairGuard.noteFailure(source)
                 DesktopLogger.warn(
                     "HttpServer",
-                    "pair 配对码错误（来自 ${ex.remoteAddress}）"
+                    "pair 配对码错误（来自 $source）"
                 )
                 respond(ex, 403, "invalid code", "text/plain")
                 return
             }
+
             respond(ex, 200, """{"token":"$token"}""", "application/json")
         } catch (e: Exception) {
-            DesktopLogger.error("HttpServer", "handlePair 异常：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.error("HttpServer", "handlePair 异常：${e.describe}")
             try { respond(ex, 500, "error: ${e.message}", "text/plain") } catch (_: Exception) { }
         } finally {
             try { ex.close() } catch (_: Exception) { }
@@ -296,7 +313,7 @@ object HttpFileServer {
                 "download 已发送：$actualPath（${formatSize(file.length())}）→ ${ex.remoteAddress}"
             )
         } catch (e: Exception) {
-            DesktopLogger.error("HttpServer", "handleDownload 异常：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.error("HttpServer", "handleDownload 异常：${e.describe}")
             try { respond(ex, 500, "error: ${e.message}", "text/plain") } catch (_: Exception) { }
         } finally {
             try { ex.close() } catch (_: Exception) { }
@@ -322,7 +339,7 @@ object HttpFileServer {
                            else sectionsArg.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
             val device = params["device"]?.takeIf { it.isNotBlank() } ?: "phone"
             val peer = BridgeServer.deviceLabelForAddress(ex.remoteAddress?.toString())
-            DesktopLogger.info(
+            DesktopLogger.debug(
                 "HttpServer",
                 "sync_pull 请求 | 来源设备=$peer | 目标角色=$device | " +
                         "sections=${if (sections.isEmpty()) "all" else sections.joinToString(",")}"
@@ -357,7 +374,7 @@ object HttpFileServer {
                 respond(ex, 400, "empty body", "text/plain"); return
             }
             val peer = BridgeServer.deviceLabelForAddress(ex.remoteAddress?.toString())
-            DesktopLogger.info(
+            DesktopLogger.debug(
                 "HttpServer",
                 "sync_push 请求 | 来源设备=$peer | ${text.length} 字符 | confirm=${!dryRun}"
             )
@@ -365,6 +382,32 @@ object HttpFileServer {
             respond(ex, 200, report.render(), "text/plain; charset=utf-8")
         } catch (e: Exception) {
             DesktopLogger.error("HttpServer", "handleSyncPush 异常：${e.message}")
+            try { respond(ex, 500, "error: ${e.message}", "text/plain") } catch (_: Exception) { }
+        } finally {
+            try { ex.close() } catch (_: Exception) { }
+        }
+    }
+
+    /** 接收对端即时删除广播：只删本地、写墓碑，不回广播（避免 ping-pong）。 */
+    private fun handleMemoryDelete(ex: HttpExchange) {
+        try {
+            if (ex.requestMethod != "POST") {
+                respond(ex, 405, "method not allowed", "text/plain"); return
+            }
+            if (!checkToken(ex)) {
+                DesktopLogger.warn("HttpServer", "memory_delete token 校验失败：${ex.remoteAddress}")
+                respond(ex, 403, "forbidden", "text/plain"); return
+            }
+            val text = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            val ids = net.xinkong.furagent.shared.memory.MemoryDeleteBroadcast.parse(text)
+            ids.forEach { net.xinkong.furagent.desktop.data.MemoryStore.remove(it) }
+            DesktopLogger.info(
+                "HttpServer",
+                "收到对端即时删除广播：${ids.size} 条 | 来源=${ex.remoteAddress}"
+            )
+            respond(ex, 200, "deleted ${ids.size}", "text/plain; charset=utf-8")
+        } catch (e: Exception) {
+            DesktopLogger.error("HttpServer", "handleMemoryDelete 异常：${e.message}")
             try { respond(ex, 500, "error: ${e.message}", "text/plain") } catch (_: Exception) { }
         } finally {
             try { ex.close() } catch (_: Exception) { }
@@ -408,10 +451,20 @@ object HttpFileServer {
             val receiveDir = DesktopSettingsHolder.current.receiveDir
 
             val targetDir: File = if (dirParam.isNotBlank()) {
+                // 与 AndroidHttpFileServer 对齐：过滤盘符/冒号，防止 dir=C:\Windows
+                // 经 File(parent, child) 忽略父目录而写到任意绝对路径。
                 val safeDir = dirParam.replace("\\", "/").split("/")
-                    .filter { it.isNotBlank() && it != "." && it != ".." }
+                    .filter { it.isNotBlank() && it != "." && it != ".." && !it.contains(":") }
                     .joinToString(File.separator)
-                File(receiveDir, safeDir)
+                val candidate = File(receiveDir, safeDir)
+                // 最终以 canonicalPath 兜底校验，确保仍落在 receiveDir 之内。
+                val recvCanonical = File(receiveDir).canonicalPath
+                val candidateCanonical = candidate.canonicalPath
+                if (candidateCanonical != recvCanonical && !candidateCanonical.startsWith(recvCanonical + File.separator)) {
+                    DesktopLogger.warn("HttpServer", "upload dir 越界已拦截：dir=$dirParam → $candidateCanonical")
+                    respond(ex, 400, "invalid dir", "text/plain"); return
+                }
+                candidate
             } else {
                 File(receiveDir)
             }
@@ -468,7 +521,7 @@ object HttpFileServer {
                 DesktopLogger.warn(
                     "HttpServer",
                     "upload 失败：声明=$declaredLen 实际=$writtenLen 临时文件=${tmp.absolutePath} " +
-                            "${e.javaClass.simpleName}: ${e.message}"
+                            "${e.describe}"
                 )
                 try { respond(ex, 500, "upload failed: ${e.message}", "text/plain") } catch (_: Exception) { }
                 return
@@ -494,7 +547,7 @@ object HttpFileServer {
                 DesktopLogger.warn("HttpServer", "windowActivator 失败：${e.message}")
             }
         } catch (e: Exception) {
-            DesktopLogger.error("HttpServer", "handleUpload 异常：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.error("HttpServer", "handleUpload 异常：${e.describe}")
             try { respond(ex, 500, "error: ${e.message}", "text/plain") } catch (_: Exception) { }
         } finally {
             try { ex.close() } catch (_: Exception) { }
@@ -536,7 +589,7 @@ object HttpFileServer {
             )
             respond(ex, if (r.ok) 200 else 500, if (r.ok) "ok" else "delete failed: ${r.message}", "text/plain")
         } catch (e: Exception) {
-            DesktopLogger.error("HttpServer", "handleDelete 异常：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.error("HttpServer", "handleDelete 异常：${e.describe}")
             try { respond(ex, 500, "error: ${e.message}", "text/plain") } catch (_: Exception) { }
         } finally {
             try { ex.close() } catch (_: Exception) { }
@@ -547,6 +600,8 @@ object HttpFileServer {
         // token 未初始化时拒绝所有请求，
         // 避免 ?token= 空串绕过（与 AndroidHttpFileServer 对齐）。
         if (token.isBlank()) return false
+        val fromHeader = ex.requestHeaders.getFirst(HttpTokenAuth.HEADER)
+        if (!fromHeader.isNullOrBlank() && fromHeader == token) return true
         val params = parseQuery(ex.requestURI.query ?: "")
         return params["token"] == token
     }

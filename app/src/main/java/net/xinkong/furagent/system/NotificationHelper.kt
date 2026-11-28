@@ -1,5 +1,7 @@
 package net.xinkong.furagent.system
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -15,6 +17,10 @@ object NotificationHelper {
     private const val CHANNEL_ID = "furagent_tasks"
     private const val CHANNEL_NAME = "定时任务"
     private const val LIVE_NOTIFICATION_ID = 2002
+
+    /** 朗读进度通知：独立低优先级 channel（不响铃），避免与任务提醒混淆。 */
+    private const val SPEECH_CHANNEL_ID = "furagent_speech"
+    private const val SPEECH_NOTIFICATION_ID = 2004
 
     /**
      * Agent 完成通知的独立 ID。绝不能复用 LIVE_NOTIFICATION_ID：
@@ -138,7 +144,7 @@ object NotificationHelper {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "创建通知渠道失败：${e.javaClass.simpleName}: ${e.message}"
+                "创建通知渠道失败：${e.describe}"
             )
         }
     }
@@ -176,7 +182,7 @@ object NotificationHelper {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "发送任务通知失败（$appName）：${e.javaClass.simpleName}: ${e.message}"
+                "发送任务通知失败（$appName）：${e.describe}"
             )
         }
     }
@@ -202,7 +208,7 @@ object NotificationHelper {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "发送通知失败（$title）：${e.javaClass.simpleName}: ${e.message}"
+                "发送通知失败（$title）：${e.describe}"
             )
         }
     }
@@ -229,7 +235,7 @@ object NotificationHelper {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "发送工具通知失败（$title）：${e.javaClass.simpleName}: ${e.message}"
+                "发送工具通知失败（$title）：${e.describe}"
             )
         }
     }
@@ -273,7 +279,7 @@ object NotificationHelper {
                     // 兼容老版本 core 库；真的没有就降级
                     AgentLogger.log(
                         "SYS",
-                        "请求提升为实时通知失败，降级为普通持续通知：${e.javaClass.simpleName}: ${e.message}"
+                        "请求提升为实时通知失败，降级为普通持续通知：${e.describe}"
                     )
                 }
             }
@@ -286,7 +292,7 @@ object NotificationHelper {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "发送实时通知失败（$title）：${e.javaClass.simpleName}: ${e.message}"
+                "发送实时通知失败（$title）：${e.describe}"
             )
         }
     }
@@ -343,7 +349,7 @@ object NotificationHelper {
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "发送文件就绪通知失败：${e.javaClass.simpleName}: ${e.message}"
+                "发送文件就绪通知失败：${e.describe}"
             )
         }
     }
@@ -397,7 +403,7 @@ object NotificationHelper {
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "发送完成通知失败：${e.javaClass.simpleName}: ${e.message}"
+                "发送完成通知失败：${e.describe}"
             )
         }
     }
@@ -645,7 +651,7 @@ object NotificationHelper {
             if (cancelIntent != null) {
                 builder.addAction(
                     android.R.drawable.ic_menu_close_clear_cancel,
-                    net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"),
+                    net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"),
                     cancelIntent
                 )
             }
@@ -657,7 +663,7 @@ object NotificationHelper {
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "发送下载进度通知失败：${e.javaClass.simpleName}: ${e.message}"
+                "发送下载进度通知失败：${e.describe}"
             )
         }
     }
@@ -670,6 +676,66 @@ object NotificationHelper {
     fun cancelDownloadProgress(context: Context, slotId: Int = DOWNLOAD_ID_BASE) {
         try {
             NotificationManagerCompat.from(context).cancel(slotId)
+        } catch (_: Exception) { }
+    }
+
+    private fun ensureSpeechChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (mgr.getNotificationChannel(SPEECH_CHANNEL_ID) == null) {
+                val ch = NotificationChannel(
+                    SPEECH_CHANNEL_ID, "语音朗读", NotificationManager.IMPORTANCE_LOW
+                ).apply { description = "云端语音朗读进度" }
+                mgr.createNotificationChannel(ch)
+            }
+        } catch (e: Exception) {
+            AgentLogger.log("SYS", "创建朗读通知渠道失败：${e.message}")
+        }
+    }
+
+    /**
+     * 朗读进度通知（像下载进度那样常驻，可点「停止」）。
+     * @param progress 0f..1f；@param stopIntent 停止按钮的 PendingIntent
+     */
+    fun showSpeechProgress(
+        context: Context,
+        progress: Float,
+        stopIntent: PendingIntent? = null,
+        text: String = ""
+    ) {
+        try {
+            ensureSpeechChannel(context)
+            val pct = (progress * 100).toInt().coerceIn(0, 100)
+            val preview = text.trim().replace(Regex("\\s+"), " ").take(80)
+            val builder = NotificationCompat.Builder(context, SPEECH_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setContentTitle("正在朗读 · $pct%")
+                .setContentText(preview.ifBlank { "云端语音" })
+                .setSubText("$pct%")
+                .setProgress(100, pct, false)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setAutoCancel(false)
+            if (stopIntent != null) {
+                builder.addAction(
+                    android.R.drawable.ic_menu_close_clear_cancel,
+                    net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"),
+                    stopIntent
+                )
+            }
+            try {
+                NotificationManagerCompat.from(context).notify(SPEECH_NOTIFICATION_ID, builder.build())
+            } catch (_: SecurityException) { }
+        } catch (e: Exception) {
+            AgentLogger.log("SYS", "发送朗读进度通知失败：${e.message}")
+        }
+    }
+
+    fun cancelSpeechProgress(context: Context) {
+        try {
+            NotificationManagerCompat.from(context).cancel(SPEECH_NOTIFICATION_ID)
         } catch (_: Exception) { }
     }
 
@@ -712,7 +778,7 @@ object NotificationHelper {
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "发送安装通知失败：${e.javaClass.simpleName}: ${e.message}"
+                "发送安装通知失败：${e.describe}"
             )
         }
     }

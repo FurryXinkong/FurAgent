@@ -20,7 +20,7 @@ object ChatHistorySearch {
         "返回的是命中消息的片段和它的序号，不是全文——需要看完整内容时用 index 指定再取。仅限当前会话，不会翻其他会话。"
 
     fun parametersSchema(): String =
-        """{"type":"object","properties":{"query":{"type":"string","description":"关键词，空格分隔，任一命中"},"limit":{"type":"integer","description":"返回条数，默认 8，最多 30"},"role":{"type":"string","description":"可选：只查某种角色 user/assistant/tool"}}}"""
+        """{"type":"object","properties":{"query":{"type":"string","description":"Keywords, space-separated; any match counts"},"limit":{"type":"integer","description":"Number of results, default 8, max 30"},"role":{"type":"string","description":"Optional: only query one role, user/assistant/tool"}}}"""
 
     /** 一条命中结果。index 是消息在会话里的序号（0 基），供按需取全文。 */
     data class Hit(val index: Int, val role: String, val type: String, val snippet: String, val matched: Boolean)

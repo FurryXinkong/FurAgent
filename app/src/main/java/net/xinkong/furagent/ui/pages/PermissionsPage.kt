@@ -1,4 +1,6 @@
 package net.xinkong.furagent.ui.pages
+import net.xinkong.furagent.ui.PocoPageScaffold
+import net.xinkong.furagent.ui.Button
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,7 +22,7 @@ import net.xinkong.furagent.system.PermissionItem
 import net.xinkong.furagent.system.ShizukuHelper
 import net.xinkong.furagent.system.notifyToast
 import net.xinkong.furagent.ui.*
-import net.xinkong.furagent.ui.theme.AppRadius
+import net.xinkong.furagent.shared.ui.Radius
 
 /**
  * 权限管理 —— 整屏页面。
@@ -49,7 +51,7 @@ fun PermissionsPage(onBack: () -> Unit) {
     val allGranted = permissions.all { it.granted }
     ApplyBackgroundBlur(true)
 
-    Scaffold(
+    PocoPageScaffold(
         topBar = {
             PocoPageTopBar(
                 title = net.xinkong.furagent.shared.i18n.Localization.t("ui.permissions"),
@@ -58,8 +60,6 @@ fun PermissionsPage(onBack: () -> Unit) {
                 onBack = onBack
             )
         },
-        containerColor = glassPageBg(),
-        contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { padding ->
         Box(
             Modifier
@@ -122,7 +122,7 @@ fun PermissionsPage(onBack: () -> Unit) {
                             Spacer(Modifier.height(12.dp))
                             Button(
                                 onClick = { PermissionChecker.openAutoStartSettings(context) },
-                                shape = RoundedCornerShape(AppRadius.MD_MINUS),
+                                shape = RoundedCornerShape(Radius.SM),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
                                     contentColor = MaterialTheme.colorScheme.primary

@@ -1,5 +1,7 @@
 package net.xinkong.furagent.tools
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -79,9 +81,9 @@ object ImageGenTools {
                 }
                 AgentLogger.log(
                     "ERR",
-                    "生图失败：${e.javaClass.simpleName}: ${e.message}"
+                    "生图失败：${e.describe}"
                 )
-                "生图失败：${e.javaClass.simpleName}: ${e.message}"
+                "生图失败：${e.describe}"
             }
         }
     }

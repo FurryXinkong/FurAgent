@@ -1,5 +1,7 @@
 package net.xinkong.furagent.shared.tools
 
+import net.xinkong.furagent.shared.util.describe
+
 import org.json.JSONObject
 
 /**
@@ -35,7 +37,7 @@ class JsonArgs(private val raw: JSONObject) {
                 // 静默回退会让调试时无法发现非法 JSON。加日志便于排查。
                 ToolLogger.log(
                     "JsonArgs",
-                    "JSON 解析失败，已回退空对象：${e.javaClass.simpleName}: ${e.message}（长度 ${jsonStr.length}）"
+                    "JSON 解析失败，已回退空对象：${e.describe}（长度 ${jsonStr.length}）"
                 )
                 JsonArgs(JSONObject())
             }

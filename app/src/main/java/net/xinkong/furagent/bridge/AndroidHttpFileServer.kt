@@ -1,6 +1,11 @@
 package net.xinkong.furagent.bridge
 
+import net.xinkong.furagent.shared.util.describe
+import net.xinkong.furagent.shared.util.HttpTokenAuth
+import net.xinkong.furagent.shared.util.PairGuard
+
 import net.xinkong.furagent.shared.util.DateFormats
+import net.xinkong.furagent.shared.util.FileNaming
 import android.content.Context
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.shared.tools.PathResolver
@@ -64,7 +69,7 @@ object AndroidHttpFileServer {
                         } catch (e: Exception) {
                             AgentLogger.log(
                                 "BRIDGE",
-                                "HTTP accept 循环退出：${e.javaClass.simpleName}: ${e.message}"
+                                "HTTP accept 循环退出：${e.describe}"
                             )
                             break
                         }
@@ -74,7 +79,7 @@ object AndroidHttpFileServer {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "BRIDGE",
-                    "HTTP 端口 $p 启动失败，尝试下一个：${e.javaClass.simpleName}: ${e.message}"
+                    "HTTP 端口 $p 启动失败，尝试下一个：${e.describe}"
                 )
             }
         }
@@ -141,7 +146,7 @@ object AndroidHttpFileServer {
         } catch (e: Exception) {
             AgentLogger.log(
                 "BRIDGE",
-                "刷新 token 写盘失败：${e.javaClass.simpleName}: ${e.message}"
+                "刷新 token 写盘失败：${e.describe}"
             )
         }
         token = newToken
@@ -168,7 +173,7 @@ object AndroidHttpFileServer {
         } catch (e: Exception) {
             AgentLogger.log(
                 "BRIDGE",
-                "读写 token 文件失败，使用临时 token：${e.javaClass.simpleName}: ${e.message}"
+                "读写 token 文件失败，使用临时 token：${e.describe}"
             )
             UUID.randomUUID().toString().replace("-", "")
         }
@@ -189,7 +194,7 @@ object AndroidHttpFileServer {
         try {
             // 大文件上传时客户端两次写之间可能间隔较久，放宽到 5 分钟读超时。
             socket.soTimeout = 300_000
-            // 关键：关闭 Nagle 算法。投屏每帧是一个小包，Nagle 会攒包导致几十毫秒的额外延迟，
+            // 关键：关闭 Nagle 算法。文件分片传输每片是一个小包，Nagle 会攒包导致额外延迟，
             // 实时画面必须开 TCP_NODELAY 才能低延迟。
             try { socket.tcpNoDelay = true } catch (_: Exception) { }
             val input = socket.getInputStream().buffered()
@@ -218,27 +223,37 @@ object AndroidHttpFileServer {
             // /pair 端点必须在 token 校验之前处理：
             // 用短码作为凭证换真 token。
             if (method == "GET" && path == "/pair") {
+                val source = socket.remoteSocketAddress?.toString() ?: "unknown"
+                if (!PairGuard.allowed(source)) {
+                    respondText(output, 429, "too many attempts")
+                    return
+                }
                 val code = (params["code"] ?: "").trim().uppercase()
                 if (code.isBlank()) {
                     respondText(output, 400, "missing code")
                     return
                 }
                 val expected = getShortCode()
-                if (expected.isBlank() || code != expected) {
-                    AgentLogger.log(
-                        "BRIDGE",
-                        "pair 配对码错误（来自 ${socket.remoteSocketAddress}）"
-                    )
+                val pairCode = net.xinkong.furagent.shared.util.HttpTokenCodec.derivePairCode(token)
+                if (expected.isBlank() || (code != expected && code != pairCode)) {
+                    PairGuard.noteFailure(source)
+                    AgentLogger.log("BRIDGE", "pair 配对码错误（来自 $source）")
                     respondText(output, 403, "invalid code")
                     return
                 }
-                respondText(output, 200, """{"token":"$token"}""")
+                respondJson(output, 200, """{"token":"$token"}""")
+                return
+            }
+            // 与桌面端对齐：方法不允许统一 405，而不是落进 else 变 404
+            if (path == "/pair" && method != "GET") {
+                respondText(output, 405, "method not allowed")
                 return
             }
 
             // 其余端点：token 校验
             // token 为空时拒绝一切请求，避免 ?token= 空串绕过校验
-            if (token.isBlank() || params["token"] != token) {
+            val fromHeader = headers[HttpTokenAuth.HEADER.lowercase()]
+            if (token.isBlank() || (fromHeader != token && params["token"] != token)) {
                 respondText(output, 403, "forbidden")
                 return
             }
@@ -254,7 +269,7 @@ object AndroidHttpFileServer {
                     val sections = if (sectionsArg.isNullOrBlank()) emptySet()
                                    else sectionsArg.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
                     val device = params["device"]?.takeIf { it.isNotBlank() } ?: "pc"
-                    AgentLogger.log(
+                    AgentLogger.debug(
                         "SYNC",
                         "sync_pull 请求 | 来源=${socket.remoteSocketAddress} | 目标角色=$device | " +
                                 "sections=${if (sections.isEmpty()) "all" else sections.joinToString(",")}"
@@ -277,7 +292,7 @@ object AndroidHttpFileServer {
                     val dryRun = params["confirm"]?.equals("true", ignoreCase = true) != true
                     val text = readBodyText(input, headers)
                     if (text.isBlank()) { respondText(output, 400, "empty body"); return }
-                    AgentLogger.log(
+                    AgentLogger.debug(
                         "SYNC",
                         "sync_push 请求 | 来源=${socket.remoteSocketAddress} | ${text.length} 字符 | confirm=${!dryRun}"
                     )
@@ -288,21 +303,15 @@ object AndroidHttpFileServer {
                     respondText(output, 200, report.render())
                 }
 
-                "GET" if path == "/download" -> {
-                    val remoteRaw = params["path"] ?: ""
-                    val remote = resolveRemotePath(remoteRaw)
-                    val resolved = PathResolver.check(remote).resolved
-                    if (resolved == null) { respondText(output, 400, "path is empty"); return }
-                    val f = File(resolved)
-                    if (!f.exists() || !f.isFile) { respondText(output, 404, "not found"); return }
-                    respondFile(output, f)
-                }
+                "GET" if path == "/download" -> respondDownload(output, params, headOnly = false)
+                "HEAD" if path == "/download" -> respondDownload(output, params, headOnly = true)
 
                 "POST" if path == "/upload" -> {
                     val remote = params["path"] ?: ""
                     val dirParam = params["dir"] ?: ""
 
-                    val name = remote.substringAfterLast('/').substringAfterLast('\\')
+                    // 与桌面端统一走共享清洗：控制字符/非法文件名/路径片段一律拦在最底层
+                    val name = FileNaming.extractFileName(remote)
                         .ifBlank { "unnamed_${System.currentTimeMillis()}" }
 
                     val targetDir: File = run {
@@ -318,10 +327,28 @@ object AndroidHttpFileServer {
                             val candidate = File(receiveDir, safeDir)
                             File(PathResolver.check(candidate.absolutePath).resolved ?: candidate.absolutePath)
                         } else {
-                            // 相对路径：拼到 receiveDir 下
-                            val candidate = File(receiveDir, dirParam)
+                            // 相对路径同样要过滤 . / .. / 盘符：PathResolver 只做
+                            // canonicalPath 规范化、不拒绝 ..，直接拼会越权写到 receiveDir 之外。
+                            val safeDir = dirParam.replace("\\", "/").split("/")
+                                .filter { it.isNotBlank() && it != "." && it != ".." && !it.contains(":") }
+                                .joinToString(File.separator)
+                            val candidate = File(receiveDir, safeDir)
                             File(PathResolver.check(candidate.absolutePath).resolved ?: candidate.absolutePath)
                         }
+                    }
+                    // 与桌面端 HttpFileServer 对齐：canonicalPath 兜底，
+                    // 防止 receiveDir 内的符号链接等把文件写到目录之外。
+                    try {
+                        val recvCanonical = File(receiveDir).canonicalPath
+                        val dirCanonical = targetDir.canonicalPath
+                        if (dirCanonical != recvCanonical &&
+                            !dirCanonical.startsWith(recvCanonical + File.separator)) {
+                            respondText(output, 400, "invalid dir")
+                            return
+                        }
+                    } catch (e: Exception) {
+                        respondText(output, 400, "invalid dir")
+                        return
                     }
                     if (!targetDir.exists()) targetDir.mkdirs()
 
@@ -363,7 +390,7 @@ object AndroidHttpFileServer {
                     } catch (e: Exception) {
                         AgentLogger.log(
                             "BRIDGE",
-                            "upload 失败：path=$remote 声明=$len ${e.javaClass.simpleName}: ${e.message}"
+                            "upload 失败：path=$remote 声明=$len ${e.describe}"
                         )
                         respondText(output, 500, "upload failed: ${e.message}")
                         return
@@ -376,7 +403,7 @@ object AndroidHttpFileServer {
                     } catch (e: Exception) {
                         AgentLogger.log(
                             "BRIDGE",
-                            "文件接收回调异常（${target.absolutePath}）：${e.javaClass.simpleName}: ${e.message}"
+                            "文件接收回调异常（${target.absolutePath}）：${e.describe}"
                         )
                     }
                 }
@@ -400,12 +427,26 @@ object AndroidHttpFileServer {
                     respondText(output, if (r.ok) 200 else 500, if (r.ok) "ok" else "delete failed: ${r.message}")
                 }
 
+                // 接收对端即时删除广播：只删本地、写墓碑，不回广播（避免 ping-pong）。
+                "POST" if path == net.xinkong.furagent.shared.memory.MemoryDeleteBroadcast.PATH -> {
+                    val ctx = appContext
+                    if (ctx == null) { respondText(output, 500, "no context"); return }
+                    val text = readBodyText(input, headers)
+                    val ids = net.xinkong.furagent.shared.memory.MemoryDeleteBroadcast.parse(text)
+                    ids.forEach { net.xinkong.furagent.data.MemoryStore.remove(ctx, it) }
+                    AgentLogger.log(
+                        "SYNC",
+                        "收到对端即时删除广播：${ids.size} 条 | 来源=${socket.remoteSocketAddress}"
+                    )
+                    respondText(output, 200, "deleted ${ids.size}")
+                }
+
                 else -> respondText(output, 404, "not found")
             }
         } catch (e: Exception) {
             AgentLogger.log(
                 "BRIDGE",
-                "HTTP 请求处理异常：$method $url - ${e.javaClass.simpleName}: ${e.message}"
+                "HTTP 请求处理异常：$method $url - ${e.describe}"
             )
         } finally {
             try { socket.close() } catch (_: Exception) { }
@@ -477,7 +518,7 @@ object AndroidHttpFileServer {
         }
     }
 
-    private fun respondText(out: OutputStream, code: Int, body: String) {
+    private fun respondText(out: OutputStream, code: Int, body: String, contentType: String = "text/plain; charset=utf-8") {
         val bytes = body.toByteArray(Charsets.UTF_8)
         val statusText = when (code) {
             200 -> "OK"
@@ -489,14 +530,27 @@ object AndroidHttpFileServer {
             else -> "OK"
         }
         out.write("HTTP/1.1 $code $statusText\r\n".toByteArray())
-        out.write("Content-Type: text/plain; charset=utf-8\r\n".toByteArray())
+        out.write("Content-Type: $contentType\r\n".toByteArray())
         out.write("Content-Length: ${bytes.size}\r\n".toByteArray())
         out.write("Connection: close\r\n\r\n".toByteArray())
         out.write(bytes)
         out.flush()
     }
 
-    private fun respondFile(out: OutputStream, f: File) {
+    private fun respondJson(out: OutputStream, code: Int, body: String) =
+        respondText(out, code, body, "application/json; charset=utf-8")
+
+    private fun respondDownload(out: OutputStream, params: Map<String, String>, headOnly: Boolean) {
+        val remoteRaw = params["path"] ?: ""
+        val remote = resolveRemotePath(remoteRaw)
+        val resolved = PathResolver.check(remote).resolved
+        if (resolved == null) { respondText(out, 400, "path is empty"); return }
+        val f = File(resolved)
+        if (!f.exists() || !f.isFile) { respondText(out, 404, "not found"); return }
+        respondFile(out, f, headOnly = headOnly)
+    }
+
+    private fun respondFile(out: OutputStream, f: File, headOnly: Boolean = false) {
         out.write("HTTP/1.1 200 OK\r\n".toByteArray())
         out.write("Content-Type: application/octet-stream\r\n".toByteArray())
         out.write(
@@ -505,7 +559,7 @@ object AndroidHttpFileServer {
         )
         out.write("Content-Length: ${f.length()}\r\n".toByteArray())
         out.write("Connection: close\r\n\r\n".toByteArray())
-        f.inputStream().use { it.copyTo(out, 128 * 1024) }
+        if (!headOnly) f.inputStream().use { it.copyTo(out, 128 * 1024) }
         out.flush()
     }
 

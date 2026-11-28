@@ -2,6 +2,7 @@ package net.xinkong.furagent.shared.profile
 
 import net.xinkong.furagent.shared.knowledge.KnowledgeIndex
 import net.xinkong.furagent.shared.util.JsonFile
+import net.xinkong.furagent.shared.util.LlmOutput
 import net.xinkong.furagent.shared.util.LlmOneShot
 import net.xinkong.furagent.shared.util.OneShotConfig
 import org.json.JSONArray
@@ -11,21 +12,20 @@ import java.io.File
 /**
  * 用户画像（稳定层）。
  *
- * 为什么在「记忆 + 日记 + 知识库」之外还要这一层：
- *   那三层解决的是「查得到」——用户问起时能翻出相关条目。
+ * 为什么在「记忆 + 知识库」之外还要这一层：
+ *   那两层解决的是「查得到」——用户问起时能翻出相关条目。
  *   但它们都是**碎片**，而且要靠检索命中才有用。用户说「你还记得我吗」时，
  *   检索可能一条都命中不了，因为这句话里没有任何可检索的实词。
  *   真正让人觉得「它懂我」的是一份常驻的、每轮都在场的「关于你」：
  *   怎么称呼、做什么的、习惯用什么工具、讨厌什么沟通方式。
  *
- * 做法：把长期记忆与近期日记蒸馏成一份 800 字以内的画像，存 profile.md，
+ * 做法：把长期记忆与导入资料蒸馏成一份画像，存 profile.md，
  * 每轮注入 system prompt。蒸馏用压缩模型（便宜），并做节流：
  *   - 素材没变不重跑；
- *   - 距上次刷新不足 6 小时不重跑；
+ *   - 素材变了立即重算，让清理过的来源尽快从画像里消失；
  *   - 失败保留旧画像（画像宁旧勿缺，缺了整层能力就没了）。
  *
- * 与 [net.xinkong.furagent.shared.util.DiaryStore] 的关系：日记是过程流水，
- * 画像只保留其中**跨天仍然成立**的部分，其余留在日记里按需检索。
+ * 工作日记是按天流水，只通过 kb_search(scope=diary) 按需检索，不参与画像蒸馏。
  */
 object UserProfile {
 
@@ -44,19 +44,15 @@ object UserProfile {
     private const val QUOTA_SESSION = 30
     private const val QUOTA_PROJECT = 40
     private const val QUOTA_LOG = 40
-    private const val MAX_DIARY_DAYS = 7
     private const val MAX_KB_DOCS = 20
     private const val KB_DOC_HEAD = 200
     private const val MAX_SOURCE_REFS = 120
 
-    /** 自动刷新最小间隔：6 小时。太频繁会把额度烧在没有意义的重复归纳上。 */
-    const val MIN_INTERVAL_MS = 6 * 60 * 60 * 1000L
-
     const val HEADER = "[About the User · Stable Profile]"
     const val FOOTER =
-        "(This profile is auto-derived from long-term memory and work diary to help understand the user's background; if it conflicts with what the user says now, the user's latest statement wins.)"
+        "(This profile is auto-derived from long-term memory and imported documents to help understand the user's background; if it conflicts with what the user says now, the user's latest statement wins.)"
 
-    const val SYSTEM_PROMPT = """You are a user-profile summarizer. Based on the "long-term memory", "recent work diary" and "imported documents" provided below, write a stable profile of this user so the AI assistant can quickly understand them at the start of each conversation.
+    const val SYSTEM_PROMPT = """You are a user-profile summarizer. Based on the "long-term memory" and "imported documents" provided below, write a stable profile of this user so the AI assistant can quickly understand them at the start of each conversation.
 
 Rules:
 1 Only write facts that actually appear in the material; never speculate or add anything outside it.
@@ -73,9 +69,9 @@ Rules:
         val sourceHash: Int = 0,
         val model: String = "",
         val sourceChars: Int = 0,
-        /** 素材构成说明，例：记忆 24 条（用户 12 / 摘要 3 / 项目 8 / 日志 1）· 日记 5 天 · 资料 3 份 */
+        /** 素材构成说明，例：记忆 24 条（用户 12 / 摘要 3 / 项目 8 / 日志 1）· 资料 3 份 */
         val sourceSummary: String = "",
-        /** 本次蒸馏实际引用的素材（m:<记忆id> / d:<日期> / k:<资料id>），供管理页追溯。 */
+        /** 本次蒸馏实际引用的素材（m:<记忆id> / k:<资料id>），供管理页追溯。 */
         val sourceRefs: List<String> = emptyList()
     )
 
@@ -162,6 +158,10 @@ Rules:
     fun renderForPrompt(root: File): String {
         val body = read(root)
         if (body.isBlank()) return ""
+        // 旧版本把工作日记正文和日期蒸馏进过 profile.md；这类画像不再注入，
+        // 等下一次 maybeRefresh 用纯长期记忆 + 资料重建后再恢复这一层。
+        val m = meta(root)
+        if (m.sourceRefs.any { it.startsWith("d:") } || m.sourceSummary.contains("日记")) return ""
         return "$HEADER\n$body\n$FOOTER"
     }
 
@@ -176,7 +176,7 @@ Rules:
      * 视情况刷新画像。
      *
      * @param cfg 压缩模型配置；为空表示当前不可用，直接保留旧画像
-     * @param force true 时忽略节流（管理页「立即重新归纳」）
+     * @param force true 时强制重算（管理页「立即重新归纳」）
      */
     suspend fun maybeRefresh(
         root: File,
@@ -192,15 +192,10 @@ Rules:
         val old = read(root)
         val now = System.currentTimeMillis()
 
-        if (!force) {
-            if (old.isNotBlank() && m.sourceHash == hash) {
-                return RefreshResult(false, "素材无变化，沿用现有画像")
-            }
-            if (old.isNotBlank() && m.updatedAt > 0 && now - m.updatedAt < MIN_INTERVAL_MS) {
-                val left = (MIN_INTERVAL_MS - (now - m.updatedAt)) / 60_000L
-                return RefreshResult(false, "距上次归纳不足 6 小时（还有约 $left 分钟）")
-            }
+        if (!force && old.isNotBlank() && m.sourceHash == hash) {
+            return RefreshResult(false, "素材无变化，沿用现有画像")
         }
+        // 素材变了就允许立即重算：旧的 6 小时节流会把「已清理的日记来源」锁在画像里。
 
         if (cfg == null || !cfg.usable) {
             return RefreshResult(false, "未配置可用的归纳模型，保留旧画像")
@@ -270,9 +265,9 @@ Rules:
     }
 
     /**
-     * 收集素材：长期记忆优先，日记补充，导入资料兜底。
+     * 收集素材：长期记忆优先，导入资料兜底。
      *
-     * 预算 55% / 25% / 20%：记忆是用户主动确认过的事实，密度最高；
+     * 预算 70% / 30%：记忆是用户主动确认过的事实，密度最高；
      * 资料只是「关注领域」的旁证，给多了会把画像写成项目文档摘要。
      */
     fun collectSources(root: File): String = collect(root).text
@@ -280,9 +275,8 @@ Rules:
     fun collect(root: File): Sources {
         val sb = StringBuilder()
         val refs = mutableListOf<String>()
-        val memBudget = MAX_SOURCE_CHARS * 55 / 100
-        val diaryBudget = MAX_SOURCE_CHARS * 25 / 100
-        val kbBudget = MAX_SOURCE_CHARS * 20 / 100
+        val memBudget = MAX_SOURCE_CHARS * 70 / 100
+        val kbBudget = MAX_SOURCE_CHARS * 30 / 100
 
         val layered = readMemoryLayered(root)
         var nUser = 0
@@ -296,13 +290,13 @@ Rules:
             // 预算耗尽时，先保住的永远是最稳定的那一类。
             fun emit(items: List<MemItem>): Int {
                 var n = 0
-                for (item in items) {
+                for ((id, content) in items) {
                     if (used >= memBudget) break
-                    val line = "- " + item.content.replace(Regex("\\s+"), " ").take(220)
+                    val line = "- " + content.replace(Regex("\\s+"), " ").take(220)
                     if (used + line.length > memBudget) break
                     sb.appendLine(line)
                     used += line.length + 1
-                    if (refs.size < MAX_SOURCE_REFS) refs.add("m:" + item.id)
+                    if (refs.size < MAX_SOURCE_REFS) refs.add("m:" + id)
                     n++
                 }
                 return n
@@ -314,38 +308,21 @@ Rules:
             sb.appendLine()
         }
 
-        var diaryDays = 0
-        val diary = readDiary(root)
-        if (diary.isNotEmpty()) {
-            sb.appendLine("【近期工作日记】")
-            var used = 0
-            for ((day, text) in diary) {
-                if (used >= diaryBudget) break
-                val body = text.take(800)
-                sb.appendLine("## " + day)
-                sb.appendLine(body)
-                used += body.length
-                diaryDays++
-                if (refs.size < MAX_SOURCE_REFS) refs.add("d:" + day)
-            }
-            sb.appendLine()
-        }
-
         var docCount = 0
         val docs = readKbDocs(root)
         if (docs.isNotEmpty()) {
             sb.appendLine("【已导入的资料（仅标题与摘要，用于判断用户关注的领域）】")
             var used = 0
-            for (d in docs) {
+            for ((id, title, text, tags) in docs) {
                 if (used >= kbBudget) break
-                val head = d.text.replace(Regex("\\s+"), " ").take(KB_DOC_HEAD)
-                val tagPart = if (d.tags.isEmpty()) "" else "（标签：" + d.tags.joinToString("、") + "）"
-                val line = "- " + d.title + tagPart + "：" + head
+                val head = text.replace(Regex("\\s+"), " ").take(KB_DOC_HEAD)
+                val tagPart = if (tags.isEmpty()) "" else "（标签：" + tags.joinToString("、") + "）"
+                val line = "- " + title + tagPart + "：" + head
                 if (used + line.length > kbBudget) break
                 sb.appendLine(line)
                 used += line.length + 1
                 docCount++
-                if (refs.size < MAX_SOURCE_REFS) refs.add("k:" + d.id)
+                if (refs.size < MAX_SOURCE_REFS) refs.add("k:" + id)
             }
             sb.appendLine()
         }
@@ -354,7 +331,7 @@ Rules:
         val text = if (all.length > MAX_SOURCE_CHARS) all.take(MAX_SOURCE_CHARS) else all
         val summary = "记忆 " + (nUser + nSession + nProject + nLog) + " 条" +
                 "（用户 " + nUser + " / 摘要 " + nSession + " / 项目 " + nProject + " / 日志 " + nLog + "）" +
-                " · 日记 " + diaryDays + " 天 · 资料 " + docCount + " 份"
+                " · 资料 " + docCount + " 份"
         return Sources(text, summary, refs)
     }
 
@@ -403,36 +380,11 @@ Rules:
         emptyList()
     }
 
-    private fun readDiary(root: File): List<Pair<String, String>> {
-        val d = File(root, "diary")
-        if (!d.isDirectory) return emptyList()
-        val re = Regex("""^(\d{4}-\d{2}-\d{2})\.md$""")
-        return (d.listFiles() ?: emptyArray())
-            .filter { it.isFile && re.matches(it.name) }
-            .sortedByDescending { it.name }
-            .take(MAX_DIARY_DAYS)
-            .mapNotNull { f ->
-                val text = try { f.readText(Charsets.UTF_8) } catch (_: Exception) { return@mapNotNull null }
-                if (text.isBlank()) null else f.nameWithoutExtension to text
-            }
-    }
-
     // endregion
 
     // region 结构化画像与依据追溯
 
     fun structFile(root: File): File = File(root, STRUCT_FILE)
-
-    /** 读取结构化画像。旧版本只有 md 时返回 null。 */
-    fun readStructured(root: File): Structured? {
-        val f = structFile(root)
-        if (!f.isFile) return null
-        return try {
-            parseStructured(f.readText(Charsets.UTF_8))
-        } catch (_: Exception) {
-            null
-        }
-    }
 
     /**
      * 解析模型返回的 JSON 画像。
@@ -442,12 +394,7 @@ Rules:
      */
     internal fun parseStructured(raw: String?): Structured? {
         if (raw.isNullOrBlank()) return null
-        var s = raw.trim()
-        if (s.startsWith("```")) {
-            s = s.removePrefix("```")
-            s = s.substringAfter('\n', s)
-            s = s.removeSuffix("```").trim()
-        }
+        val s = LlmOutput.stripFence(raw)
         val start = s.indexOf('{')
         val end = s.lastIndexOf('}')
         if (start < 0 || end <= start) return null
@@ -532,21 +479,6 @@ Rules:
 
     // endregion
 
-    private fun normalize(raw: String?): String {
-        if (raw.isNullOrBlank()) return ""
-        var s = raw.trim()
-        if (s.startsWith("```")) {
-            s = s.removePrefix("```").substringAfter('\n', s).removeSuffix("```").trim()
-        }
-        val first = s.lineSequence().firstOrNull()?.trim().orEmpty()
-        if (first.length < 24 &&
-            (first.startsWith("好的") || first.startsWith("以下") || first.endsWith("：") ||
-                first.startsWith("Sure", ignoreCase = true) || first.startsWith("Here is", ignoreCase = true) ||
-                first.startsWith("Okay", ignoreCase = true) || first.endsWith(":"))
-        ) {
-            s = s.lineSequence().drop(1).joinToString("\n").trim()
-        }
-        s = s.replace(Regex("\n{3,}"), "\n\n").trim()
-        return if (s.length > MAX_CHARS) s.take(MAX_CHARS) + "\n…（画像已截断）" else s
-    }
+    private fun normalize(raw: String?): String =
+        LlmOutput.normalize(raw, MAX_CHARS, "\n…（画像已截断）")
 }

@@ -204,6 +204,20 @@ class ToolCallAccumulator {
     var id: String = ""
     var name: String = ""
     val arguments = StringBuilder()
+
+    /**
+     * 累积完成后修正模型偶发的非法 JSON 转义（如 Windows 路径里的单反斜杠
+     * "C://Windows//Media" —— \W / \M 不是合法 JSON 转义，org.json 会抛
+     * "Illegal escape"，导致整段 arguments 被当成"截断"而拒绝执行）。
+     * 只对完整串做一次，避免跨分片边界（'\' 在片尾、'W' 在片头）修不好。
+     */
+    fun repairEscapes() {
+        val fixed = repairIllegalJsonEscapes(arguments.toString())
+        if (fixed != arguments.toString()) {
+            arguments.setLength(0)
+            arguments.append(fixed)
+        }
+    }
 }
 
 /**
@@ -227,7 +241,9 @@ data class ApiUsage(
     val promptTokens: Int,
     val completionTokens: Int,
     val totalTokens: Int,
-    val protocol: String
+    val protocol: String,
+    /** DeepSeek/OpenAI 缓存命中的 prompt token 数（prompt_tokens_details.cached_tokens）。 */
+    val cachedTokens: Int = 0
 )
 
 /** 从 OpenAI 兼容的 usage 对象里取真实用量；字段全缺返回 null。 */
@@ -239,7 +255,9 @@ fun parseOpenAiUsage(o: JSONObject?): ApiUsage? {
     if (p < 0 && c < 0 && t < 0) return null
     val pp = p.coerceAtLeast(0)
     val cc = c.coerceAtLeast(0)
-    return ApiUsage(pp, cc, if (t > 0) t else pp + cc, "openai")
+    // OpenAI 兼容协议：缓存命中量在 prompt_tokens_details.cached_tokens。
+    val cached = o.optJSONObject("prompt_tokens_details")?.optInt("cached_tokens", 0)?.coerceAtLeast(0) ?: 0
+    return ApiUsage(pp, cc, if (t > 0) t else pp + cc, "openai", cached)
 }
 
 data class SseParseResult(
@@ -357,6 +375,9 @@ suspend fun parseSseStream(
             }
         }
     }
+    // 流结束后统一修复非法转义。必须在全部分片累积完成后做：
+    // 单个 '\' 落在片尾、后续字符落在片头时，逐片修复无法识别。
+    toolCalls.values.forEach { it.repairEscapes() }
     return SseParseResult(toolCalls, finishReason, apiUsage)
 }
 
@@ -384,6 +405,55 @@ fun sanitizeJsonControlChars(s: String): String {
     return sb.toString()
 }
 
+/**
+ * 修正模型偶发吐出的非法 JSON 转义。
+ *
+ * 真实事故：模型在工具参数里写 Windows 路径 "C://Windows//Media"，
+ * 只给单层反斜杠；JSON 里 \W / \M 不是合法转义序列，
+ * org.json 解析抛 "Illegal escape"，参数被截断检测误判为"输出被截断"，
+ * 于是整次工具调用被拒绝执行 —— 尽管模型其实正常输出完了（finish_reason=tool_calls）。
+ *
+ * 修法：遍历字符串，反斜杠后跟合法转义符（引号 / 反斜杠 / 斜杠 / b f n r t u）原样保留；
+ * 后跟其他字符（如 W / M / x）则补一个反斜杠，把非法转义变成合法的"字面反斜杠"。
+ * 这样解析出来的路径值与模型原意一致，语义不变。
+ *
+ * 幂等：已经是合法转义（双反斜杠）的字符串不会被改动。
+ */
+fun repairIllegalJsonEscapes(s: String): String {
+    val sb = StringBuilder(s.length + 16)
+    var i = 0
+    while (i < s.length) {
+        val c = s[i]
+        if (c == '\\') {
+            if (i + 1 < s.length) {
+                val n = s[i + 1]
+                when (n) {
+                    '"', '\\', '/', 'b', 'f', 'n', 'r', 't' -> {
+                        sb.append(c).append(n); i += 2; continue
+                    }
+                    'u' -> {
+                        // \uXXXX：合法转义要凑够 4 位十六进制；不够则按非法处理补 '\'
+                        if (i + 5 < s.length && (2..5).all { s[i + it].isDigit() || s[i + it] in 'a'..'f' || s[i + it] in 'A'..'F' }) {
+                            sb.append(s, i, i + 6); i += 6; continue
+                        }
+                    }
+                }
+                // 非法转义：补一个反斜杠，让原本的 \X 变成合法的字面 \X
+                sb.append('\\').append('\\').append(n)
+                i += 2
+                continue
+            }
+            // 末尾孤立反斜杠：补成字面反斜杠
+            sb.append('\\').append('\\')
+            i += 1
+            continue
+        }
+        sb.append(c)
+        i += 1
+    }
+    return sb.toString()
+}
+
 // 历史截断起点
 
 /**
@@ -400,234 +470,4 @@ fun sanitizeJsonControlChars(s: String): String {
  *
  * @return 起始下标（0 表示不截断）
  */
-fun <T> computeTruncateStart(
-    history: List<T>,
-    maxTurns: Int,
-    minKeep: Int,
-    roleOf: (T) -> String,
-    typeOf: (T) -> String
-): Int {
-    if (history.isEmpty()) return 0
-    if (maxTurns <= 0) return 0
 
-    val userIndices = history.indices.filter { i ->
-        val m = history[i]
-        roleOf(m) == "user" && typeOf(m) != "tool_call" && typeOf(m) != "tool_result"
-    }
-
-    var startIdx = 0
-    if (userIndices.size > maxTurns) {
-        startIdx = userIndices[userIndices.size - maxTurns]
-    }
-
-    val minStart = (history.size - minKeep).coerceAtLeast(0)
-    if (startIdx > minStart) startIdx = minStart
-
-    startIdx = alignToTurnBoundary(userIndices, startIdx, history.size)
-
-    return if (startIdx <= 0) 0 else startIdx
-}
-
-/** 把截断起点对齐到最近的 user 消息边界。 */
-private fun alignToTurnBoundary(userIndices: List<Int>, startIdx: Int, size: Int): Int {
-    if (startIdx <= 0 || startIdx >= size) return startIdx.coerceAtLeast(0)
-    if (startIdx in userIndices) return startIdx
-    userIndices.lastOrNull { it < startIdx }?.let { return it }
-    userIndices.firstOrNull { it > startIdx }?.let { return it }
-    return 0
-}
-
-/**
- * 取「轮次截断」丢掉的那一段（含用户消息、助手文字、工具过程）。
- *
- * 以前这一段被直接丢掉，只有工具过程超预算才有摘要，导致长任务里
- * 用户的目标/约束/决策彻底丢失。现在交给会话级压缩器压成 system 摘要。
- */
-fun <T> truncatedPrefix(
-    history: List<T>,
-    maxTurns: Int,
-    minKeep: Int,
-    roleOf: (T) -> String,
-    typeOf: (T) -> String
-): List<T> {
-    val startIdx = computeTruncateStart(
-        history = history,
-        maxTurns = maxTurns,
-        minKeep = minKeep,
-        roleOf = roleOf,
-        typeOf = typeOf
-    )
-    return if (startIdx <= 0) emptyList() else history.subList(0, startIdx)
-}
-
-// Token 预算：工具过程降级
-
-/** 工具过程预算裁剪的结果。 */
-data class ToolBudgetResult<T>(
-    /** 应当保留（发给模型）的消息 */
-    val kept: List<T>,
-    /** 被裁掉的工具条目数量（工具调用 + 工具结果） */
-    val droppedToolEntries: Int,
-    /** 裁剪前估算 token */
-    val tokensBefore: Int,
-    /** 裁剪后估算 token */
-    val tokensAfter: Int,
-    /** 被裁掉的内容是否已压缩成结构化摘要（false = 退回「省略 N 条」） */
-    val compacted: Boolean = false,
-    /** 压缩节省的字符数（原文长度 - 摘要长度） */
-    val compactedChars: Int = 0,
-    /**
-     * 本轮生成的压缩摘要正文（多段用空行连接）。
-     *
-     * 之前只上报「省了多少字符」，用户看到「已压缩」却看不到压成了什么，
-     * 也就无法判断有没有把关键事实压丢。这里把正文带出来，用量面板可展开查看。
-     */
-    val digest: String = ""
-) {
-    val trimmed: Boolean get() = droppedToolEntries > 0
-}
-
-/**
- * 按 token 预算裁剪历史里的「工具过程」。
- *
- * 为什么需要
- * 只按轮次数截断时，用户消息很少、工具结果很大的会话会失控：
- * 一个轮次里连着读十个大文件，光工具输出就能吃掉几万 token，
- * 而 maxTurns 完全拦不住。结果是“没聊几句就把上下文塞满了”。
- *
- * 规则
- * 估算整段历史的 token。若超出 [budgetTokens]，则**从最旧的一段工具过程开始丢**，
- * 直到落回预算内或工具过程丢完：
- *   - 用户消息（human）和助手文字回复**不丢**：它们决定“之前聊了什么、改了什么”，
- *     是保留上下文意义的核心，代价也小。
- *   - 工具调用与工具结果（tool_call / tool_result / system_note）按「批次」整批丢，
- *     避免留下有 tool_call 无 result 的残缺配对（那会让模型以为工具失败）。
- *   - 「批次」= 连续的一段工具条目。并行工具的 call 和错序到达的 result
- *     自然会被归到同一批（它们之间没有人类/助手消息隔着）。
- *   - 从旧到新丢，越新的工具过程越可能是当前正在推进的任务，必须留着。
- *
- * 被丢掉的位置会插入一条极短的提示，告诉模型“这里发生过 N 次工具调用，
- * 细节为节省上下文已省略”，而不是留一个莫名其妙的空洞。
- *
- * @param entryTokens 逐条估算每条消息的 token（由调用方提供，因为两端消息模型不同）
- * @param isToolEntry 判断是否属于“可裁的工具过程”
- * @param isTurnStart   判断是否是人类消息（用于不跨越它去丢东西）
- * @param makeElidedNote 生成“已省略 N 次工具调用”的占位消息
- */
-suspend fun <T> trimToolProcessByBudget(
-    history: List<T>,
-    budgetTokens: Int,
-    entryTokens: (T) -> Int,
-    isToolEntry: (T) -> Boolean,
-    makeElidedNote: (droppedCount: Int) -> T,
-    /**
-     * 可选：把被丢弃的条目文本交给压缩器生成结构化摘要。
-     * 传入后，被丢弃区段会尽量替换成「压缩摘要」而不是空泛的「省略 N 条」。
-     */
-    textOf: ((T) -> String)? = null,
-    /** 用摘要文本构造占位消息；返回 null 表示退回 makeElidedNote。 */
-    makeDigestNote: ((digest: String) -> T?)? = null,
-    /**
-     * 可选：摘要生成器（通常是「用当前模型压一次」）。
-     * 传入即走模型压缩；返回空串或抛异常时自动退回抽取式摘要。
-     */
-    digestProvider: (suspend (entries: List<String>) -> String)? = null
-): ToolBudgetResult<T> {
-    val perEntry = history.map(entryTokens)
-    var total = perEntry.sum()
-    val tokensBefore = total
-
-    if (budgetTokens <= 0 || total <= budgetTokens) {
-        return ToolBudgetResult(history, 0, tokensBefore, total)
-    }
-
-    // 1) 把工具条目切成批次：连续的工具条目算一批
-    data class Batch(val from: Int, val to: Int, val tokens: Int)
-    val batches = mutableListOf<Batch>()
-    var i = 0
-    while (i < history.size) {
-        if (!isToolEntry(history[i])) {
-            i++
-            continue
-        }
-        val from = i
-        var sum = 0
-        while (i < history.size && isToolEntry(history[i])) {
-            sum += perEntry[i]
-            i++
-        }
-        batches.add(Batch(from, i - 1, sum))
-    }
-
-    // 2) 从最旧的批次开始丢，直到回落到预算内
-    val dropped = BooleanArray(history.size)
-    var droppedToolEntries = 0
-    for (b in batches) {
-        if (total <= budgetTokens) break
-        // 整批丢。丢完工具过程还不够低于预算时，剩下的只能靠轮次截断，这里不越权。
-        for (k in b.from..b.to) {
-            dropped[k] = true
-            droppedToolEntries++
-        }
-        total -= b.tokens
-    }
-
-    if (droppedToolEntries == 0) {
-        return ToolBudgetResult(history, 0, tokensBefore, total)
-    }
-
-    // 3) 重建：被丢的连续区间合并成一条压缩摘要 / 「已省略」提示
-    val kept = mutableListOf<T>()
-    var compacted = false
-    var compactedChars = 0
-    // 每一段被丢的连续区间各生成一份摘要，最后拼起来给面板展示
-    val digests = mutableListOf<String>()
-    i = 0
-    while (i < history.size) {
-        if (!dropped[i]) {
-            kept.add(history[i])
-            i++
-            continue
-        }
-        var j = i
-        while (j < history.size && dropped[j]) j++
-
-        var replaced = false
-        if (textOf != null && makeDigestNote != null) {
-            val texts = (i until j).mapNotNull { k ->
-                try { textOf(history[k]) } catch (_: Throwable) { null }
-            }
-            // 有模型压缩器就用模型压；没有或失败则退回抽取式摘要。
-            val digest = try {
-                digestProvider?.invoke(texts)?.takeIf { it.isNotBlank() }
-                    ?: ContextCompactor.digest(texts)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                ContextCompactor.digest(texts)
-            }
-            if (digest.isNotBlank()) {
-                makeDigestNote(digest)?.let {
-                    kept.add(it)
-                    replaced = true
-                    compacted = true
-                    digests.add(digest)
-                    val rawLen = texts.sumOf { t -> t.length }
-                    compactedChars += (rawLen - digest.length).coerceAtLeast(0)
-                }
-            }
-        }
-        if (!replaced) kept.add(makeElidedNote(j - i))
-        i = j
-    }
-
-    return ToolBudgetResult(
-        kept = kept,
-        droppedToolEntries = droppedToolEntries,
-        tokensBefore = tokensBefore,
-        tokensAfter = total,
-        compacted = compacted,
-        compactedChars = compactedChars,
-        digest = digests.joinToString("\n\n")
-    )
-}

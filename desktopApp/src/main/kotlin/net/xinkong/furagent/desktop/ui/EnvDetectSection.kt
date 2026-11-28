@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.ui
 
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -28,7 +30,7 @@ import kotlinx.coroutines.delay
 import net.xinkong.furagent.desktop.data.DesktopSettings
 import net.xinkong.furagent.desktop.system.EnvDetector
 import net.xinkong.furagent.desktop.system.NativeFilePicker
-import net.xinkong.furagent.desktop.ui.theme.Radius
+import net.xinkong.furagent.shared.ui.Radius
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -51,7 +53,6 @@ fun EnvDetectSection(
     var installingKey by remember { mutableStateOf<String?>(null) }
     var installOutput by remember { mutableStateOf("") }
     var installingDialog by remember { mutableStateOf<String?>(null) }
-    var pendingClearToolKey by remember { mutableStateOf<String?>(null) }
 
     var visibleCount by remember { mutableIntStateOf(0) }
 
@@ -111,13 +112,13 @@ fun EnvDetectSection(
         statuses.forEachIndexed { i, s ->
             AnimatedVisibility(
                 visible = i < visibleCount,
-                enter = fadeIn(tween(180)) +
+                enter = fadeIn(furSpec(Motion.NORMAL_MS)) +
                         expandVertically(
-                            animationSpec = tween(220, easing = FastOutSlowInEasing),
+                            animationSpec = furSpec(Motion.NORMAL_MS),
                             expandFrom = Alignment.Top
                         ),
-                exit = fadeOut(tween(120)) +
-                        shrinkVertically(tween(160))
+                exit = fadeOut(furSpec(Motion.QUICK_MS)) +
+                        shrinkVertically(furSpec(Motion.QUICK_MS))
             ) {
                 Column {
                     EnvToolRow(
@@ -146,7 +147,20 @@ fun EnvDetectSection(
                             onSettingsChange(settings.copy(customToolPaths = newMap))
                             onInfo("已设置 ${s.displayName} 路径：${f.absolutePath}")
                         },
-                        onClearPath = { pendingClearToolKey = s.key },
+                        onClearPath = {
+                            val oldPath = settings.customToolPaths[s.key] ?: ""
+                            val newMap = settings.customToolPaths.toMutableMap()
+                            newMap.remove(s.key)
+                            onSettingsChange(settings.copy(customToolPaths = newMap))
+                            onInfo("已清除 ${s.displayName} 手动路径，回退到自动探测")
+                            if (oldPath.isNotBlank()) {
+                                ToastBus.undo("已清除 ${s.displayName} 手动路径") {
+                                    val restore = settings.customToolPaths.toMutableMap()
+                                    restore[s.key] = oldPath
+                                    onSettingsChange(settings.copy(customToolPaths = restore))
+                                }
+                            }
+                        },
                         onUseDetected = {
                             if (s.path.isBlank()) {
                                 onInfo("未检测到 ${s.displayName} 的可执行文件路径，无法填入")
@@ -227,7 +241,7 @@ fun EnvDetectSection(
                                 Spacer(Modifier.weight(1f))
                             }
                             SecondaryButton(
-                                text = net.xinkong.furagent.shared.i18n.Localization.t("ui.close"),
+                                text = net.xinkong.furagent.shared.i18n.Localization.t("common.close"),
                                 enabled = installingKey == null
                             ) {
                                 installingDialog = null
@@ -251,21 +265,6 @@ fun EnvDetectSection(
         }
     }
 
-    pendingClearToolKey?.let { key ->
-        val def = EnvDetector.TOOLS.firstOrNull { it.key == key }
-        ConfirmDialog(
-            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_manual_path"),
-            message = "确定清除 ${def?.displayName ?: key} 的手动路径？清除后将回退到自动探测。",
-            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_2"),
-            onConfirm = {
-                val newMap = settings.customToolPaths.toMutableMap()
-                newMap.remove(key)
-                onSettingsChange(settings.copy(customToolPaths = newMap))
-                pendingClearToolKey = null
-            },
-            onDismiss = { pendingClearToolKey = null }
-        )
-    }
 }
 
 @Composable

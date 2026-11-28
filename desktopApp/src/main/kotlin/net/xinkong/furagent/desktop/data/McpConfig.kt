@@ -1,18 +1,18 @@
 package net.xinkong.furagent.desktop.data
 
+import net.xinkong.furagent.shared.util.describe
+import net.xinkong.furagent.shared.util.McpServerConfig
+
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.shared.util.JsonFile
 import net.xinkong.furagent.shared.util.McpConfigCodec
 import java.io.File
 
-// McpServerConfig 数据类已移入 shared/util/McpServerConfig.kt
-// 这里 typealias 保持既有 import 路径不变
-typealias McpServerConfig = net.xinkong.furagent.shared.util.McpServerConfig
 
 /** 桌面端 summary 扩展：stdio 显示命令+参数 */
 fun McpServerConfig.desktopSummary(): String = when (transport) {
     "stdio" -> "$command ${args.joinToString(" ")}".trim()
-    "http", "sse" -> url
+    "http", "sse" -> net.xinkong.furagent.shared.util.McpManageContract.maskUrl(url)
     else -> transport
 }
 
@@ -29,7 +29,7 @@ object McpConfigStore {
         } catch (e: Exception) {
             DesktopLogger.error(
                 "MCP",
-                "保存 MCP 配置失败（${list.size} 个）：${e.javaClass.simpleName}: ${e.message}"
+                "保存 MCP 配置失败（${list.size} 个）：${e.describe}"
             )
         }
     }

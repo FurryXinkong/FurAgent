@@ -1,9 +1,11 @@
 package net.xinkong.furagent.data
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.content.Context
 import net.xinkong.furagent.core.AgentLogger
-import net.xinkong.furagent.data.MemoryStore.MAX_ENTRY_CHARS
-import net.xinkong.furagent.data.MemoryStore.MAX_PROMPT_CHARS
+import net.xinkong.furagent.shared.context.LegacyPromptAdapter.MAX_ENTRY_CHARS
+import net.xinkong.furagent.shared.context.LegacyPromptAdapter.MAX_PROMPT_CHARS
 import net.xinkong.furagent.shared.util.FileRecovery
 import java.io.File
 import java.util.*
@@ -32,16 +34,25 @@ data class Memory(
      * 会话摘要专用：对应会话 id。
      * 普通记忆为空串；会话摘要填对应 sessionId，用于幂等覆盖。
      */
-    val sessionId: String = ""
+    val sessionId: String = "",
+    /**
+     * 会话摘要专用：摘要生成详情（JSON 字符串）。
+     * 桌面端与 shared MemoryRecord 都有此字段；移动端曾漏掉，导致同步过来的详情丢失。
+     */
+    val summaryDetail: String = "",
+    /** 分组作用域。空串=全局可见；非空=仅该分组可见。 */
+    val groupId: String = "",
+    /** active=正常；disputed=AI 复核判定过时，退出注入但不删除。与 enabled 正交。 */
+    val lifecycle: String = net.xinkong.furagent.shared.memory.MemoryRecord.LIFECYCLE_ACTIVE,
+    /** 被哪条记忆替代（可逆）。 */
+    val supersededBy: String = ""
 )
 
 object MemoryStore {
     private const val FILE_NAME = "memory.json"
 
     /** 单条记忆注入时最多保留的字符数；完整原文仍可用 kb_search 取。 */
-    private const val MAX_ENTRY_CHARS = 180
     /** 整个记忆块最多占多少字符，防止长记忆把上下文吃满。 */
-    private const val MAX_PROMPT_CHARS = 3600
 
     private fun file(context: Context) = File(context.filesDir, FILE_NAME)
 
@@ -107,7 +118,11 @@ object MemoryStore {
                     observedAt = rec.observedAt,
                     enabled = rec.enabled,
                     injectMode = rec.injectMode,
-                    sessionId = rec.sessionId
+                    sessionId = rec.sessionId,
+                    summaryDetail = rec.summaryDetail,
+                    groupId = rec.groupId,
+                    lifecycle = rec.lifecycle,
+                    supersededBy = rec.supersededBy
                 )
             }
             cachedMemories = list
@@ -116,7 +131,7 @@ object MemoryStore {
         } catch (e: Exception) {
             AgentLogger.log(
                 "Memory",
-                "读取记忆失败，已备份损坏文件：${e.javaClass.simpleName}: ${e.message}"
+                "读取记忆失败，已备份损坏文件：${e.describe}"
             )
             FileRecovery.backupCorrupted(file(context))
             emptyList()
@@ -132,7 +147,8 @@ object MemoryStore {
         context: Context,
         content: String,
         injectMode: String? = null,
-        observedAt: String = ""
+        observedAt: String = "",
+        groupId: String = ""
     ): Memory = synchronized(writeLock) {
         val current = list(context).toMutableList()
         // 重复内容不删除旧条目，避免已有记忆位置变化。
@@ -145,7 +161,8 @@ object MemoryStore {
             createdAt = System.currentTimeMillis(),
             observedAt = observedAt,
             enabled = true, // 新建默认开启
-            injectMode = mode
+            injectMode = mode,
+            groupId = groupId.trim()
         )
         // 追加到尾部（list() 已按 createdAt 升序）
         current.add(m)
@@ -189,6 +206,7 @@ object MemoryStore {
         enabled = m.enabled,
         injectMode = m.injectMode,
         sessionId = m.sessionId,
+        groupId = m.groupId,
         summaryDetail = "" // Android 端 Memory 无此字段，导出空串，契约仍统一
     )
 
@@ -204,7 +222,9 @@ object MemoryStore {
             injectMode = if (e.injectMode.isBlank())
                 policy.autoMode(e.content, e.sessionId)
             else policy.normalize(e.injectMode),
-            sessionId = e.sessionId
+            sessionId = e.sessionId,
+            groupId = e.groupId,
+            summaryDetail = e.summaryDetail
         )
     }
 
@@ -240,6 +260,8 @@ object MemoryStore {
         val restored = finalEntries.map { fromBackupEntry(it) }
         // 用 save 的原子写；恢复是全量替换，不保留导入前的本地状态。
         save(context, restored)
+        // 用户显式恢复的 id 必须重新可见，撤销对应墓碑。
+        net.xinkong.furagent.shared.memory.MemoryTombstones.unmark(context.filesDir, restored.map { it.id })
         restored.size
     }
 
@@ -250,6 +272,37 @@ object MemoryStore {
             current[idx] = current[idx].copy(content = newContent)
             save(context, current)
         }
+    }
+
+    /**
+     * save(memory_id=...) 的覆盖入口：只改指定 id，不新建条目。
+     * 返回 false 表示 id 不存在——调用方必须如实报错，不能回退成新建（那正是重复条目的来源）。
+     */
+    fun updateById(
+        context: Context,
+        id: String,
+        newContent: String,
+        injectMode: String?,
+        observedAt: String?,
+    ): Boolean = synchronized(writeLock) {
+        val current = list(context).toMutableList()
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx < 0) return@synchronized false
+        val policy = net.xinkong.furagent.shared.memory.MemoryPolicy
+        val prev = current[idx]
+        current[idx] = prev.copy(
+            content = newContent,
+            injectMode = injectMode?.let { policy.normalize(it) } ?: prev.injectMode,
+            observedAt = observedAt?.takeIf { it.isNotBlank() } ?: prev.observedAt,
+        )
+        save(context, current)
+        true
+    }
+
+    /** 同步应用后清缓存：restoreMtime 会把 mtime 改成来源端的值，单靠 mtime 可能漏判。 */
+    fun invalidateCache() {
+        cachedMemories = null
+        cachedFileMtime = -1L
     }
 
     /**
@@ -265,6 +318,16 @@ object MemoryStore {
         }
     }
 
+    /** 把一条记忆归入指定分组（groupId 空=全局）。供分组记忆面板按条目勾选使用。 */
+    fun setGroup(context: Context, id: String, groupId: String) = synchronized(writeLock) {
+        val current = list(context).toMutableList()
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            current[idx] = current[idx].copy(groupId = groupId.trim())
+            save(context, current)
+        }
+    }
+
     /**
      * 删除一条记忆。
      *
@@ -276,7 +339,11 @@ object MemoryStore {
     fun remove(context: Context, id: String): Boolean = synchronized(writeLock) {
         val current = list(context).toMutableList()
         val removed = current.removeAll { it.id == id }
-        if (removed) save(context, current)
+        if (removed) {
+            save(context, current)
+            // 墓碑必须落盘，否则对端旧副本会在下次同步把这条记忆并回来。
+            net.xinkong.furagent.shared.memory.MemoryTombstones.mark(context.filesDir, listOf(id))
+        }
         removed
     }
 
@@ -298,7 +365,9 @@ object MemoryStore {
             enabled = true,
             // 会话摘要是过程性信息，只进检索索引，不常驻 prompt。
             injectMode = net.xinkong.furagent.shared.memory.MemoryPolicy.MODE_QUERY,
-            sessionId = sessionId
+            sessionId = sessionId,
+            // 桌面端一直传 detail（摘要来源/时间范围），移动端曾漏传导致详情丢失。
+            summaryDetail = detail
         )
         current.add(m)
         save(context, current)
@@ -321,22 +390,38 @@ object MemoryStore {
     fun removeBySessionId(context: Context, sessionId: String) = synchronized(writeLock) {
         if (sessionId.isBlank()) return@synchronized
         val current = list(context).toMutableList()
+        val ids = current.filter { it.sessionId == sessionId }.map { it.id }
         if (current.removeAll { it.sessionId == sessionId }) {
             save(context, current)
+            net.xinkong.furagent.shared.memory.MemoryTombstones.mark(context.filesDir, ids)
         }
     }
 
     fun clear(context: Context) = synchronized(writeLock) {
         try {
+            // 全清也要留墓碑，否则对端会把整份旧记忆同步回来。
+            net.xinkong.furagent.shared.memory.MemoryTombstones.mark(
+                context.filesDir, list(context).map { it.id }
+            )
             file(context).delete()
             cachedMemories = emptyList()
             cachedFileMtime = 0L
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "清空记忆失败：${e.javaClass.simpleName}: ${e.message}"
+                "清空记忆失败：${e.describe}"
             )
         }
+    }
+
+    /** 执行期过时闭环：标记 disputed / 恢复 active。不删除内容，随时可逆。 */
+    fun setLifecycle(context: Context, id: String, lifecycle: String): Boolean = synchronized(writeLock) {
+        val current = list(context).toMutableList()
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx < 0) return@synchronized false
+        current[idx] = current[idx].copy(lifecycle = lifecycle)
+        save(context, current)
+        true
     }
 
     private fun save(context: Context, list: List<Memory>) {
@@ -351,7 +436,11 @@ object MemoryStore {
                     observedAt = it.observedAt,
                     enabled = it.enabled,
                     injectMode = it.injectMode,
-                    sessionId = it.sessionId
+                    sessionId = it.sessionId,
+                    summaryDetail = it.summaryDetail,
+                    groupId = it.groupId,
+                    lifecycle = it.lifecycle,
+                    supersededBy = it.supersededBy
                 )
             }
             atomicWrite(file(context), repo.serialize(records))
@@ -361,7 +450,7 @@ object MemoryStore {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "保存记忆失败（${list.size} 条）：${e.javaClass.simpleName}: ${e.message}"
+                "保存记忆失败（${list.size} 条）：${e.describe}"
             )
         }
     }
@@ -376,24 +465,30 @@ object MemoryStore {
      * 只按条数截断时，几条超长记忆就能把上下文吃满，而且长尾信息（项目笔记）
      * 往往最占地方。预算按分组填充，优先级：偏好 > 用户事实 > 项目 > 日志。
      */
-    fun toPromptString(context: Context, maxEntries: Int = 20, query: String = ""): String {
+    fun toPromptString(
+        context: Context, maxEntries: Int = 20, query: String = "", groupId: String? = null
+    ): String {
         // 工程包 C：渲染委托给 shared LegacyPromptAdapter，双端共用一套分组/预算语义。
         // 平台层只负责：取记忆、检索命中、Memory→MemoryRecord 投影。
         val records = list(context).map {
             net.xinkong.furagent.shared.memory.MemoryRecord(
                 id = it.id, content = it.content, createdAt = it.createdAt,
                 observedAt = it.observedAt,
-                enabled = it.enabled, injectMode = it.injectMode, sessionId = it.sessionId
+                enabled = it.enabled, injectMode = it.injectMode, sessionId = it.sessionId,
+                summaryDetail = it.summaryDetail,
+                groupId = it.groupId, lifecycle = it.lifecycle, supersededBy = it.supersededBy
             )
         }
-        val verification = net.xinkong.furagent.shared.memory.MemoryVerification.read(context.filesDir)
-        val eligible = net.xinkong.furagent.shared.context.LegacyPromptAdapter.eligibleAlways(records, verification)
+        val scoped = if (groupId == null) records else records.filter {
+            net.xinkong.furagent.shared.data.GroupScope.isVisible(it.groupId, groupId)
+        }
+        val eligible = net.xinkong.furagent.shared.context.LegacyPromptAdapter.eligibleAlways(scoped)
         if (eligible.isEmpty()) return ""
 
         val hits = if (query.isNotBlank()) {
             try {
                 val ki = net.xinkong.furagent.shared.knowledge.KnowledgeIndex
-                ki.search(context.filesDir, query, maxEntries, setOf(ki.SCOPE_MEMORY))
+                ki.search(context.filesDir, query, maxEntries, setOf(ki.SCOPE_MEMORY), groupId)
                     .map { it.id.substringBefore('#') }
             } catch (_: Exception) { emptyList() }
         } else emptyList()

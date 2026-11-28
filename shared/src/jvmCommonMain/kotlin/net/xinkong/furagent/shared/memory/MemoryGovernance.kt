@@ -25,12 +25,6 @@ object MemoryGovernance {
     fun isSuperseded(r: MemoryRecord): Boolean =
         r.supersededBy.isNotBlank() || r.lifecycle == MemoryRecord.LIFECYCLE_SUPERSEDED
 
-    /** 是否存在未裁决冲突。 */
-    fun isDisputed(r: MemoryRecord): Boolean = r.lifecycle == MemoryRecord.LIFECYCLE_DISPUTED
-
-    /** 是否已归档。 */
-    fun isArchived(r: MemoryRecord): Boolean = r.lifecycle == MemoryRecord.LIFECYCLE_ARCHIVED
-
     /**
      * 是否可作为默认检索候选。
      * = 用户允许 && 生命周期当前 && 未被替代。
@@ -47,14 +41,6 @@ object MemoryGovernance {
      * 这与「默认注入」刻意分开：能查到 ≠ 该常驻。
      */
     fun isQueryable(r: MemoryRecord): Boolean = isAllowed(r)
-
-    /**
-     * 是否常驻注入 system prompt。
-     * = 默认候选 && injectMode=always。
-     * injectMode 规则来自 MemoryPolicy，这里只做状态与策略的组合判定。
-     */
-    fun isAlwaysInjected(r: MemoryRecord): Boolean =
-        isDefaultCandidate(r) && MemoryPolicy.shouldInject(r.injectMode)
 
     /**
      * 过程性记忆（会话摘要 / 工作日志）判定。

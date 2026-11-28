@@ -62,7 +62,7 @@ object ToolCatalog {
                 sb.append(t.name)
                 count++
             }
-        if (count == 0) return "(暂无其他工具)"
+        if (count == 0) return "(no other tools available)"
         return sb.toString()
     }
 

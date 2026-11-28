@@ -4,19 +4,17 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import net.xinkong.furagent.desktop.data.Workflow
-import net.xinkong.furagent.desktop.data.WorkflowStep
 import net.xinkong.furagent.desktop.data.WorkflowStore
+import net.xinkong.furagent.shared.data.Workflow
+import net.xinkong.furagent.shared.data.WorkflowStep
 import net.xinkong.furagent.shared.tools.ToolResult
+import net.xinkong.furagent.shared.util.str
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.time.Duration.Companion.milliseconds
 
 object WorkflowTools {
 
-    private val RE_RANGE = Regex("""^(\d+)\.\.(\d+)$""")
-    private val RE_LENGTH = Regex("^length(>=|<=|==|=|>|<)(\\d+)$")
-    private val RE_NUM_OP = Regex("^(>=|<=|==|=|>|<)(-?\\d+(?:\\.\\d+)?)$")
 
     private const val MAX_RECURSION_DEPTH = 10
 
@@ -31,7 +29,7 @@ object WorkflowTools {
         ToolDef(
             name = "workflow",
             displayName = "工作流",
-            description = "工作流管理。op=create 创建或更新工作流（name + steps_json，可选 description / params）；op=delete 按 name 删除；op=list 列出所有工作流；op=run 执行指定工作流（name，可选 params）。" +
+            description = "Workflow management. op=create creates or updates a workflow (name + steps_json, optional description/params); op=delete deletes by name; op=list lists all workflows; op=run executes a workflow (name, optional params)." +
                     "steps_json 是 JSON 数组，每元素一个步骤，公共字段 stepType 取值 call/condition/loop/delay/set_var。" +
                     "各类型必填字段：call=tool（工具名）+ args（参数对象）；condition=conditionExpr + trueBranch/falseBranch（步骤数组）；" +
                     "loop=loopVar + loopItems + loopBody（步骤数组）；delay=delaySeconds（整数秒，必须>0）；" +
@@ -56,7 +54,7 @@ object WorkflowTools {
         executor: suspend (String, JSONObject) -> ToolResult
     ): ToolResult? {
         if (name != "workflow") return null
-        val op = args.optString("op", "").lowercase()
+        val op = args.str("op").lowercase()
         return when (op) {
             "create" -> doCreate(args)
             "delete" -> doDelete(args)
@@ -69,14 +67,14 @@ object WorkflowTools {
     // create
 
     private fun doCreate(args: JSONObject): ToolResult {
-        val name = args.optString("name", "").trim()
+        val name = args.str("name")
         if (name.isBlank()) return ToolResult.fail("未提供 name")
-        val description = args.optString("description", "").trim()
+        val description = args.str("description")
         // schema 声明 params 是 object（{"k":"..."}），旧实现却用 optString + split(',')
         // 读成字符串，org.json 把对象序列化成带花括号引号的串，参数名被污染，
         // run 时必然报「缺少必需参数」。兼容三种传法：object / 逗号分隔字符串 / JSON 字符串。
         val params = parseParamNames(args)
-        val stepsJson = args.optString("steps_json", "").trim()
+        val stepsJson = args.str("steps_json")
         if (stepsJson.isBlank()) return ToolResult.fail("未提供 steps_json")
 
         val stepsArr = try { JSONArray(stepsJson) } catch (e: Exception) {
@@ -143,7 +141,7 @@ object WorkflowTools {
     // delete / list
 
     private fun doDelete(args: JSONObject): ToolResult {
-        val name = args.optString("name", "").trim()
+        val name = args.str("name")
         if (name.isBlank()) return ToolResult.fail("未提供 name")
         val wf = WorkflowStore.find(name) ?: return ToolResult.fail("未找到工作流「$name」")
         WorkflowStore.delete(wf.id)
@@ -170,7 +168,7 @@ object WorkflowTools {
         executor: suspend (String, JSONObject) -> ToolResult,
         depth: Int = 0
     ): ToolResult {
-        val nameOrId = args.optString("name", "").trim()
+        val nameOrId = args.str("name")
         if (nameOrId.isBlank()) return ToolResult.fail("未提供工作流名称")
 
         // 递归深度用参数传递，不再用全局 AtomicInteger。
@@ -237,19 +235,7 @@ object WorkflowTools {
         }
 
         // 脆弱解构清理 显式字段访问，不依赖 WorkflowStep 字段位置顺序。
-        for (step in steps) {
-            val stepType = step.stepType
-            val toolName = step.toolName
-            val argsTemplate = step.argsTemplate
-            val conditionExpr = step.conditionExpr
-            val trueBranch = step.trueBranch
-            val falseBranch = step.falseBranch
-            val loopVar = step.loopVar
-            val loopItems = step.loopItems
-            val loopBody = step.loopBody
-            val delaySeconds = step.delaySeconds
-            val name = step.varName
-            val varValue = step.varValue
+        for ((stepType, toolName, argsTemplate, conditionExpr, trueBranch, falseBranch, loopVar, loopItems, loopBody, delaySeconds, name, varValue) in steps) {
             val prefix = "  ".repeat(depth)
             when (stepType) {
 

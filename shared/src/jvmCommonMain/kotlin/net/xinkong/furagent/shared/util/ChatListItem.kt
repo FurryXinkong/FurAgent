@@ -39,18 +39,18 @@ sealed interface ChatListItem {
      * 工作过程折叠组。
      *
      * 用于「一轮 assistant 响应里夹着中间文字回复」的场景：
-     * 组内只保留工具调用与深度思考（思考条目在组内默认折叠）；中间文字回复
-     * 与总结文字全部平铺在组外——每条 AI 消息都像最后一条那样独立展示。
+     * 工具调用、深度思考、**工作中的回话**全部收进同一个工作过程面板；
+     * 只有最后一条文字（任务结果）平铺在组外作为正常的 AI 回复气泡。
      *
      * 例：
      * ```
      * U: 帮我完成 xxx
      * ┌─ 工作过程 · 2 次工具调用 ─┐   ← WorkProcess（默认展开）
+     * │  AI: 我先做 A             │   ← 中间回复（WorkProcessText）
      * │  toolcall / toolcall     │
      * │  （深度思考在此折叠）      │
      * └──────────────────────────┘
-     * AI: 我先做 A                  ← Single（中间回复，组外）
-     * AI: 我已完成所有任务           ← Single（最后一条文字，组外）
+     * AI: 我已完成所有任务           ← Single（最后一条文字，唯一结果气泡）
      * ```
      */
     data class WorkProcess(
@@ -77,12 +77,17 @@ sealed interface ChatListItem {
  *
  * 1. user / system_note 消息 → 独立 [ChatListItem.Single]
  * 2. 一轮 assistant 响应：
- *    - 若中间夹着文字回复（工具调用之间出现 text）→ 除最后一条 text 外的
- *      所有内容折叠成 [ChatListItem.WorkProcess]，最后一条 text 独立成项
+ *    - 若中间夹着文字回复 / 思考（工具调用之间出现 text 或 reasoning）→ 除最后一条
+ *      text 外的所有内容折叠成 [ChatListItem.WorkProcess]（含中间回话），
+ *      最后一条 text 独立成项作为结果气泡
  *    - 若没有中间文字回复（只有连续工具调用 + 最后一条 text）→ 沿用
  *      [ChatListItem.ToolsGroup] 折叠连续工具调用，text 独立成项
  */
 fun buildChatItems(messages: List<ChatMessage>): List<ChatListItem> {
+    // 压缩摘要只属于「发给模型的请求视图」，不是聊天记录。旧版本曾把它写进历史，
+    // 这里兜底过滤，保证用户永远能看到完整原消息（含历史遗留的摘要节点）。
+    if (messages.any { it.type == "compaction" })
+        return buildChatItems(messages.filterNot { it.type == "compaction" })
     val out = mutableListOf<ChatListItem>()
     var i = 0
     var lastDayKey = ""
@@ -142,11 +147,11 @@ fun buildChatItems(messages: List<ChatMessage>): List<ChatListItem> {
             val hasMiddleText = process.any { it.type == "text" }
             val hasReasoning = process.any { it.type == "reasoning" }
             if (hasMiddleText || hasReasoning) {
-                // 工作过程只留思考 + 工具调用；中间文字回复平铺在组外
-                val inGroup = process.filter { it.type != "text" }
-                val outsideTexts = process.filter { it.type == "text" }
-                if (inGroup.isNotEmpty()) out.add(makeWorkProcess(inGroup))
-                outsideTexts.forEach { out.add(ChatListItem.Single(it)) }
+                // 工作中的回话（中间 text）与思考、工具调用一起收进工作过程，
+                // 不再平铺成结果气泡；组外只剩最后一条 text —— 那才是任务结果。
+                // 两端渲染器的 WorkProcessEntryRow 都已支持 type=text（WorkProcessText），
+                // 所以这一处共享改动同时作用于桌面与手机。
+                out.add(makeWorkProcess(process))
             } else {
                 appendWithToolsGroup(out, process)
             }

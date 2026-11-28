@@ -3,9 +3,7 @@ package net.xinkong.furagent.desktop.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -20,8 +18,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import net.xinkong.furagent.desktop.ui.theme.Radius
 import net.xinkong.furagent.shared.icons.Icons
+import net.xinkong.furagent.shared.ui.Radius
 
 /**
  * 桌面端功能导览（一页，可跳过）。
@@ -50,11 +48,7 @@ fun OnboardingGuideDialog(onFinished: () -> Unit) {
                     .widthIn(min = 480.dp, max = 560.dp)
                     .padding(24.dp)
             ) {
-                Column(
-                    Modifier
-                        .padding(24.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
+                ScrollableColumn(Modifier.padding(24.dp)) {
                     Text(
                         net.xinkong.furagent.shared.i18n.Localization.t("ui.welcome_to_furagent"),
                         fontSize = 20.sp,
@@ -81,7 +75,7 @@ fun OnboardingGuideDialog(onFinished: () -> Unit) {
                     )
                     GuideItem(
                         Icons.Default.Code,
-                        net.xinkong.furagent.shared.i18n.Localization.t("ui.custom_scripts_skill"),
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.custom_scripts"),
                         net.xinkong.furagent.shared.i18n.Localization.t("ui.sidebar_custom_scripts_put_python_scripts_in_furagent_script")
                     )
                     GuideItem(

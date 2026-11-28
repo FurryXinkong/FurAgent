@@ -1,5 +1,7 @@
 package net.xinkong.furagent.system
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
@@ -567,7 +569,7 @@ class ScreenAccessibilityService : AccessibilityService() {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "UI",
-                    "CHECK/UNCHECK 点击异常：${e.javaClass.simpleName}: ${e.message}"
+                    "CHECK/UNCHECK 点击异常：${e.describe}"
                 )
                 false
             }
@@ -611,7 +613,7 @@ class ScreenAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "UI",
-                "performAction 异常：${e.javaClass.simpleName}: ${e.message}"
+                "performAction 异常：${e.describe}"
             )
             false
         }
@@ -691,7 +693,7 @@ class ScreenAccessibilityService : AccessibilityService() {
                 } catch (e: Exception) {
                     AgentLogger.log(
                         "UI",
-                        "dispatchGesture 异常：${e.javaClass.simpleName}: ${e.message}"
+                        "dispatchGesture 异常：${e.describe}"
                     )
                     false
                 }

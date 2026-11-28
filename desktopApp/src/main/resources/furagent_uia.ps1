@@ -85,6 +85,106 @@ function Get-ControlTypeName($elem) {
     }
 }
 
+# ============================================================
+# 顶层窗口枚举与目标选择
+# 用 UIA RootElement 的顶层子节点，避免新增 P/Invoke。
+# ============================================================
+
+$script:activeTarget = $null
+
+function Get-TopWindows {
+    $list = New-Object System.Collections.ArrayList
+    try {
+        $root = [System.Windows.Automation.AutomationElement]::RootElement
+        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+        $child = $walker.GetFirstChild($root)
+        while ($null -ne $child) {
+            try {
+                $r = $child.Current.BoundingRectangle
+                $procId = [int]$child.Current.ProcessId
+                $procName = ""
+                if ($procId -gt 0) {
+                    try { $procName = [string](Get-Process -Id $procId -ErrorAction Stop).ProcessName } catch { }
+                }
+                [void]$list.Add(@{
+                    hwnd = [string]$child.Current.NativeWindowHandle
+                    title = [string]$child.Current.Name
+                    className = [string]$child.Current.ClassName
+                    pid = $procId
+                    processName = $procName
+                    visible = -not [bool]$child.Current.IsOffscreen
+                    bounds = @([int]$r.Left, [int]$r.Top, [int]$r.Right, [int]$r.Bottom)
+                })
+            } catch { }
+            $child = $walker.GetNextSibling($child)
+        }
+    } catch { }
+    return $list
+}
+
+function Do-Windows {
+    $windows = Get-TopWindows
+    return @{
+        ok = $true
+        windows = $windows
+        count = $windows.Count
+    }
+}
+
+function Match-Window($w, $t) {
+    if ($null -eq $t) { return $false }
+    if (-not [string]::IsNullOrWhiteSpace([string]$t.hwnd)) {
+        if ([string]$w.hwnd -ne [string]$t.hwnd) { return $false }
+    }
+    if ($null -ne $t.pid -and [int]$t.pid -gt 0) {
+        if ([int]$w.pid -ne [int]$t.pid) { return $false }
+    }
+    if (-not [string]::IsNullOrWhiteSpace([string]$t.title)) {
+        $q = [string]$t.title
+        $n = [string]$w.title
+        if ($t.titleExact -eq $true) {
+            if ($n -cne $q) { return $false }
+        } else {
+            if ($n.IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace([string]$t.className)) {
+        if (([string]$w.className).IndexOf([string]$t.className, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
+    }
+    return $true
+}
+
+function Do-SelectTarget($t) {
+    $windows = Get-TopWindows
+    $found = $null
+    foreach ($w in $windows) {
+        if (Match-Window $w $t) { $found = $w; break }
+    }
+    if ($null -eq $found) {
+        # 允许还没打开的窗口？不，交给 AI 先 windows 再 target。
+        return @{ ok = $false; error = "no window matches target; use op=windows to list" }
+    }
+    $script:activeTarget = $t
+    return @{ ok = $true; message = "target set"; window = $found }
+}
+
+# 读取 LegacyIAccessiblePattern（MSAA 桥接）暴露的属性。
+# Java/Win32 自绘/老程序的控件文本常走这条路，Current.Name 反而为空。
+function Get-LegacyProps($elem) {
+    $result = @{ hasLegacy = $false; name = ""; value = ""; role = ""; description = "" }
+    try {
+        $pattern = $null
+        if ($elem.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pattern)) {
+            $result.hasLegacy = $true
+            try { $result.name = [string]$pattern.Current.Name } catch { }
+            try { $result.value = [string]$pattern.Current.Value } catch { }
+            try { $result.role = [string]$pattern.Current.Role } catch { }
+            try { $result.description = [string]$pattern.Current.Description } catch { }
+        }
+    } catch { }
+    return $result
+}
+
 function Get-PatternFlags($elem) {
     $flags = @{
         clickable = $false
@@ -92,6 +192,7 @@ function Get-PatternFlags($elem) {
         scrollable = $false
         checkable = $false
         expandable = $false
+        legacy = $false
     }
     try {
         $patterns = $elem.GetSupportedPatterns()
@@ -111,6 +212,9 @@ function Get-PatternFlags($elem) {
             }
             if ($name -match 'ExpandCollapsePattern') {
                 $flags.expandable = $true
+            }
+            if ($name -match 'LegacyIAccessiblePattern') {
+                $flags.legacy = $true
             }
         }
     } catch { }
@@ -136,11 +240,34 @@ function New-Snap($elem, $depth, $parentId) {
         $hasFocus = [bool]$elem.Current.HasKeyboardFocus
     } catch { }
     $flags = Get-PatternFlags $elem
+    $legacy = Get-LegacyProps $elem
+
+    # LegacyIAccessible 桥接的控件 Current.Name 常为空，真实文本在 MSAA 层。
+    # 先补 text，再补 AutomationId（都没有时用 legacy role 作类别线索）。
+    $legacyText = ""
+    if ($legacy.hasLegacy) {
+        if (-not [string]::IsNullOrWhiteSpace($legacy.name)) { $legacyText = $legacy.name }
+        elseif (-not [string]::IsNullOrWhiteSpace($legacy.value)) { $legacyText = $legacy.value }
+        elseif (-not [string]::IsNullOrWhiteSpace($legacy.description)) { $legacyText = $legacy.description }
+    }
+    if ([string]::IsNullOrWhiteSpace($name) -and -not [string]::IsNullOrWhiteSpace($legacyText)) {
+        $name = $legacyText
+    }
+    if ([string]::IsNullOrWhiteSpace($aid) -and $legacy.hasLegacy -and
+            -not [string]::IsNullOrWhiteSpace($legacy.role)) {
+        $aid = "legacy:" + $legacy.role
+    }
+    if ($legacy.hasLegacy -and -not [string]::IsNullOrWhiteSpace($legacy.value)) {
+        $flags.editable = $true
+    }
+
+    # 放宽显著性：legacy 控件即使没 Name / Pattern，只要 MSAA 有内容就算有效。
+    # 这样 Java/老程序/自绘控件不会被 Visit-Node 直接剪掉。
     $selfSignificant = (
     -not [string]::IsNullOrWhiteSpace($name) -or
             -not [string]::IsNullOrWhiteSpace($aid) -or
             $flags.clickable -or $flags.editable -or $flags.scrollable -or
-            $flags.checkable -or $flags.expandable
+            $flags.checkable -or $flags.expandable -or $legacy.hasLegacy
     )
     $isZeroSize = ($bounds[2] - $bounds[0]) -le 0 -and ($bounds[3] - $bounds[1]) -le 0
     return @{
@@ -162,11 +289,48 @@ function New-Snap($elem, $depth, $parentId) {
         selfSignificant = $selfSignificant
         isZeroSize = $isZeroSize
         isOffscreen = $isOffscreen
+        legacy = $legacy.hasLegacy
     }
 }
 
 # 拿到"根"元素：优先前台窗口，兜底 RootElement
 function Get-TargetRoot {
+    # 指定目标窗口：直接遍历顶层 AutomationElement 匹配，避免 hwnd 字符串往返转换。
+    if ($null -ne $script:activeTarget) {
+        try {
+            $root = [System.Windows.Automation.AutomationElement]::RootElement
+            $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+            $child = $walker.GetFirstChild($root)
+            while ($null -ne $child) {
+                try {
+                    $t = $script:activeTarget
+                    $matched = $true
+                    if (-not [string]::IsNullOrWhiteSpace([string]$t.hwnd)) {
+                        if ([string]$child.Current.NativeWindowHandle -ne [string]$t.hwnd) { $matched = $false }
+                    }
+                    if ($matched -and $null -ne $t.pid -and [int]$t.pid -gt 0) {
+                        if ([int]$child.Current.ProcessId -ne [int]$t.pid) { $matched = $false }
+                    }
+                    if ($matched -and -not [string]::IsNullOrWhiteSpace([string]$t.title)) {
+                        $q = [string]$t.title
+                        $n = [string]$child.Current.Name
+                        if ($t.titleExact -eq $true) {
+                            if ($n -cne $q) { $matched = $false }
+                        } else {
+                            if ($n.IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { $matched = $false }
+                        }
+                    }
+                    if ($matched -and -not [string]::IsNullOrWhiteSpace([string]$t.className)) {
+                        if (([string]$child.Current.ClassName).IndexOf([string]$t.className, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { $matched = $false }
+                    }
+                    if ($matched) { return $child }
+                } catch { }
+                $child = $walker.GetNextSibling($child)
+            }
+        } catch { }
+        return $null
+    }
+    # 默认：前台窗口
     try {
         $hwnd = [UiaNative]::GetForegroundWindow()
         if ($hwnd -ne [IntPtr]::Zero) {
@@ -199,7 +363,8 @@ function Visit-Node($elem, $depth, $parentId) {
     $snap = New-Snap $elem $depth $parentId
 
     if ($snap.isOffscreen -and -not $snap.selfSignificant) { return $false }
-    if ($snap.isZeroSize -and -not $snap.selfSignificant) { return $false }
+    # zero-size 的 legacy 控件（Java 自绘常见）保留，否则 MSAA 内容永远进不了树。
+    if ($snap.isZeroSize -and -not $snap.selfSignificant -and -not $snap.legacy) { return $false }
 
     $childKept = $false
     try {
@@ -339,7 +504,7 @@ function Do-Find {
         $snap = New-Snap $elem $depth $parentId
 
         if ($snap.isOffscreen -and -not $snap.selfSignificant) { return }
-        if ($snap.isZeroSize -and -not $snap.selfSignificant) { return }
+        if ($snap.isZeroSize -and -not $snap.selfSignificant -and -not $snap.legacy) { return }
 
         if (Match-Node $snap $script:cmdRef) {
             $clean = @{
@@ -423,6 +588,14 @@ function Find-ElementForAction($cmd) {
                 }
                 if (-not $matched -and -not [string]::IsNullOrEmpty($targetText)) {
                     if ([string]$elem.Current.Name -eq $targetText) { $matched = $true }
+                    if (-not $matched) {
+                        $legacyForMatch = Get-LegacyProps $elem
+                        if ($legacyForMatch.hasLegacy -and
+                                ([string]$legacyForMatch.name -eq $targetText -or
+                                 [string]$legacyForMatch.value -eq $targetText)) {
+                            $matched = $true
+                        }
+                    }
                 }
                 if (-not $matched -and $hasBounds) {
                     $r = $elem.Current.BoundingRectangle
@@ -474,6 +647,10 @@ function Do-Action {
                     $pattern.Toggle()
                     return @{ ok = $true; message = "toggled" }
                 }
+                if ($elem.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pattern)) {
+                    $pattern.DoDefaultAction()
+                    return @{ ok = $true; message = "legacy default action invoked" }
+                }
                 return @{ ok = $false; error = "element does not support click patterns" }
             }
             'LONG_CLICK' {
@@ -490,13 +667,21 @@ function Do-Action {
                     $pattern.SetValue([string]$text)
                     return @{ ok = $true; message = "text set" }
                 }
-                return @{ ok = $false; error = "element does not support SET_TEXT (no ValuePattern)" }
+                if ($elem.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pattern)) {
+                    $pattern.SetValue([string]$text)
+                    return @{ ok = $true; message = "text set (legacy)" }
+                }
+                return @{ ok = $false; error = "element does not support SET_TEXT (no ValuePattern / LegacyValue)" }
             }
             'CLEAR_TEXT' {
                 $pattern = $null
                 if ($elem.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
                     $pattern.SetValue("")
                     return @{ ok = $true; message = "text cleared" }
+                }
+                if ($elem.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pattern)) {
+                    $pattern.SetValue("")
+                    return @{ ok = $true; message = "text cleared (legacy)" }
                 }
                 return @{ ok = $false; error = "element does not support CLEAR_TEXT" }
             }
@@ -812,6 +997,18 @@ while ($true) {
             }
             'find' {
                 $result = Do-Find $cmd
+            }
+            'windows' {
+                $result = Do-Windows
+            }
+            'target' {
+                $t = $cmd.target
+                if ($null -eq $t) {
+                    $script:activeTarget = $null
+                    $result = @{ ok = $true; message = "target cleared (back to foreground window)" }
+                } else {
+                    $result = Do-SelectTarget $t
+                }
             }
             'action' {
                 $result = Do-Action ([string]$cmd.nodeId) ([string]$cmd.action) ([string]$cmd.text) $cmd

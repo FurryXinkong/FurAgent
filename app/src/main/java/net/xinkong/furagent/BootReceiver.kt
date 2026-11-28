@@ -1,5 +1,7 @@
 package net.xinkong.furagent
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -19,10 +21,12 @@ class BootReceiver : BroadcastReceiver() {
                 try {
                     ScheduleStore.pruneExpired(appContext)
                     ScheduleStore.reregisterAll(appContext)
+                    // 作息闹钟是单次的，重启后系统已经把它清掉，必须强制重排
+                    net.xinkong.furagent.wake.AndroidWake.reschedule(appContext, force = true)
                 } catch (e: Exception) {
                     AgentLogger.log(
                         "ERR",
-                        "开机恢复定时任务失败：${e.javaClass.simpleName}: ${e.message}"
+                        "开机恢复定时任务失败：${e.describe}"
                     )
                 } finally {
                     try { pendingResult.finish() } catch (_: Exception) { }

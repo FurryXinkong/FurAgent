@@ -45,8 +45,32 @@ object MemoryPolicy {
      */
     fun autoMode(content: String, sessionId: String = ""): String = when {
         sessionId.isNotBlank() -> MODE_QUERY
-        content.startsWith("[项目]") || content.startsWith("[日志]") -> MODE_QUERY
+        // 标签语言统一：工具描述让 AI 写英文 [project]/[log]，历史记忆里是中文。
+        // 两边都认，避免 AI 省略 inject_mode 时把项目笔记误判成常驻。
+        isQueryTagged(content) -> MODE_QUERY
         else -> MODE_ALWAYS
+    }
+
+    /** 内容是否带「过程类」标签（中英文都认，大小写不敏感）。 */
+    fun isQueryTagged(content: String): Boolean {
+        val head = content.trimStart().take(16).lowercase()
+        return listOf("[项目]", "[日志]", "[project]", "[log]").any { head.startsWith(it) }
+    }
+
+    /**
+     * 把英文标签归一化成中文规范形，供各处消费。
+     * [project]→[项目]、[log]→[日志]、[preference]→[偏好]；已是中文或无标签则原样返回。
+     * 这样注入分组、检索标题、画像归类只需认中文一种，AI 写哪种都能正确归类。
+     */
+    fun normalizeTag(content: String): String {
+        val tags = listOf("[project]" to "[项目]", "[log]" to "[日志]", "[preference]" to "[偏好]")
+        for ((en, zh) in tags) {
+            if (content.startsWith(en, ignoreCase = true)) {
+                // 用长度截断而非 removePrefix：后者大小写敏感，遇到 [PROJECT] 会留 residue。
+                return zh + content.substring(en.length)
+            }
+        }
+        return content
     }
 
     /** 供工具返回的中文说明。 */

@@ -96,8 +96,10 @@ object FileOpsCore {
                 "已重命名：$oldPath -> $newPath"
             } else {
                 // 跨盘或权限导致 renameTo 失败，退化：复制 → 校验 → 源进回收站。
+                // 必须看复制函数自身的返回值/完整性，不能只看 dst.exists()：
+                // copyRecursively 部分失败时目录已存在，旧写法会误判成功并把源移入回收站，造成数据丢失。
                 val copied = if (src.isDirectory) {
-                    src.copyRecursively(dst, overwrite = true); dst.exists()
+                    src.copyRecursively(dst, overwrite = true)
                 } else {
                     src.copyTo(dst, overwrite = true); dst.exists() && dst.length() == src.length()
                 }
@@ -140,8 +142,11 @@ object FileOpsCore {
             dst.parentFile?.mkdirs()
             if (dst.exists() && overwrite) {
                 val bak = File(dst.parentFile, ".${dst.name}.furagent-bak-${System.currentTimeMillis()}")
-                if (dst.isDirectory) dst.copyRecursively(bak, overwrite = true)
-                else dst.copyTo(bak, overwrite = true)
+                // 备份必须成功后才认账：否则后续回滚会还原出一个不存在/不完整的备份，
+                // 覆盖失败时原目标永久丢失。
+                val bakOk = if (dst.isDirectory) dst.copyRecursively(bak, overwrite = true)
+                else { dst.copyTo(bak, overwrite = true); bak.exists() && bak.length() == dst.length() }
+                if (!bakOk) return "复制失败：无法备份已存在的目标 $dest，已中止以免覆盖后无法还原"
                 backup = bak
             }
             val ok = if (src.isDirectory) {

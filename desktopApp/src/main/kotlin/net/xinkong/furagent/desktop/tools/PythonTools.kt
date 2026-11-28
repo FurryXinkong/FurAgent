@@ -1,5 +1,14 @@
 package net.xinkong.furagent.desktop.tools
 
+import net.xinkong.furagent.shared.util.intIn
+import net.xinkong.furagent.shared.util.lower
+
+import net.xinkong.furagent.shared.util.str
+import net.xinkong.furagent.shared.util.strOr
+import net.xinkong.furagent.desktop.system.DesktopPlatform
+
+import net.xinkong.furagent.shared.util.describe
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -8,9 +17,13 @@ import net.xinkong.furagent.desktop.core.DesktopConfirmation
 import net.xinkong.furagent.desktop.core.TaskRuntime
 import net.xinkong.furagent.desktop.data.DesktopSettingsHolder
 import net.xinkong.furagent.desktop.system.DesktopLogger
+import net.xinkong.furagent.desktop.workbench.AgentWorkLoop
 import net.xinkong.furagent.shared.tools.ToolResult
+import net.xinkong.furagent.shared.workbench.WorkbenchBridge
 import org.json.JSONObject
 import java.io.File
+import net.xinkong.furagent.desktop.system.native.Win32Native
+import com.sun.jna.platform.win32.WinReg
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -27,7 +40,7 @@ object PythonTools {
         ToolDef(
             name = "python",
             displayName = "Python",
-            description = "执行 Python 3，可运行任意 Python 3 代码。op=run_code 执行一段 Python 源码（code，可选 args/timeout/work_dir/stdin）；op=run_file 执行已有 .py 文件（path，可选 args/timeout/work_dir/stdin）；op=info 查询 Python 版本与已安装包；op=install 通过 pip 安装包（package，可选 upgrade）。执行代码/文件/pip 安装前会弹确认。" +
+            description = "Execute Python 3 and run arbitrary Python 3 code. op=run_code runs a Python source string (code, optional args/timeout/work_dir/stdin); op=run_file runs an existing .py file (path, optional args/timeout/work_dir/stdin); op=info queries the Python version and installed packages; op=install installs a package via pip (package, optional upgrade). A confirmation prompt appears before running code/files or pip installs." +
                     "\n\n【注意】如果用户要求「做个脚本 / 加个功能 / 以后都用这个流程」，不要用 python 工具直接跑一段代码了事。" +
                     "持久化自定义脚本请用 skill 工具（tool_search(\"自定义脚本\") / tool_load(\"skill\")）创建：一个脚本就是一个 ~/.furagent/scripts/xxx.py，" +
                     "元数据写在该文件头部的模块级变量里（NAME / DESCRIPTION / PARAMS / TIMEOUT），由 skill 工具自动生成；不要手写缺元数据的裸 .py。",
@@ -60,6 +73,10 @@ object PythonTools {
             val f = File(configured)
             if (f.exists() && f.isFile) return configured
         }
+        // 内置 Python 优先于系统探测（用户手工配置仍可覆盖）。
+        net.xinkong.furagent.desktop.system.BundledPython.executable()?.let { bundled ->
+            if (File(bundled).isFile) return bundled
+        }
         cachedPython?.let { return it }
         val now = System.currentTimeMillis()
         if (now < pythonMissExpireAt) return null
@@ -70,7 +87,7 @@ object PythonTools {
     }
 
     private fun detectPython(): String? {
-        val isWin = System.getProperty("os.name").lowercase().contains("win")
+        val isWin = DesktopPlatform.isWindows
         val candidates = if (isWin) {
             listOf("python", "python3", "py")
         } else {
@@ -88,6 +105,38 @@ object PythonTools {
                 }
                 p.destroyForcibly()
             } catch (_: Exception) { }
+        }
+
+        if (isWin && Win32Native.isAvailable) {
+            // 先查权威注册表（PythonCore 与 App Paths），替代硬编码"猜路径"：
+            // 覆盖自定义安装目录、Microsoft Store 版、非默认版本号。
+            val found = mutableListOf<String>()
+            for (root in listOf(WinReg.HKEY_LOCAL_MACHINE, WinReg.HKEY_CURRENT_USER)) {
+                val base = "SOFTWARE\\Python\\PythonCore"
+                for (ver in Win32Native.registryGetKeys(root, base)) {
+                    val exe = Win32Native.registryGetString(root, "$base\\$ver\\InstallPath", "ExecutablePath")
+                    if (!exe.isNullOrBlank()) found.add(exe)
+                }
+            }
+            val appPaths = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths"
+            for (name in listOf("python.exe", "python3.exe")) {
+                val exe = Win32Native.registryGetString(WinReg.HKEY_LOCAL_MACHINE, "$appPaths\\$name", "")
+                    ?: Win32Native.registryGetString(WinReg.HKEY_CURRENT_USER, "$appPaths\\$name", "")
+                if (!exe.isNullOrBlank()) found.add(exe)
+            }
+            for (exe in found.distinct()) {
+                val f = File(exe)
+                if (!f.isFile) continue
+                try {
+                    val p = ProcessBuilder(f.absolutePath, "--version").redirectErrorStream(true).start()
+                    val out = p.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
+                    if (p.waitFor(5, TimeUnit.SECONDS) && p.exitValue() == 0 && out.startsWith("Python 3")) {
+                        DesktopLogger.info("Python", "注册表找到：${f.absolutePath}")
+                        return f.absolutePath
+                    }
+                    p.destroyForcibly()
+                } catch (_: Exception) { }
+            }
         }
 
         if (isWin) {
@@ -155,18 +204,18 @@ object PythonTools {
 
     suspend fun execute(name: String, args: JSONObject): ToolResult? {
         if (name != "python") return null
-        val op = args.optString("op", "").lowercase()
+        val op = args.str("op").lowercase()
 
         // 拦截 Python 代码里的删除操作。
         // AI 不得以任何方式直接删除文件，包括通过 python 绕过 delete_file。
         if (op == "run_code" || op == "run_file") {
-            val src = if (op == "run_code") args.optString("code", "")
+            val src = if (op == "run_code") args.str("code")
             else runCatching {
                 // 全文件流式检测，不再只读前 100KB——删除代码完全可能写在文件后段，
                 // 旧注释「删除操作永远在文件开头」是错误假设，会漏拦导致真删。
                 // 流式按块读，单块 64KB，不整文件读入内存；累计上限 4MB（超大脚本罕见，
                 // 且前 4MB 已足够覆盖任何正常书写的删除调用）。
-                val file = File(args.optString("path", ""))
+                val file = File(args.str("path"))
                 val sb = StringBuilder()
                 file.bufferedReader(Charsets.UTF_8).use { rdr ->
                     val buf = CharArray(65_536)
@@ -208,7 +257,13 @@ object PythonTools {
         Regex("""pathlib.*\.rmdir"""),
         Regex("""\.unlink\("""),
         Regex("""subprocess.*\b(rm|del|rmdir|rd)\b"""),
-        Regex("""os\.system\s*\(\s*['"]\s*(rm|del|rmdir|rd)\b""")
+        Regex("""os\.system\s*\(\s*['"]\s*(rm|del|rmdir|rd)\b"""),
+        // 截断文件（open(...,'w') 本身是合法写入，不能一刀切拦截；
+        // 真正不可恢复的是 truncate，这里只拦它）。
+        Regex("""\.truncate\s*\("""),
+        Regex("""os\.truncate"""),
+        Regex("""subprocess.*\bgit\s+(clean|reset)\b"""),
+        Regex("""os\.system\s*\(\s*['"]\s*git\s+(clean|reset)\b""")
     )
 
     private fun detectDestructivePython(code: String): String? {
@@ -221,14 +276,14 @@ object PythonTools {
 
     private suspend fun doRunCode(args: JSONObject): ToolResult {
         val python = currentPython() ?: return ToolResult.fail(notInstalledMsg())
-        val code = args.optString("code", "")
+        val code = args.str("code")
         if (code.isBlank()) return ToolResult.fail("未提供 code")
-        val timeoutSec = args.optInt("timeout", 120).coerceIn(1, 1800)
-        val workDirRaw = args.optString("work_dir", "").trim()
-        val stdin = args.optString("stdin", "")
+        val timeoutSec = args.intIn("timeout", 120, 1, 1800)
+        val workDirRaw = args.str("work_dir")
+        val stdin = args.str("stdin")
         // run_code 之前不支持 args，sys.argv 永远是空的。
         // 现在与 run_file 一致，支持传参（带引号解析）。
-        val extraArgs = args.optString("args", "").trim()
+        val extraArgs = args.str("args")
 
         val settings = DesktopSettingsHolder.current
         if (settings.requireConfirmPython) {
@@ -304,7 +359,7 @@ object PythonTools {
                 if (e is CancellationException) {
                     ensureActive()
                 }
-                DesktopLogger.error("Python", "run_code 异常：${e.javaClass.simpleName}: ${e.message}")
+                DesktopLogger.error("Python", "run_code 异常：${e.describe}")
                 ToolResult.fail("执行失败：${e.message}")
             }
         }
@@ -312,17 +367,17 @@ object PythonTools {
 
     private suspend fun doRunFile(args: JSONObject): ToolResult {
         val python = currentPython() ?: return ToolResult.fail(notInstalledMsg())
-        val pathStr = args.optString("path", "").trim()
+        val pathStr = args.str("path")
         if (pathStr.isBlank()) return ToolResult.fail("未提供 path")
         val file = File(pathStr)
         if (!file.exists()) return ToolResult.fail("文件不存在：$pathStr")
         if (!file.isFile) return ToolResult.fail("不是文件：$pathStr")
         if (!file.extension.equals("py", true)) return ToolResult.fail("不是 .py 文件")
 
-        val timeoutSec = args.optInt("timeout", 300).coerceIn(1, 3600)
-        val extraArgs = args.optString("args", "").trim()
-        val workDirRaw = args.optString("work_dir", "").trim()
-        val stdin = args.optString("stdin", "")
+        val timeoutSec = args.intIn("timeout", 300, 1, 3600)
+        val extraArgs = args.str("args")
+        val workDirRaw = args.str("work_dir")
+        val stdin = args.str("stdin")
 
         val settings = DesktopSettingsHolder.current
         if (settings.requireConfirmPython) {
@@ -385,7 +440,7 @@ object PythonTools {
                 if (e is CancellationException) {
                     ensureActive()
                 }
-                DesktopLogger.error("Python", "run_file 异常：${e.javaClass.simpleName}: ${e.message}")
+                DesktopLogger.error("Python", "run_file 异常：${e.describe}")
                 ToolResult.fail("执行失败：${e.message}")
             }
         }
@@ -422,7 +477,7 @@ object PythonTools {
 
     private suspend fun doInstallPackage(args: JSONObject): ToolResult {
         val python = currentPython() ?: return ToolResult.fail(notInstalledMsg())
-        val pkg = args.optString("package", "").trim()
+        val pkg = args.str("package")
         if (pkg.isBlank()) return ToolResult.fail("未提供 package")
         val upgrade = args.optBoolean("upgrade", false)
 
@@ -457,7 +512,7 @@ object PythonTools {
                 if (e is CancellationException) {
                     ensureActive()
                 }
-                DesktopLogger.error("Python", "pip 安装异常：${e.javaClass.simpleName}: ${e.message}")
+                DesktopLogger.error("Python", "pip 安装异常：${e.describe}")
                 ToolResult.fail("安装失败：${e.message}")
             }
         }
@@ -486,8 +541,24 @@ object PythonTools {
         val env = pb.environment()
         if (env["PYTHONIOENCODING"].isNullOrBlank()) env["PYTHONIOENCODING"] = "utf-8"
         if (env["PYTHONUTF8"].isNullOrBlank()) env["PYTHONUTF8"] = "1"
+        // 让 AI 写的条件脚本可以 `from furagent_api import emit`。
+        val apiDirs = listOf(
+            File("shared/src/jvmCommonMain/resources/python"),
+            File(System.getProperty("compose.application.resources.dir") ?: ".", "python")
+        ).filter { File(it, "furagent_api.py").isFile }
+        if (apiDirs.isNotEmpty()) {
+            val path = apiDirs.joinToString(File.pathSeparator) { it.absolutePath }
+            env["PYTHONPATH"] = listOf(env["PYTHONPATH"].orEmpty(), path)
+                .filter { it.isNotBlank() }.joinToString(File.pathSeparator)
+        }
+        // 内置 Python：把 pip 安装的包指向用户私有目录，避免写进安装目录（可能只读）。
+        net.xinkong.furagent.desktop.system.BundledPython.environment().forEach { (k, v) ->
+            if (env[k].isNullOrBlank()) env[k] = v
+        }
 
-        val p = pb.start()
+        val p = withContext(Dispatchers.IO) {
+            pb.start()
+        }
 
         if (stdin.isNotBlank()) {
             try {
@@ -499,7 +570,11 @@ object PythonTools {
                 DesktopLogger.warn("Python", "写 stdin 失败：${e.message}")
             }
         } else {
-            try { p.outputStream.close() } catch (_: Exception) { }
+            try {
+                withContext(Dispatchers.IO) {
+                    p.outputStream.close()
+                }
+            } catch (_: Exception) { }
         }
 
         val stdoutSb = StringBuilder()
@@ -532,20 +607,40 @@ object PythonTools {
         stdoutThread.start()
         stderrThread.start()
 
-        val finished = p.waitFor(timeoutSec.toLong(), TimeUnit.SECONDS)
+        val finished = withContext(Dispatchers.IO) {
+            p.waitFor(timeoutSec.toLong(), TimeUnit.SECONDS)
+        }
         val elapsed = System.currentTimeMillis() - start
 
         if (!finished) {
             p.destroyForcibly()
             // 杀进程后等读线程收尾，避免读到不完整内容 / 竞态。
-            try { stdoutThread.join(500) } catch (_: Exception) { }
-            try { stderrThread.join(500) } catch (_: Exception) { }
+            try {
+                withContext(Dispatchers.IO) {
+                    stdoutThread.join(500)
+                }
+            } catch (_: Exception) { }
+            try {
+                withContext(Dispatchers.IO) {
+                    stderrThread.join(500)
+                }
+            } catch (_: Exception) { }
+            ingestScriptEvents(stdoutSb.toString())
             return ProcResult(-1, stdoutSb.toString().trim(), stderrSb.toString().trim(), elapsed, true)
         }
 
-        try { stdoutThread.join(1000) } catch (_: Exception) { }
-        try { stderrThread.join(1000) } catch (_: Exception) { }
+        try {
+            withContext(Dispatchers.IO) {
+                stdoutThread.join(1000)
+            }
+        } catch (_: Exception) { }
+        try {
+            withContext(Dispatchers.IO) {
+                stderrThread.join(1000)
+            }
+        } catch (_: Exception) { }
 
+        ingestScriptEvents(stdoutSb.toString())
         return ProcResult(
             exitCode = p.exitValue(),
             stdout = stdoutSb.toString().trim(),
@@ -553,6 +648,14 @@ object PythonTools {
             durationMs = elapsed,
             timedOut = false
         )
+    }
+
+    /** 条件脚本通过 FURAGENT_EVENT / FURAGENT_ASK 输出行回呼工作台。 */
+    private fun ingestScriptEvents(stdout: String) {
+        val results = WorkbenchBridge.ingestScriptOutput(
+            net.xinkong.furagent.desktop.data.DesktopPaths.dataDir(), stdout
+        )
+        if (results.any { it.queued }) AgentWorkLoop.signal()
     }
 
     /**

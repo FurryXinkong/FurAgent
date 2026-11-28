@@ -1,9 +1,17 @@
 package net.xinkong.furagent.desktop
 
+import net.xinkong.furagent.shared.util.describe
+import net.xinkong.furagent.shared.data.SessionMeta
+import net.xinkong.furagent.shared.data.ChatMessage
+import net.xinkong.furagent.shared.data.Session
+
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import net.xinkong.furagent.shared.ui.LocalReducedMotion
+import net.xinkong.furagent.shared.ui.Motion
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -11,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.*
@@ -26,6 +35,10 @@ import net.xinkong.furagent.desktop.system.*
 import net.xinkong.furagent.desktop.tools.DesktopTools
 import net.xinkong.furagent.desktop.ui.*
 import net.xinkong.furagent.shared.data.deleteMessagePair
+import net.xinkong.furagent.shared.events.AgentCompletionEvent
+import net.xinkong.furagent.shared.events.AgentEventBus
+import net.xinkong.furagent.shared.events.EventDispatcher
+import net.xinkong.furagent.desktop.api.FurAgentApiServer
 import net.xinkong.furagent.shared.update.UpdateChecker
 import net.xinkong.furagent.shared.update.UpdateInfo
 import net.xinkong.furagent.shared.util.DateFormats
@@ -38,13 +51,22 @@ import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.milliseconds
 
 private fun shutdownAndExit() {
+    try { FurAgentApiServer.stop() } catch (_: Throwable) { }
     try { FurAgentMcpServer.stop() } catch (_: Throwable) { }
+    try { EventDispatcher.stop() } catch (_: Throwable) { }
+    try { net.xinkong.furagent.desktop.wake.WakeEngine.shutdown() } catch (_: Throwable) { }
+    try { net.xinkong.furagent.desktop.superagent.DesktopSuperagent.stop() } catch (_: Throwable) { }
+    try { net.xinkong.furagent.desktop.tools.ScrcpyTools.shutdownAll() } catch (_: Throwable) { }
+    try { net.xinkong.furagent.desktop.workbench.ProcessWatcher.stop() } catch (_: Throwable) { }
+    try { net.xinkong.furagent.desktop.wake.FileEventWatcher.stop() } catch (_: Throwable) { }
+    try { net.xinkong.furagent.desktop.workbench.AgentWorkLoop.stop() } catch (_: Throwable) { }
     try { TaskScheduler.stop() } catch (_: Throwable) { }
     try { BridgeServer.stop() } catch (_: Throwable) { }
     try { HttpFileServer.stop() } catch (_: Throwable) { }
     try { McpManager.shutdown() } catch (_: Throwable) { }
     try { DesktopSpeechHelper.stop() } catch (_: Throwable) { }
-    try { UiaScreenController.shutdown() } catch (_: Throwable) { }
+    try { JnaScreenController.shutdown() } catch (_: Throwable) { }
+    try { GlobalHotkeyManager.shutdown() } catch (_: Throwable) { }
     try { DesktopNotifier.shutdown() } catch (_: Throwable) { }
     try { DesktopLogger.info("SYS", "正在退出") } catch (_: Throwable) { }
     exitProcess(0)
@@ -55,17 +77,7 @@ private fun shutdownAndExit() {
  * 导出完成后直接把用户带到导出文件夹，不用自己去 ~/.furagent/exports 里找。
  */
 fun openPathInSystem(path: String) {
-    try {
-        val dir = File(path)
-        if (!dir.exists()) dir.mkdirs()
-        val os = System.getProperty("os.name").lowercase()
-        val cmd = when {
-            os.contains("win") -> arrayOf("explorer", dir.absolutePath)
-            os.contains("mac") -> arrayOf("open", dir.absolutePath)
-            else -> arrayOf("xdg-open", dir.absolutePath)
-        }
-        ProcessBuilder(*cmd).start()
-    } catch (_: Exception) { }
+    DesktopFileLauncher.openDirectory(path, createIfMissing = true)
 }
 
 /**
@@ -118,6 +130,9 @@ fun main() {
     // 最先装全局崩溃处理器，拦住 JVM 原生错误弹窗
     installGlobalCrashHandler()
 
+    // 设备根密钥必须在任何 SecretCodec 读写之前注入
+    net.xinkong.furagent.desktop.security.DesktopDeviceKey.install()
+
     // UI 卡死看门狗：独立守护线程，UI 超过 5 秒无心跳就把全线程栈 dump 到
     // ~/.furagent/logs/stuck-*.log。卡死时日志写不进去，只能靠这个抓现场。
     UiWatchdog.start()
@@ -139,13 +154,29 @@ fun main() {
             // 首次运行 自动创建所有目录和初始配置文件
             // 实现已移到 data/ConfigBootstrap.kt
             ConfigBootstrap.ensureAllConfigFiles()
+            // 内容句柄持久化：进程重启后 $vN 仍可解析。
+            net.xinkong.furagent.shared.util.ContentHandleStore.init(
+                DesktopPaths.dataDir()
+            )
+            // 上下文状态持久化：压缩摘要、用量快照、回溯累计重启后恢复，
+            // 不再重复调压缩模型、不再把请求视图退回全量历史。
+            net.xinkong.furagent.shared.util.ContextStateJvm.init(DesktopPaths.dataDir())
+            net.xinkong.furagent.shared.util.ConversationCompactor.init(DesktopPaths.dataDir())
 
             val s = DesktopSettings.load()
             DesktopLogger.init()
+            // 浏览器扩展随 FurAgent 内置，每次启动自动释放到数据目录。
+            // 浏览器侧的一次性加载仍由用户完成（Chrome/Edge 禁止程序静默安装扩展）。
+            runCatching { net.xinkong.furagent.desktop.system.PlaywrightDriver.ensureExtension() }
+                .onFailure { DesktopLogger.warn("Browser", "Extension deploy failed: ${it.message}") }
             net.xinkong.furagent.shared.tools.ToolLogger.setHook { tag, msg ->
                 DesktopLogger.info(tag, msg)
             }
             DesktopSettingsHolder.current = s
+            // 环境检测读取手工配置的工具路径（多版本探测时置顶）
+            EnvDetector.manualPathProvider = { key ->
+                DesktopSettingsHolder.current.toolPath(key).ifBlank { null }
+            }
             HttpFileServer.start(s.port + 1)
             BridgeServer.start(s.port)
             // 通知同步开关（手机 → 电脑）
@@ -154,14 +185,37 @@ fun main() {
             McpManager.startAll()
             // FurAgent 官方 MCP Server（按保存的开关启动；默认关闭）
             FurAgentMcpServer.startIfEnabled()
+            // 外部 REST API（非 MCP，默认关闭；登录 token 复用 HttpFileServer）
+            FurAgentApiServer.startIfEnabled()
+            // 统一完成事件：出站 webhook 分发器（配置 <configDir>/events.json，默认关闭）
+            EventDispatcher.start(
+                this,
+                File(DesktopPaths.configDir(), "events.json"),
+                File(DesktopPaths.dataDir(), "events_outbox.jsonl")
+            )
             // 启动时按设置清理 temp 目录（只删程序生成的、超过 N 天的文件）
             TempCleaner.cleanupOnStartup(s.tempCleanupDays)
             // 双端共用 安装桌面端脚本运行时（ProcessBuilder 调系统 python）
             SkillStore.install()
             // 首次运行时创建示例脚本，让用户知道脚本目录怎么用
             SkillStore.ensureExample()
+            // 启动项：按用户配置执行内置脚本 / 命令 / 外部脚本（异步，不阻塞 UI）
+            net.xinkong.furagent.desktop.startup.DesktopStartupRunner.onAppStart(this)
             // 屏幕控制（UIA）。内部异步探活，不阻塞启动。
-            UiaScreenController.init()
+            JnaScreenController.init()
+            GlobalHotkeyManager.init()
+            // 作息引擎：按 <dataDir>/wake/schedule.json 自主睡醒（关掉时只是一份待命的配置）
+            net.xinkong.furagent.desktop.wake.WakeEngine.init()
+            // 事件工作台：文件/进程/脚本事件统一排队，由同一个工作循环串行处理。
+            // 事件本身就是工作理由，不走作息引擎的「值不值得开口」判断。
+            net.xinkong.furagent.desktop.workbench.AgentWorkLoop.start()
+            net.xinkong.furagent.desktop.wake.FileEventWatcher.onHit = { rulePrompt, detail, lines ->
+                net.xinkong.furagent.desktop.wake.WakeEngine.onFileEvent(rulePrompt, detail, lines)
+            }
+            net.xinkong.furagent.desktop.wake.FileEventWatcher.start()
+            net.xinkong.furagent.desktop.workbench.ProcessWatcher.start()
+            // 目录式条件引擎：config/superagent 下的 API 与触发器命中后进同一个工作台。
+            net.xinkong.furagent.desktop.superagent.DesktopSuperagent.start()
 
             // 会话摘要：每天首次打开时异步跑一次（不阻塞 UI）
             launch {
@@ -250,7 +304,31 @@ fun main() {
 
             DisposableEffect(window) {
                 MainWindowHolder.register(window)
-                onDispose { MainWindowHolder.register(null) }
+                // 文件拖拽：AWT 窗口层接收拖进来的文件，转发给聊天输入区附件流水线。
+                val dropTarget = object : java.awt.dnd.DropTarget() {
+                    override fun drop(e: java.awt.dnd.DropTargetDropEvent) {
+                        try {
+                            e.acceptDrop(java.awt.dnd.DnDConstants.ACTION_COPY)
+                            val flavors = e.transferable.transferDataFlavors
+                            val fileFlavor = java.awt.datatransfer.DataFlavor.javaFileListFlavor
+                            val picked = if (flavors.any { it.equals(fileFlavor) }) {
+                                @Suppress("UNCHECKED_CAST")
+                                (e.transferable.getTransferData(fileFlavor) as? List<File>)
+                                    ?.filter { it.isFile } ?: emptyList()
+                            } else emptyList()
+                            FileDropBus.emit(picked)
+                            e.dropComplete(picked.isNotEmpty())
+                        } catch (_: Throwable) {
+                            e.dropComplete(false)
+                        }
+                    }
+                }
+                val oldTarget = window.dropTarget
+                window.dropTarget = dropTarget
+                onDispose {
+                    window.dropTarget = oldTarget
+                    MainWindowHolder.register(null)
+                }
             }
 
             fun quitApp() {
@@ -264,6 +342,7 @@ fun main() {
             fun applySettings(newSettings: DesktopSettings) {
                 settings = newSettings
                 DesktopSettingsHolder.current = newSettings
+                EnvDetector.clearCache()
                 settingsSaveScope.launch(Dispatchers.IO) { newSettings.save() }
             }
 
@@ -364,16 +443,16 @@ fun main() {
                             } else {
                                 try {
                                     val ct = when (type) {
-                                        net.xinkong.furagent.desktop.system.DesktopNotifier.NotificationType.NONE ->
-                                            androidx.compose.ui.window.Notification.Type.None
-                                        net.xinkong.furagent.desktop.system.DesktopNotifier.NotificationType.WARNING ->
-                                            androidx.compose.ui.window.Notification.Type.Warning
-                                        net.xinkong.furagent.desktop.system.DesktopNotifier.NotificationType.ERROR ->
-                                            androidx.compose.ui.window.Notification.Type.Error
-                                        else -> androidx.compose.ui.window.Notification.Type.Info
+                                        DesktopNotifier.NotificationType.NONE ->
+                                            Notification.Type.None
+                                        DesktopNotifier.NotificationType.WARNING ->
+                                            Notification.Type.Warning
+                                        DesktopNotifier.NotificationType.ERROR ->
+                                            Notification.Type.Error
+                                        else -> Notification.Type.Info
                                     }
                                     trayState.sendNotification(
-                                        androidx.compose.ui.window.Notification(title, content, ct)
+                                        Notification(title, content, ct)
                                     )
                                     true
                                 } catch (e: Exception) {
@@ -461,14 +540,15 @@ fun main() {
                     hiddenToTray = false
                     MainWindowHolder.activate()
                 },
+                // 右键菜单只用 ASCII：AWT 托盘菜单在 Windows 上不跟随 JVM 字体，
+                // 中文会变方块（历史问题）；英文标签能稳定渲染，且语义一目了然。
                 menu = {
-                    Item(net.xinkong.furagent.shared.i18n.Localization.t("ui.show_main_window")) {
+                    Item("Show FurAgent") {
                         hiddenToTray = false
                         MainWindowHolder.activate()
                     }
-                    Separator()
-                    Item(net.xinkong.furagent.shared.i18n.Localization.t("ui.exit_furagent")) { shutdownAndExit() }
-                }
+                    Item("Quit FurAgent") { shutdownAndExit() }
+                },
             )
         }
 
@@ -495,10 +575,10 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
         }
     }
 
-    var messages by remember { mutableStateOf<List<DesktopMessage>>(emptyList()) }
+    var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var currentSessionId by remember { mutableStateOf<String?>(null) }
     var sessionCreatedAt by remember { mutableStateOf(0L) }
-    var sessionList by remember { mutableStateOf<List<DesktopSessionMeta>>(emptyList()) }
+    var sessionList by remember { mutableStateOf<List<SessionMeta>>(emptyList()) }
     // 多会话并发 运行状态按会话隔离，切会话不互相干扰。
     // runningSessions：哪些会话正在跑；sessionThinking/sessionStreaming：各会话的中间态。
     var runningSessions by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -509,7 +589,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
     var sessionReasoning by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var sessionStreaming by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     // 多会话并发 运行中会话的最新消息列表（供悬浮窗显示非当前会话的工具名/进度）。
-    var sessionMessages by remember { mutableStateOf<Map<String, List<DesktopMessage>>>(emptyMap()) }
+    var sessionMessages by remember { mutableStateOf<Map<String, List<ChatMessage>>>(emptyMap()) }
     var inputText by remember { mutableStateOf("") }
     // 生成中排队的用户输入：按会话存已格式化的正文与图片，当前回复生成完再逐条执行。
     // 用户在 AI 回复途中补充的话不再被丢弃，且能改变后续生成方向。
@@ -609,13 +689,34 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
 
     var pendingImportFile by remember { mutableStateOf<File?>(null) }
     var pendingOverwriteFile by remember { mutableStateOf<File?>(null) }
-    var exportSessionId by remember { mutableStateOf<String?>(null) }
-    var renamingSessionId by remember { mutableStateOf<String?>(null) }
     var pendingDeleteSessionId by remember { mutableStateOf<String?>(null) }
+    var pendingBatchDeleteIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    // ---- 分组作用域状态 ----
+    var groupList by remember { mutableStateOf<List<net.xinkong.furagent.shared.data.ConversationGroup>>(emptyList()) }
+    var pendingDeleteGroup by remember { mutableStateOf<net.xinkong.furagent.shared.data.ConversationGroup?>(null) }
+    var knowledgeGroup by remember { mutableStateOf<net.xinkong.furagent.shared.data.ConversationGroup?>(null) }
+    var memoryGroup by remember { mutableStateOf<net.xinkong.furagent.shared.data.ConversationGroup?>(null) }
     // 体验优化 清空全部会话的二次确认
     var pendingClearAllSessions by remember { mutableStateOf(false) }
     var editingMessageId by remember { mutableStateOf<String?>(null) }
-    var editingContent by remember { mutableStateOf("") }
+
+    // 导出走直接落盘 + Toast，不再弹「是否包含工具消息」对话框。
+    fun exportSessionDirect(id: String, includeTools: Boolean) {
+        val session = DesktopSessionStore.load(id)
+        if (session == null) {
+            ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_no_longer_exists"))
+            return
+        }
+        val file = DesktopSessionStore.exportMarkdown(session, hideToolMessages = !includeTools)
+        if (file != null) {
+            ToastBus.info(
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.exported_to", file.absolutePath),
+                actionLabel = net.xinkong.furagent.shared.i18n.Localization.t("ui.open_folder")
+            ) { openPathInSystem(file.parent) }
+        } else {
+            ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.export_failed"))
+        }
+    }
 
     var showSearch by remember { mutableStateOf(false) }
     var scrollToMessageId by remember { mutableStateOf<String?>(null) }
@@ -655,7 +756,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
         val streaming = sessionStreaming[sessionId] ?: ""
         val base = sessionMessages[sessionId] ?: messages
         val withStreaming = if (streaming.isNotBlank()) {
-            base + DesktopMessage(
+            base + ChatMessage(
                 role = "assistant",
                 content = streaming,
                 type = "text",
@@ -676,7 +777,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                 else -> DesktopSessionStore.generateTitle(withStreaming)
             }
             DesktopSessionStore.save(
-                DesktopSession(
+                Session(
                     id = sessionId,
                     title = title,
                     createdAt = createdAt,
@@ -729,11 +830,20 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
 
     fun persist(
         sessionId: String? = currentSessionId,
-        history: List<DesktopMessage> = messages,
+        history: List<ChatMessage> = messages,
         createdAt: Long = sessionCreatedAt,
         refreshList: Boolean = true
     ) {
         val id = sessionId ?: return
+        // 空会话守卫：删光消息后 history 可能为空，继续 save 会造出空壳污染历史。
+        val existing = DesktopSessionStore.load(id)
+        if (!net.xinkong.furagent.shared.util.SessionHygiene.shouldPersist(history.size)) {
+            if (existing != null) {
+                DesktopSessionStore.delete(id)
+                sessionList = sessionList.filterNot { it.id == id }
+            }
+            return
+        }
         // 子会话标题保护 子会话标题带「↳ 」前缀，是子代理列表的识别依据。
         // 以前这里无条件 generateTitle，一 persist 就把前缀抹掉，
         // 子会话于是出现在主会话侧栏、又不在子代理列表里（看起来就像
@@ -741,7 +851,6 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
         // 现在：子会话（id 以 sub_ 开头）保留原标题。
         // load 不限于子会话：主会话也可能被用户手动重命名过。
         // titleLocked=true 表示用户手动设置过标题，persist 时保留，不覆盖。
-        val existing = DesktopSessionStore.load(id)
         val title = when {
             existing?.titleLocked == true -> existing.title
             existing?.title?.startsWith("↳") == true -> existing.title
@@ -749,7 +858,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
             else -> DesktopSessionStore.generateTitle(history)
         }
         DesktopSessionStore.save(
-            DesktopSession(
+            Session(
                 id = id,
                 title = title,
                 createdAt = createdAt,
@@ -760,17 +869,20 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
             )
         )
         if (refreshList) {
-            sessionList = DesktopSessionStore.list().filter { it.parentId == null }
+            sessionList = DesktopSessionStore.listHistory()
         }
     }
 
-    fun startNewSession() {
+    fun startNewSession(groupId: String = "") {
         val s = DesktopSessionStore.newSession()
+        if (groupId.isNotBlank()) DesktopSessionStore.setGroup(s.id, groupId)
         DesktopConfirmation.clearSession()
         currentSessionId = s.id
         sessionCreatedAt = s.createdAt
         messages = emptyList()
-        sessionList = DesktopSessionStore.list().filter { it.parentId == null }
+        sessionList = DesktopSessionStore.listHistory()
+        net.xinkong.furagent.shared.ContextUsageStore.resetForSession(s.id)
+        net.xinkong.furagent.shared.ContextTraceStore.resetForSession(s.id)
     }
 
     fun switchSession(id: String) {
@@ -779,6 +891,9 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
         currentSessionId = s.id
         sessionCreatedAt = s.createdAt
         messages = s.messages
+        // P2 #3：切会话立即切到该会话自己的用量快照（无则清零），不让旧会话数字残留。
+        net.xinkong.furagent.shared.ContextUsageStore.resetForSession(s.id)
+        net.xinkong.furagent.shared.ContextTraceStore.resetForSession(s.id)
     }
 
     fun duplicateSession(id: String) {
@@ -787,7 +902,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                 DesktopSessionStore.duplicate(id)
             }
             if (result != null) {
-                sessionList = DesktopSessionStore.list().filter { it.parentId == null }
+                sessionList = DesktopSessionStore.listHistory()
                 ToastBus.info("已复制会话「${result.title}」")
             } else {
                 ToastBus.error("复制失败：会话不存在")
@@ -806,7 +921,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                 DesktopSessionStore.importSingleSession(f)
             }
             if (result.success) {
-                sessionList = DesktopSessionStore.list().filter { it.parentId == null }
+                sessionList = DesktopSessionStore.listHistory()
                 result.sessionId?.let { switchSession(it) }
                 currentPage = AppPage.CHAT
                 ToastBus.info("已导入「${result.sessionTitle}」（${result.messageCount} 条消息）")
@@ -816,7 +931,64 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
         }
     }
 
-    fun runAgent(history: List<DesktopMessage>) {
+    // 立即压缩执行器：压缩只产出「请求视图摘要」写入上下文追踪，
+    // UI 聊天记录一条不动、也不插入任何摘要卡；进度和结果都用灰色胶囊表达。
+    // 放在这里（persist 之后）是因为 Kotlin 局部函数不能前向引用。
+    DisposableEffect(Unit) {
+        net.xinkong.furagent.shared.ContextUsageStore.registerCompactExecutor {
+            val sid = currentSessionId ?: return@registerCompactExecutor false
+            val hist = sessionMessages[sid] ?: messages
+            // 必须现场重新加载：DisposableEffect(Unit) 的闭包捕获的是首次组合时的
+            // settings 快照，用户后来重填的 API Key 不会反映进去（磁盘对、内存旧）。
+            // 现场 load 还能覆盖 MCP / 外部工具改设置的路径，不依赖 UI 重组。
+            val liveSettings = DesktopSettings.load()
+            val outcome = DesktopAgent.compactNow(liveSettings, hist, sid)
+            val result = outcome.result
+            // 成功与失败都用 system_note 常驻聊天记录；失败按真实原因写，不再一律说"内容不足"。
+            val note = if (result != null) {
+                net.xinkong.furagent.shared.i18n.Localization.t(
+                    "ui.compaction_done", result.savedChars
+                )
+            } else {
+                val key = when (outcome.failure) {
+                    net.xinkong.furagent.shared.util.ManualCompactFailure.NO_PROFILE,
+                    net.xinkong.furagent.shared.util.ManualCompactFailure.NO_KEY -> "ui.compact_no_key"
+                    net.xinkong.furagent.shared.util.ManualCompactFailure.LLM_FAILED ->
+                        if (outcome.detail.isNullOrBlank()) "ui.compact_failed" else "ui.compact_failed_detail"
+                    else -> "ui.compact_too_short"
+                }
+                if (key == "ui.compact_failed_detail") {
+                    net.xinkong.furagent.shared.i18n.Localization.t(key, outcome.detail.orEmpty())
+                } else {
+                    net.xinkong.furagent.shared.i18n.Localization.t(key)
+                }
+            }
+            if (currentSessionId == sid) {
+                withContext(Dispatchers.Main) {
+                    val base = sessionMessages[sid] ?: hist
+                    val last = base.lastOrNull()
+                    // 连续失败只保留一条：文案相同就替换时间，避免刷屏；note 永久保留。
+                    val withNote = if (last?.type == "system_note" && last.content == note) {
+                        base
+                    } else {
+                        base + ChatMessage(
+                            role = "system",
+                            type = "system_note",
+                            content = note,
+                            timestamp = System.currentTimeMillis()
+                        )
+                    }
+                    sessionMessages = sessionMessages + (sid to withNote)
+                    messages = withNote
+                    persist(sid, withNote, sessionCreatedAt)
+                }
+            }
+            result != null
+        }
+        onDispose {}
+    }
+
+    fun runAgent(history: List<ChatMessage>, continuationPrefix: String = "") {
         val profile = settings.currentProfile()
         if (profile == null || profile.apiKey.isBlank()) {
             currentPage = AppPage.SETTINGS
@@ -879,6 +1051,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                     settings = settings,
                     history = history,
                     sessionId = taskSessionId,
+                    continuationPrefix = continuationPrefix,
                     onUpdate = { newList ->
                         if (!isCurrent()) return@runTurn
                         // 只更新内存状态，不在每次消息变化时写盘（persist 移到 onStreamCommit/finally）
@@ -899,6 +1072,19 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                     onError = { err ->
                         if (!isCurrent()) return@runTurn
                         // 错误走独立状态：不进消息列表（不占 AI 聊天气泡）
+                        // 半句话不能丢：存成 interrupted 消息，供「从这里继续」使用。
+                        val partial = sessionStreaming[taskSessionId].orEmpty().trimEnd()
+                        if (partial.isNotBlank()) {
+                            val cur = sessionMessages[taskSessionId].orEmpty()
+                            val last = cur.lastOrNull()
+                            if (last == null || last.content != partial) {
+                                val withPartial = cur + ChatMessage(
+                                    role = "assistant", content = partial, type = "text", interrupted = true
+                                )
+                                sessionMessages = sessionMessages + (taskSessionId to withPartial)
+                                if (currentSessionId == taskSessionId) messages = withPartial
+                            }
+                        }
                         sessionError = sessionError + (taskSessionId to err)
                     },
                     onReasoning = { r ->
@@ -928,6 +1114,11 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                     },
                     // 会话专用提示词：每轮发送前实时读盘，编辑后下一轮即生效
                     sessionPrompt = DesktopSessionStore.load(taskSessionId)?.systemPrompt ?: "",
+                    sampling = DesktopSessionStore.load(taskSessionId)?.sampling,
+                    // 会话级能力开关：同样每轮实时读盘，在「会话设置」里改完下一轮就生效。
+                    // 三态：null 或 false 都视为允许（默认全开），只有 true 才关闭。
+                    allowTools = DesktopSessionStore.load(taskSessionId)?.toolsDisabled != true,
+                    allowMemory = DesktopSessionStore.load(taskSessionId)?.memoryDisabled != true,
                     // 排队消息：在工具循环之间注入，让用户在 AI 回答期间补发的消息
                     // 在“这一轮回答完成后”立即被 AI 看到，不必等整个任务结束。
                     takeQueuedUserMessage = {
@@ -944,9 +1135,27 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                 )
                 if (isCurrent()) {
                     persist(taskSessionId, result, taskCreatedAt)
+                    AgentEventBus.publish(AgentCompletionEvent.make(
+                        sessionId = taskSessionId,
+                        turnId = myToken.toString(),
+                        status = AgentCompletionEvent.STATUS_SUCCESS,
+                        finalText = result.lastOrNull { it.role == "assistant" && it.type == "text" }?.content.orEmpty(),
+                        toolCount = result.count { it.type == "tool_call" },
+                        startedAt = sessionCreatedAt,
+                        platform = "desktop"
+                    ))
                     sessionMessages = sessionMessages + (taskSessionId to result)
                     if (currentSessionId == taskSessionId) {
                         messages = result
+                    }
+                    // 最终结果弹窗：只取最后一条 assistant 文本，工作过程不弹。
+                    if (settings.notifyFinalReply && currentSessionId == taskSessionId) {
+                        val lastReply = result.lastOrNull {
+                            it.role == "assistant" && it.type == "text"
+                        }?.content.orEmpty()
+                        if (lastReply.isNotBlank()) {
+                            DesktopNotifier.notify("AI 已回复", lastReply.take(200))
+                        }
                     }
                     if (settings.autoSpeak && currentSessionId == taskSessionId) {
                         val last = result.lastOrNull {
@@ -956,7 +1165,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                             val clean = cleanForSpeech(last.content)
                             if (clean.isNotBlank()) {
                                 try {
-                                    DesktopSpeechHelper.speak(clean)
+                                    DesktopSpeechHelper.speakSmart(clean)
                                 } catch (e: Exception) {
                                     DesktopLogger.warn("Agent", "TTS 启动失败：${e.message}")
                                 }
@@ -969,19 +1178,30 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                 // 否则会穿出协程直达 EDT 弹原生 Error 框并打崩进程
                 DesktopLogger.error(
                     "Agent",
-                    "runAgent 任务异常：${e.javaClass.simpleName}: ${e.message}\n" +
+                    "runAgent 任务异常：${e.describe}\n" +
                             e.stackTrace.take(5).joinToString("\n") { "  at $it" }
                 )
                 // 异常退出时也要保存已产生的消息；
                 // 非用户主动停止的异常写一条系统提示进会话，避免对话"无声死亡"只留日志
                 if (isCurrent()) {
+                    val cancelled = e is CancellationException
+                    AgentEventBus.publish(AgentCompletionEvent.make(
+                        sessionId = taskSessionId,
+                        turnId = myToken.toString(),
+                        status = if (cancelled) AgentCompletionEvent.STATUS_CANCELLED else AgentCompletionEvent.STATUS_FAILED,
+                        finalText = "",
+                        error = e.describe,
+                        toolCount = (sessionMessages[taskSessionId] ?: history).count { it.type == "tool_call" },
+                        startedAt = sessionCreatedAt,
+                        platform = "desktop"
+                    ))
                     // 用本会话的历史，不动当前显示的 messages
                     val base = sessionMessages[taskSessionId] ?: history
                     val newList = if (e !is CancellationException) {
-                        base + DesktopMessage(
+                        base + ChatMessage(
                             role = "system",
                             type = "system_note",
-                            content = "本轮执行异常已中断：${e.javaClass.simpleName}: ${e.message}",
+                            content = "本轮执行异常已中断：${e.describe}",
                             timestamp = System.currentTimeMillis()
                         )
                     } else base
@@ -1011,7 +1231,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                     val q = queuedInputs[taskSessionId]?.firstOrNull()
                     if (q != null) {
                         queuedInputs = queuedInputs + (taskSessionId to queuedInputs[taskSessionId]!!.drop(1))
-                        val nextUser = DesktopMessage(role = "user", content = q.content, imagePaths = q.imagePaths)
+                        val nextUser = ChatMessage(role = "user", content = q.content, imagePaths = q.imagePaths)
                         val nextHistory = hist + nextUser
                         messages = nextHistory
                         persist(taskSessionId, nextHistory, taskCreatedAt, refreshList = false)
@@ -1022,7 +1242,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                 // G6 竞态：只移除"自己"这个 job。用户点停止后立刻发新消息会创建
                 // 新 job，旧 job 的 finally 延迟执行若无条件删 sessionJobs[sid]，
                 // 会把新 job 一起删掉 → 新任务再也无法被停止。
-                if (sessionJobs[taskSessionId] === coroutineContext[kotlinx.coroutines.Job]) {
+                if (sessionJobs[taskSessionId] === coroutineContext[Job]) {
                     sessionJobs = sessionJobs - taskSessionId
                 }
             }
@@ -1030,8 +1250,26 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
         sessionJobs = sessionJobs + (taskSessionId to job)
     }
 
-    fun send(attachments: List<PendingAttachment>) {
-        val text = inputText.trim()
+    /** 从被中断的半句话继续：摘掉中断消息，把正文作为 prefill 注入模型。 */
+    fun continueFrom(message: ChatMessage) {
+        val target = net.xinkong.furagent.shared.data.MessageContinuation
+            .findTarget(listOf(message)) ?: return
+        val sid = currentSessionId ?: return
+        if (sid in runningSessions) return
+        val base = sessionMessages[sid] ?: messages
+        val idx = base.indexOfLast { it.id == message.id }
+        if (idx < 0) return
+        // 用共享函数摘目标本体：尾部 system_note 是永久历史，不再随截断一起丢掉。
+        val truncated = net.xinkong.furagent.shared.data.MessageContinuation
+            .historyForContinuation(base, target)
+        sessionMessages = sessionMessages + (sid to truncated)
+        messages = truncated
+        persist()
+        runAgent(truncated, continuationPrefix = target.prefix)
+    }
+
+    fun send(attachments: List<PendingAttachment>, overrideText: String? = null) {
+        val text = (overrideText ?: inputText).trim()
         if (text.isBlank() && attachments.isEmpty()) return
         // 子代理只读 子会话是 AI 派发的任务上下文，用户不能直接发消息，
         // 否则会污染子代理上下文。AI 追问走 run_sub_session 的 session_id 参数。
@@ -1114,7 +1352,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                 return@launch
             }
 
-            val userMsg = DesktopMessage(role = "user", content = content, imagePaths = finalImages)
+            val userMsg = ChatMessage(role = "user", content = content, imagePaths = finalImages)
             val withUser = (sessionMessages[currentSessionId] ?: messages) + userMsg
             messages = withUser
             persist()
@@ -1151,7 +1389,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                 ToastBus.error("导入失败：${result.error ?: "未知错误"}")
                 return
             }
-            sessionList = DesktopSessionStore.list().filter { it.parentId == null }
+            sessionList = DesktopSessionStore.listHistory()
             if (currentSessionId == null || sessionList.none { it.id == currentSessionId }) {
                 val first = sessionList.firstOrNull()
                 if (first != null) switchSession(first.id) else startNewSession()
@@ -1165,7 +1403,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
             ToastBus.error("导入失败：${result.error ?: "未知错误"}")
             return
         }
-        sessionList = DesktopSessionStore.list().filter { it.parentId == null }
+        sessionList = DesktopSessionStore.listHistory()
         if (currentSessionId == null || sessionList.none { it.id == currentSessionId }) {
             val first = sessionList.firstOrNull()
             if (first != null) switchSession(first.id) else startNewSession()
@@ -1259,10 +1497,13 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                 DesktopSessionStore.list().firstOrNull { it.parentId == null }?.id ?: ""
             }
             if (target.isBlank()) return@collect
-            val notice = DesktopMessage(
+            val decisionBlock = if (e.decisionRequests.isEmpty()) "" else
+                "\n\n【子代理请求决策】以下问题由后台子代理升级给你（未打扰用户），请结合上下文决定并回复用户：\n" +
+                        e.decisionRequests.joinToString("\n---\n")
+            val notice = ChatMessage(
                 role = "system",
                 content = "【子代理完成】「${e.title}」（${e.subId}）已完成，共 ${e.msgCount} 条消息。\n" +
-                        "结果摘要：\n${e.summary}",
+                        "结果摘要：\n${e.summary}$decisionBlock",
                 timestamp = System.currentTimeMillis()
             )
             if (currentSessionId == target) {
@@ -1270,7 +1511,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                 val title = sessionList.find { it.id == target }?.title ?: "对话"
                 withContext(Dispatchers.IO) {
                     DesktopSessionStore.save(
-                        DesktopSession(
+                        Session(
                             id = target,
                             title = title,
                             createdAt = sessionCreatedAt,
@@ -1300,7 +1541,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                 messages = messages + e.message
                 persist()
             }
-            sessionList = DesktopSessionStore.list().filter { it.parentId == null }
+            sessionList = DesktopSessionStore.listHistory()
         }
     }
     // MCP / 后台操作改数据 → UI 即时刷新（会话/设置；记忆等由各页订阅）
@@ -1309,7 +1550,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
             when (ev) {
                 is UiRefreshBus.RefreshEvent.Sessions -> {
                     sessionList = withContext(Dispatchers.IO) {
-                        DesktopSessionStore.list().filter { it.parentId == null }
+                        DesktopSessionStore.listHistory()
                     }
                     val sid = ev.sessionId
                     if (sid != null && sid == currentSessionId) {
@@ -1341,17 +1582,23 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
     }
 
     LaunchedEffect(Unit) {
-        // 子会话(parentId!=null)不进历史列表：它们只是 agent 进程产生的临时子会话，
-        // 应通过主会话展开查看。首屏这里此前漏了过滤，导致子会话混入（其余刷新点都已过滤）。
-        val list = DesktopSessionStore.list().filter { it.parentId == null }
+        // 首屏三次磁盘读取全在 IO 线程完成，避免启动瞬间卡住 Compose 首帧。
+        val (list, groups, first) = withContext(Dispatchers.IO) {
+            // 子会话(parentId!=null)不进历史列表：它们只是 agent 进程产生的临时子会话，
+            // 应通过主会话展开查看。
+            val l = DesktopSessionStore.listHistory()
+            Triple(
+                l,
+                net.xinkong.furagent.shared.data.GroupStore.readAll(DesktopPaths.dataDir()),
+                l.firstOrNull()?.let { DesktopSessionStore.load(it.id) }
+            )
+        }
         sessionList = list
-        if (list.isNotEmpty()) {
-            val s = DesktopSessionStore.load(list.first().id)
-            if (s != null) {
-                currentSessionId = s.id
-                sessionCreatedAt = s.createdAt
-                messages = s.messages
-            }
+        groupList = groups
+        if (first != null) {
+            currentSessionId = first.id
+            sessionCreatedAt = first.createdAt
+            messages = first.messages
         } else startNewSession()
     }
 
@@ -1359,12 +1606,15 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
 
     var sidebarSortMode by remember { mutableIntStateOf(0) }
     val sortedSessions = remember(sessionList, sidebarSortMode) {
-        when (sidebarSortMode) {
+        val inner = when (sidebarSortMode) {
             1 -> sessionList.sortedBy { it.updatedAt }
             2 -> sessionList.sortedBy { it.title.lowercase() }
             3 -> sessionList.sortedByDescending { it.messageCount }
             else -> sessionList.sortedByDescending { it.updatedAt }
         }
+        // 置顶优先，组内沿用当前排序
+        inner.sortedWith(compareByDescending<net.xinkong.furagent.shared.data.SessionMeta> { it.pinned }
+            .thenByDescending { it.updatedAt })
     }
 
     Row(Modifier.fillMaxSize()) {
@@ -1377,34 +1627,103 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
             currentSessionId = currentSessionId,
             runningSessions = runningSessions,
             onToggleExpand = { sidebarExpanded = !sidebarExpanded },
-            onNavigate = { currentPage = it },
-            onNewChat = { startNewSession(); currentPage = AppPage.CHAT },
-            onSelectSession = { switchSession(it) },
+            onNavigate = { EditorPageBus.close(); currentPage = it; knowledgeGroup = null; memoryGroup = null },
+            onNewChat = { EditorPageBus.close(); startNewSession(); currentPage = AppPage.CHAT; knowledgeGroup = null; memoryGroup = null },
+            onSelectSession = { EditorPageBus.close(); switchSession(it); knowledgeGroup = null; memoryGroup = null },
             onDeleteSession = { pendingDeleteSessionId = it },
-            onRenameSession = { renamingSessionId = it },
-            onExportSession = { exportSessionId = it },
+            onRenameSession = { id, title ->
+                DesktopSessionStore.load(id)?.let { s ->
+                    DesktopSessionStore.save(
+                        s.copy(title = title, titleLocked = true, updatedAt = System.currentTimeMillis())
+                    )
+                }
+                sessionList = DesktopSessionStore.listHistory()
+            },
+            onExportSession = { id, includeTools -> exportSessionDirect(id, includeTools) },
             onDuplicateSession = { id -> duplicateSession(id) },
             onImportSession = { pickAndImportSingleSession() },
             onClearAllSessions = { pendingClearAllSessions = true },
             sortMode = sidebarSortMode,
-            onSortModeChange = { sidebarSortMode = it }
+            onSortModeChange = { sidebarSortMode = it },
+            onTogglePin = { id, pinned ->
+                net.xinkong.furagent.desktop.data.DesktopSessionStore.setPinned(id, !pinned)
+                sessionList = net.xinkong.furagent.desktop.data.DesktopSessionStore.listHistory()
+            },
+            groups = groupList,
+            onNewGroup = { name ->
+                val now = System.currentTimeMillis()
+                val g = net.xinkong.furagent.shared.data.ConversationGroup(
+                    id = java.util.UUID.randomUUID().toString(), name = name,
+                    createdAt = now, updatedAt = now
+                )
+                net.xinkong.furagent.shared.data.GroupStore.upsert(DesktopPaths.dataDir(), g)
+                groupList = net.xinkong.furagent.shared.data.GroupStore.readAll(DesktopPaths.dataDir())
+                ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.group.created"))
+            },
+            onRenameGroup = { g, name ->
+                net.xinkong.furagent.shared.data.GroupStore.upsert(
+                    DesktopPaths.dataDir(), g.copy(name = name, updatedAt = System.currentTimeMillis())
+                )
+                groupList = net.xinkong.furagent.shared.data.GroupStore.readAll(DesktopPaths.dataDir())
+            },
+            onDeleteGroup = { pendingDeleteGroup = it },
+            onNewChatInGroup = { gid -> startNewSession(gid); currentPage = AppPage.CHAT },
+            onMoveSession = { id, gid ->
+                net.xinkong.furagent.desktop.data.DesktopSessionStore.setGroup(id, gid)
+                sessionList = net.xinkong.furagent.desktop.data.DesktopSessionStore.listHistory()
+            },
+            onConfigureGroupKnowledge = { knowledgeGroup = it },
+            onConfigureGroupMemory = { memoryGroup = it },
+            onBatchMoveSessions = { ids, gid ->
+                ids.forEach { DesktopSessionStore.setGroup(it, gid) }
+                sessionList = DesktopSessionStore.listHistory()
+                ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.batch.moved", ids.size))
+            },
+            onBatchExportSessions = { ids ->
+                var done = 0
+                ids.forEach { id ->
+                    val session = DesktopSessionStore.load(id)
+                    if (session != null && DesktopSessionStore.exportMarkdown(session, hideToolMessages = true) != null) done++
+                }
+                ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.batch.exported", done))
+            },
+            onBatchDeleteSessions = { ids ->
+                if (ids.isNotEmpty()) pendingBatchDeleteIds = ids
+            }
         )
 
         Box(Modifier.width(1.dp).fillMaxHeight().background(BorderColor()))
 
         GlassBackground {
-            AnimatedContent(
+            // P2 #1：页面级 slide+fade 统一读 Motion 时长；减弱动效开关下 0ms。
+            // 从任意页面进入 KNOWLEDGE（含日记 tab）时这段页面过渡与页内 tab 淡入叠加生效。
+            val reduceMotion = LocalReducedMotion.current
+            val pageEnterMs = Motion.duration(Motion.SLOW_MS, reduceMotion)
+            val pageFadeInMs = Motion.duration(Motion.NORMAL_MS, reduceMotion)
+            val pageExitMs = Motion.duration(Motion.NORMAL_MS, reduceMotion)
+            val pageFadeOutMs = Motion.duration(Motion.QUICK_MS, reduceMotion)
+            // AI 结构化问答卡片内联在对话流末尾（非模态，不遮挡背后 UI）。
+            val pendingAsk by DesktopAskUserBroker.pending.collectAsState()
+            when {
+                EditorPageBus.current != null -> EditorPageHost()
+                knowledgeGroup != null || memoryGroup != null -> GroupConfigPanel(
+                    group = (knowledgeGroup ?: memoryGroup)!!,
+                    groups = groupList,
+                    initialTab = if (knowledgeGroup != null) 0 else 1,
+                    onClose = { knowledgeGroup = null; memoryGroup = null }
+                )
+                else -> AnimatedContent(
                 targetState = currentPage,
                 transitionSpec = {
                     val forward = targetState.ordinal > initialState.ordinal
                     val enter = slideInHorizontally(
-                        animationSpec = tween(280, easing = FastOutSlowInEasing),
+                        animationSpec = tween(pageEnterMs, easing = FastOutSlowInEasing),
                         initialOffsetX = { w -> if (forward) w / 8 else -w / 8 }
-                    ) + fadeIn(tween(240, easing = FastOutSlowInEasing))
+                    ) + fadeIn(tween(pageFadeInMs, easing = FastOutSlowInEasing))
                     val exit = slideOutHorizontally(
-                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        animationSpec = tween(pageExitMs, easing = FastOutSlowInEasing),
                         targetOffsetX = { w -> if (forward) -w / 8 else w / 8 }
-                    ) + fadeOut(tween(180, easing = FastOutSlowInEasing))
+                    ) + fadeOut(tween(pageFadeOutMs, easing = FastOutSlowInEasing))
                     enter togetherWith exit
                 },
                 label = "pageTransition"
@@ -1435,6 +1754,9 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                             val sid = currentSessionId
                             if (sid != null) sessionError = sessionError + (sid to "")
                         },
+                        samplingTemperature = settings.currentProfile()?.temperature ?: 0.1,
+                        samplingPresence = settings.currentProfile()?.presencePenalty ?: 0.0,
+                        samplingFrequency = settings.currentProfile()?.frequencyPenalty ?: 0.0,
                         scrollToMessageId = scrollToMessageId,
                         onScrollToMessageHandled = { scrollToMessageId = null },
                         onInputChange = { inputText = it },
@@ -1443,6 +1765,11 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                         queuedCount = queuedInputs[currentSessionId]?.size ?: 0,
                         pendingUserMessages = queuedInputs[currentSessionId]?.map { it.content } ?: emptyList(),
                         onStop = { stopAgent() },
+                        askHeader = pendingAsk?.header,
+                        askQuestion = pendingAsk?.question,
+                        askOptions = pendingAsk?.options ?: emptyList(),
+                        onAskAnswer = { answer -> DesktopAskUserBroker.answer(answer) },
+                        onAskSkip = { DesktopAskUserBroker.answer("用户未回答，请按你认为最合理的方式继续。") },
                         onOpenSettings = { currentPage = AppPage.SETTINGS },
                         onOpenHistory = { currentPage = AppPage.HISTORY },
                         onCopyMessage = { msg ->
@@ -1465,11 +1792,24 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                             }
                         },
                         onEditAndRegenerate = { msg ->
-                            if (!isLoading) {
-                                editingMessageId = msg.id
-                                editingContent = msg.content
+                            if (!isLoading) editingMessageId = msg.id
+                        },
+                        editingMessageId = editingMessageId,
+                        onCancelEdit = { editingMessageId = null },
+                        onSaveEdit = { msg, draft ->
+                            if (!isLoading && draft.isNotBlank()) {
+                                val idx = messages.indexOfFirst { it.id == msg.id }
+                                if (idx >= 0) {
+                                    val truncated = messages.take(idx) +
+                                            ChatMessage(role = "user", content = draft)
+                                    messages = truncated
+                                    persist()
+                                    editingMessageId = null
+                                    runAgent(truncated)
+                                }
                             }
                         },
+                        onContinueMessage = { msg -> continueFrom(msg) },
                         onReExecuteTool = { msg ->
                             if (!isLoading) {
                                 scope.launch {
@@ -1483,24 +1823,34 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                         onDeleteMessage = { msg ->
                             val idx = messages.indexOfFirst { it.id == msg.id }
                             if (idx >= 0) {
+                                val before = messages
                                 messages = deleteMessagePair(messages, idx)
                                 persist()
+                                ToastBus.undo(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_message")) {
+                                    messages = before
+                                    persist()
+                                }
                             }
                         },
                         onRetryError = {
                             val lastUserMsg = messages.lastOrNull { it.role == "user" }?.content
                             if (!lastUserMsg.isNullOrBlank() && !isLoading) {
                                 sessionError = sessionError + ((currentSessionId ?: "") to "")
-                                val userMsg = DesktopMessage(role = "user", content = lastUserMsg)
+                                val userMsg = ChatMessage(role = "user", content = lastUserMsg)
                                 messages = messages + userMsg
                                 persist()
                                 runAgent(messages)
                             }
                         }
                     )
-                    AppPage.DIARY -> DiaryPage()
-                    AppPage.KNOWLEDGE -> KnowledgePage()
-                    AppPage.MEMORY -> MemoryPage(
+                    // B1 三合一：DIARY/KNOWLEDGE/MEMORY 三入口收敛为 KnowledgeHub 页内分段；
+                    // onOpenSession 深链沿用原 MemoryPage 分支逻辑，上提到顶层不丢。
+                    AppPage.DIARY, AppPage.KNOWLEDGE, AppPage.MEMORY -> KnowledgeHub(
+                        initialSection = when (currentPage) {
+                            AppPage.MEMORY -> net.xinkong.furagent.shared.ui.KnowledgeSection.MEMORY
+                            AppPage.DIARY -> net.xinkong.furagent.shared.ui.KnowledgeSection.DIARY
+                            else -> net.xinkong.furagent.shared.ui.KnowledgeSection.DOCS
+                        },
                         onOpenSession = { sid ->
                             if (sessionList.any { it.id == sid }) {
                                 switchSession(sid)
@@ -1515,26 +1865,13 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                         disabledTools = settings.disabledTools,
                         onDisabledToolsChange = { newSet ->
                             onSettingsChange(settings.copy(disabledTools = newSet))
-                        }
+                        },
+                        currentSessionId = currentSessionId.orEmpty(),
+                        profiles = settings.profiles.map { it.id to it.name }
                     )
                     AppPage.SCHEDULES -> SchedulesPage()
-                    // MCP / 自定义脚本已并入功能页：旧路由落到对应 tab，保持兼容。
-                    AppPage.MCP -> FeaturesPage(
-                        disabledTools = settings.disabledTools,
-                        onDisabledToolsChange = { newSet ->
-                            onSettingsChange(settings.copy(disabledTools = newSet))
-                        },
-                        initialTab = 1
-                    )
-                    AppPage.SKILLS -> FeaturesPage(
-                        disabledTools = settings.disabledTools,
-                        onDisabledToolsChange = { newSet ->
-                            onSettingsChange(settings.copy(disabledTools = newSet))
-                        },
-                        initialTab = 2
-                    )
                     AppPage.STATUS -> StatusPage()
-                    AppPage.LOGS -> LogsPage()
+                    AppPage.LOGS -> LogsPage(settings, onSettingsChange)
                     AppPage.SETTINGS -> SettingsPage(
                         settings = settings,
                         onSettingsChange = onSettingsChange,
@@ -1588,6 +1925,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                 }
             }
         }
+        }
     }
 
     if (showSearch) {
@@ -1603,61 +1941,28 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
         )
     }
 
-    renamingSessionId?.let { id ->
-        val current = sessionList.firstOrNull { it.id == id }?.title ?: ""
-        InputDialog(
-            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.rename_conversation"), initial = current,
-            onDismiss = { renamingSessionId = null },
-            onConfirm = { newTitle ->
-                DesktopSessionStore.load(id)?.let { s ->
-                    // 手动重命名置 titleLocked = true，persist 不再用 generateTitle 覆盖
-                    DesktopSessionStore.save(
-                        s.copy(title = newTitle, titleLocked = true, updatedAt = System.currentTimeMillis())
-                    )
-                }
-                sessionList = DesktopSessionStore.list().filter { it.parentId == null }
-                renamingSessionId = null
-            }
-        )
-    }
-
-    editingMessageId?.let { id ->
-        var draft by remember(id) { mutableStateOf(editingContent) }
-        GlassDialog(
-            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_message"),
-            // 点遮罩完全不响应：误触不该丢草稿。关闭只能显式点「取消 / 保存」。
-            onDismiss = {},
-            width = 600.dp,
-            dismissOnOutside = false,
-            content = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GlassTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        singleLine = false, minLines = 6, maxLines = 14
-                    )
-                }
-            },
-            actions = {
-                TextButton(onClick = { editingMessageId = null }) {
-                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary())
-                }
-                TextButton(onClick = {
-                    val idx = messages.indexOfFirst { it.id == id }
-                    if (idx >= 0 && draft.isNotBlank()) {
-                        val truncated = messages.take(idx) +
-                                DesktopMessage(role = "user", content = draft)
-                        messages = truncated
-                        persist()
-                        editingMessageId = null
-                        runAgent(truncated)
-                    } else {
-                        editingMessageId = null
+    pendingDeleteGroup?.let { g ->
+        ConfirmDialog(
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.group.delete"),
+            message = net.xinkong.furagent.shared.i18n.Localization.t("ui.group.delete_confirm"),
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.group.delete"), danger = true,
+            onConfirm = {
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        // 组内会话降级为全局（不删会话），记忆/资料同步降级，避免成为不可见孤儿。
+                        DesktopSessionStore.list().filter { it.groupId == g.id }.forEach { meta ->
+                            DesktopSessionStore.setGroup(meta.id, net.xinkong.furagent.shared.data.ConversationGroup.GLOBAL)
+                        }
+                        net.xinkong.furagent.shared.data.GroupStore.dissolve(DesktopPaths.dataDir(), g.id)
+                        net.xinkong.furagent.shared.data.GroupStore.remove(DesktopPaths.dataDir(), g.id)
                     }
-                }) {
-                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save_and_regenerate"), color = AccentColor(), fontWeight = FontWeight.SemiBold)
+                    groupList = net.xinkong.furagent.shared.data.GroupStore.readAll(DesktopPaths.dataDir())
+                    sessionList = DesktopSessionStore.listHistory()
+                    ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.group.deleted"))
                 }
-            }
+                pendingDeleteGroup = null
+            },
+            onDismiss = { pendingDeleteGroup = null }
         )
     }
 
@@ -1677,12 +1982,38 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                         // 会话没了，摘要状态里的孤儿脏标记一起清
                         SessionSummarizer.pruneState()
                     }
-                    sessionList = DesktopSessionStore.list().filter { it.parentId == null }
+                    sessionList = DesktopSessionStore.listHistory()
                     startNewSession()
                     ToastBus.info("已清空全部会话")
                 }
             },
             onDismiss = { pendingClearAllSessions = false }
+        )
+    }
+
+    if (pendingBatchDeleteIds.isNotEmpty()) {
+        val count = pendingBatchDeleteIds.size
+        ConfirmDialog(
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.batch.delete"),
+            message = net.xinkong.furagent.shared.i18n.Localization.t("ui.batch.delete_confirm", count),
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
+            danger = true,
+            onConfirm = {
+                val ids = pendingBatchDeleteIds
+                pendingBatchDeleteIds = emptyList()
+                ids.forEach { id ->
+                    stopSession(id)
+                    DesktopSessionStore.delete(id)
+                }
+                SessionSummarizer.pruneState()
+                sessionList = DesktopSessionStore.listHistory()
+                if (currentSessionId in ids) {
+                    val next = sessionList.firstOrNull()
+                    if (next != null) switchSession(next.id) else startNewSession()
+                }
+                ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.batch.deleted", ids.size))
+            },
+            onDismiss = { pendingBatchDeleteIds = emptyList() }
         )
     }
 
@@ -1700,7 +2031,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                 DesktopSessionStore.delete(id)
                 // 会话删了，它的记忆摘要和摘要状态也要一起清
                 SessionSummarizer.pruneState()
-                sessionList = DesktopSessionStore.list().filter { it.parentId == null }
+                sessionList = DesktopSessionStore.listHistory()
                 if (id == currentSessionId) {
                     val next = sessionList.firstOrNull()
                     if (next != null) switchSession(next.id) else startNewSession()
@@ -1708,50 +2039,6 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                 pendingDeleteSessionId = null
             },
             onDismiss = { pendingDeleteSessionId = null }
-        )
-    }
-
-    exportSessionId?.let { sid ->
-        fun doExport(includeTools: Boolean) {
-            val s = DesktopSessionStore.load(sid)
-            if (s == null) {
-                ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_no_longer_exists"))
-            } else {
-                val f = DesktopSessionStore.exportMarkdown(s, hideToolMessages = !includeTools)
-                if (f != null) {
-                    ToastBus.info(
-                        net.xinkong.furagent.shared.i18n.Localization.t("ui.exported_to", f.absolutePath),
-                        actionLabel = net.xinkong.furagent.shared.i18n.Localization.t("ui.open_folder")
-                    ) { openPathInSystem(f.parent) }
-                } else {
-                    ToastBus.error(net.xinkong.furagent.shared.i18n.Localization.t("ui.export_failed"))
-                }
-            }
-            exportSessionId = null
-        }
-        GlassDialog(
-            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.export_session"),
-            onDismiss = { exportSessionId = null },
-            width = 400.dp,
-            content = {
-                Text(
-                    net.xinkong.furagent.shared.i18n.Localization.t("ui.export_include_tools_question"),
-                    fontSize = 13.sp,
-                    color = TextSecondary()
-                )
-            },
-            actions = {
-                TextButton(onClick = { doExport(false) }) {
-                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.exclude"), color = TextSecondary())
-                }
-                TextButton(onClick = { doExport(true) }) {
-                    Text(
-                        net.xinkong.furagent.shared.i18n.Localization.t("ui.include"),
-                        color = AccentColor(),
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
         )
     }
 
@@ -1770,7 +2057,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
                 }
             },
             actions = {
-                TextButton(onClick = { pendingImportFile = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary()) }
+                TextButton(onClick = { pendingImportFile = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"), color = TextSecondary()) }
                 TextButton(onClick = { pendingOverwriteFile = file; pendingImportFile = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.overwrite_2"), color = ErrorColor()) }
                 TextButton(onClick = {
                     pendingImportFile = null
@@ -1815,16 +2102,6 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
         )
     }
 
-    // AI 结构化问答卡片（与手机端共用同一 Composable）
-    val pendingAsk by DesktopAskUserBroker.pending.collectAsState()
-    net.xinkong.furagent.shared.ui.AskUserCard(
-        header = pendingAsk?.header,
-        question = pendingAsk?.question,
-        options = pendingAsk?.options ?: emptyList()
-    ) { answer ->
-        DesktopAskUserBroker.answer(answer)
-    }
-
     // 首次运行功能导览。放在最外层，盖住所有其他 UI。
     if (showOnboardingGuide) {
         OnboardingGuideDialog(
@@ -1837,7 +2114,7 @@ fun App(settings: DesktopSettings, onSettingsChange: (DesktopSettings) -> Unit) 
 }
 
 /** Fill tool_call messages that never got a matching tool_result (e.g. a hard Error). */
-private fun closePendingToolCalls(list: List<DesktopMessage>): List<DesktopMessage> {
+private fun closePendingToolCalls(list: List<ChatMessage>): List<ChatMessage> {
     val resultIds = list.filter { it.type == "tool_result" && it.toolCallId.isNotBlank() }
         .map { it.toolCallId }.toSet()
     val pending = list.filter {
@@ -1845,7 +2122,7 @@ private fun closePendingToolCalls(list: List<DesktopMessage>): List<DesktopMessa
     }
     if (pending.isEmpty()) return list
     return list + pending.map { call ->
-        DesktopMessage(
+        ChatMessage(
             role = "tool",
             content = net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_result_interrupted"),
             type = "tool_result",
@@ -1856,7 +2133,7 @@ private fun closePendingToolCalls(list: List<DesktopMessage>): List<DesktopMessa
 }
 
 private suspend fun reExecuteToolCall(
-    msg: DesktopMessage,
+    msg: ChatMessage,
     infoCallback: (String) -> Unit
 ) {
     val firstLine = msg.content.substringBefore('\n').trim()

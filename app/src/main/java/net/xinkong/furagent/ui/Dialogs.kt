@@ -1,4 +1,8 @@
 ﻿package net.xinkong.furagent.ui
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.shared.ui.CompactDropdownMenu
+import net.xinkong.furagent.shared.ui.CompactDropdownMenuItem
 
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
@@ -12,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -24,42 +29,10 @@ import androidx.compose.ui.unit.sp
 import net.xinkong.furagent.data.*
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.util.DateFormats
+import net.xinkong.furagent.shared.util.TaskCondition
 import net.xinkong.furagent.tools.ToolRegistry
-import net.xinkong.furagent.ui.theme.AppRadius
+import net.xinkong.furagent.shared.ui.Radius
 import java.util.*
-
-// 通用输入对话框
-
-// UI 统一 所有弹窗均 28dp 圆角 + surface 底色 + 主色走 colorScheme。
-
-@Composable
-fun InputDialog(
-    title: String,
-    initial: String,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
-) {
-    var text by remember { mutableStateOf(initial) }
-    PocoAlertDialog(
-        onDismiss = onDismiss,
-        title = title,
-        text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(AppRadius.MD_MINUS),
-                colors = pocoFieldColors()
-            )
-        },
-        confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.ok"),
-        onConfirm = { if (text.isNotBlank()) onConfirm(text.trim()) },
-        confirmEnabled = text.isNotBlank(),
-        dismissText = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"),
-        onDismissClick = onDismiss
-    )
-}
 
 // 编辑模型对话框
 
@@ -77,22 +50,21 @@ fun EditModelDialog(
     var keyRevealed by remember { mutableStateOf(false) }
     var supportsThinking by remember { mutableStateOf(initial.supportsThinking) }
     var supportsVision by remember { mutableStateOf(initial.supportsVision) }
-    var temperature by remember { mutableStateOf(initial.temperature.toFloat()) }
-    var presencePenalty by remember { mutableStateOf(initial.presencePenalty.toFloat()) }
-    var frequencyPenalty by remember { mutableStateOf(initial.frequencyPenalty.toFloat()) }
     var protocol by remember { mutableStateOf(initial.protocol.ifBlank { "openai" }) }
+    var balanceUrl by remember { mutableStateOf(initial.balanceUrl) }
     val isImageModel = initial.kind == "image"
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(AppRadius.DIALOG),
+        properties = DialogProperties(dismissOnClickOutside = false, dismissOnBackPress = false),
+        shape = RoundedCornerShape(Radius.DIALOG),
         containerColor = MaterialTheme.colorScheme.surface,
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         title = { Text(title) },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedTextField(
@@ -100,7 +72,7 @@ fun EditModelDialog(
                     label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.display_name")) },
                     placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_local_ollama")) },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    shape = RoundedCornerShape(AppRadius.SM),
+                    shape = RoundedCornerShape(Radius.SM),
                     colors = pocoFieldColors()
                 )
                 OutlinedTextField(
@@ -108,7 +80,7 @@ fun EditModelDialog(
                     label = { Text("Base URL") },
                     placeholder = { Text("https://api.xiaomimimo.com/v1") },
                     modifier = Modifier.fillMaxWidth(), singleLine = false, maxLines = 3,
-                    shape = RoundedCornerShape(AppRadius.SM),
+                    shape = RoundedCornerShape(Radius.SM),
                     colors = pocoFieldColors()
                 )
                 if (!isImageModel) {
@@ -133,7 +105,7 @@ fun EditModelDialog(
                                     val selected = protocol == value
                                     OutlinedButton(
                                         onClick = { protocol = value },
-                                        shape = RoundedCornerShape(AppRadius.SM),
+                                        shape = RoundedCornerShape(Radius.SM),
                                         colors = if (selected) {
                                             ButtonDefaults.outlinedButtonColors(
                                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -152,7 +124,7 @@ fun EditModelDialog(
                     label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.model_name")) },
                     placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_qwen2_5_7b")) },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    shape = RoundedCornerShape(AppRadius.SM),
+                    shape = RoundedCornerShape(Radius.SM),
                     colors = pocoFieldColors()
                 )
                 OutlinedTextField(
@@ -160,7 +132,7 @@ fun EditModelDialog(
                     label = { Text("API Key") },
                     placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.sk_or_leave_blank")) },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    shape = RoundedCornerShape(AppRadius.SM),
+                    shape = RoundedCornerShape(Radius.SM),
                     colors = pocoFieldColors(),
                     visualTransformation = if (keyRevealed) VisualTransformation.None
                         else PasswordVisualTransformation(),
@@ -172,6 +144,13 @@ fun EditModelDialog(
                             )
                         }
                     }
+                )
+                OutlinedTextField(
+                    value = balanceUrl, onValueChange = { balanceUrl = it },
+                    label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.balance_url")) },
+                    placeholder = { Text("https://api.deepseek.com/user/balance") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    shape = RoundedCornerShape(Radius.SM), colors = pocoFieldColors()
                 )
                 if (!isImageModel) {
                 Row(
@@ -224,90 +203,6 @@ fun EditModelDialog(
                         )
                     }
                 }
-                // 采样温度
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            net.xinkong.furagent.shared.i18n.Localization.t("ui.sampling_temperature"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            String.format(Locale.US, "%.2f", temperature),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Text(
-                        net.xinkong.furagent.shared.i18n.Localization.t("ui.lower_is_more_stable_good_for_tool_use_higher_is_more_creati"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    GradientSlider(
-                        value = temperature,
-                        onValueChange = { temperature = it },
-                        valueRange = 0f..1.5f,
-                        steps = 29
-                    )
-                }
-                // 存在惩罚
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            net.xinkong.furagent.shared.i18n.Localization.t("ui.presence_penalty"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            String.format(Locale.US, "%.2f", presencePenalty),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Text(
-                        net.xinkong.furagent.shared.i18n.Localization.t("ui.positive_encourages_new_topics_negative_encourages_repetitio"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    GradientSlider(
-                        value = presencePenalty,
-                        onValueChange = { presencePenalty = it },
-                        valueRange = -2f..2f,
-                        steps = 39
-                    )
-                }
-                // 频率惩罚
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            net.xinkong.furagent.shared.i18n.Localization.t("ui.frequency_penalty"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            String.format(Locale.US, "%.2f", frequencyPenalty),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Text(
-                        net.xinkong.furagent.shared.i18n.Localization.t("ui.positive_suppresses_repeated_wording_negative_encourages_it"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    GradientSlider(
-                        value = frequencyPenalty,
-                        onValueChange = { frequencyPenalty = it },
-                        valueRange = -2f..2f,
-                        steps = 39
-                    )
-                }
                 }
             }
         },
@@ -324,10 +219,12 @@ fun EditModelDialog(
                         model = model.trim(),
                         supportsThinking = supportsThinking,
                         supportsVision = supportsVision,
-                        temperature = temperature.toDouble(),
-                        presencePenalty = presencePenalty.toDouble(),
-                        frequencyPenalty = frequencyPenalty.toDouble(),
-                        protocol = protocol
+                        // 采样参数已移到「会话设置」弹窗，这里保留原值不要覆盖。
+                        temperature = initial.temperature,
+                        presencePenalty = initial.presencePenalty,
+                        frequencyPenalty = initial.frequencyPenalty,
+                        protocol = protocol,
+                        balanceUrl = balanceUrl.trim()
                     ))
                 }
             }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.save")) }
@@ -358,19 +255,123 @@ fun EditScheduleDialog(
 
     // 启用状态
     var enabled by remember { mutableStateOf(initial.enabled) }
+    var conditions by remember { mutableStateOf(initial.conditions) }
+    var condTypeDraft by remember { mutableStateOf("time_between") }
+    var condValueDraft by remember { mutableStateOf("") }
+    var condExpanded by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(AppRadius.DIALOG),
+        properties = DialogProperties(dismissOnClickOutside = false, dismissOnBackPress = false),
+        shape = RoundedCornerShape(Radius.DIALOG),
         containerColor = MaterialTheme.colorScheme.surface,
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_scheduled_task")) },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // 触发条件：只暴露普通人能填写的条件，技术型条件由后端继续支持
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.trigger_conditions"),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (conditions.isEmpty()) {
+                        Text(
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.no_conditions_run_every_time"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        conditions.forEachIndexed { idx, c ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    net.xinkong.furagent.shared.i18n.Localization.t(
+                                        net.xinkong.furagent.shared.ui.ConditionUi.labelKey(c.type)
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    net.xinkong.furagent.shared.ui.ConditionUi.display(
+                                        c.type, c.value
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                IconButton(onClick = { conditions = conditions.filterIndexed { i, _ -> i != idx } }) {
+                                    Icon(Icons.Default.Delete, net.xinkong.furagent.shared.i18n.Localization.t("common.delete"))
+                                }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            OutlinedButton(onClick = { condExpanded = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(Radius.SM)) {
+                                Text(condTypeDraft, maxLines = 1)
+                            }
+                            CompactDropdownMenu(expanded = condExpanded, onDismissRequest = { condExpanded = false }) {
+                                net.xinkong.furagent.shared.ui.ConditionUi.visibleTypes.forEach { k ->
+                                    CompactDropdownMenuItem(
+                                        text = {
+                                            Text(net.xinkong.furagent.shared.i18n.Localization.t(
+                                                net.xinkong.furagent.shared.ui.ConditionUi.labelKey(k)
+                                            ))
+                                        },
+                                        onClick = {
+                                            condTypeDraft = k
+                                            if (net.xinkong.furagent.shared.ui.ConditionUi.isBoolean(k) && condValueDraft.isBlank()) {
+                                                condValueDraft = "true"
+                                            }
+                                            condExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        if (net.xinkong.furagent.shared.ui.ConditionUi.isBoolean(condTypeDraft)) {
+                            Row(
+                                Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.condition_yes"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = condValueDraft.equals("true", ignoreCase = true),
+                                    onCheckedChange = { condValueDraft = if (it) "true" else "false" }
+                                )
+                            }
+                        } else {
+                            val hintKey = net.xinkong.furagent.shared.ui.ConditionUi.hintKey(condTypeDraft)
+                            OutlinedTextField(
+                                condValueDraft, { condValueDraft = it },
+                                label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.condition_value")) },
+                                placeholder = if (hintKey == null) null else {
+                                    { Text(net.xinkong.furagent.shared.i18n.Localization.t(hintKey)) }
+                                },
+                                modifier = Modifier.weight(1f), singleLine = true,
+                                shape = RoundedCornerShape(Radius.SM), colors = pocoFieldColors()
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                if (condValueDraft.isNotBlank()) {
+                                    conditions = conditions + TaskCondition(type = condTypeDraft, value = condValueDraft.trim())
+                                    condValueDraft = ""
+                                }
+                            },
+                            enabled = condValueDraft.isNotBlank(),
+                            shape = RoundedCornerShape(Radius.SM)
+                        ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.add")) }
+                    }
+                }
+
                 Column {
                     Text(
                         net.xinkong.furagent.shared.i18n.Localization.t("ui.goal"),
@@ -413,10 +414,7 @@ fun EditScheduleDialog(
                     Switch(
                         checked = enabled,
                         onCheckedChange = { enabled = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                            checkedTrackColor = MaterialTheme.colorScheme.primary
-                        )
+                        colors = pocoSwitchColors()
                     )
                 }
 
@@ -427,7 +425,7 @@ fun EditScheduleDialog(
                     placeholder = { Text("yyyy-MM-dd HH:mm:ss") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    shape = RoundedCornerShape(AppRadius.SM),
+                    shape = RoundedCornerShape(Radius.SM),
                     isError = timeError != null,
                     supportingText = timeError?.let { { Text(it) } },
                     colors = pocoFieldColors()
@@ -442,7 +440,7 @@ fun EditScheduleDialog(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.one_time"), "once", repeatMode) { repeatMode = it }
                         RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.daily"), "daily", repeatMode) { repeatMode = it }
-                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.weekly_2"), "weekly", repeatMode) { repeatMode = it }
+                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.weekly"), "weekly", repeatMode) { repeatMode = it }
                     }
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -452,8 +450,8 @@ fun EditScheduleDialog(
 
                 AnimatedVisibility(
                     visible = repeatMode == "interval",
-                    enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                    exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
+                    enter = expandVertically(furSpec(Motion.NORMAL_MS)) + fadeIn(furSpec(Motion.NORMAL_MS)),
+                    exit = shrinkVertically(furSpec(Motion.NORMAL_MS)) + fadeOut(furSpec(Motion.QUICK_MS))
                 ) {
                     Column {
                         OutlinedTextField(
@@ -463,7 +461,7 @@ fun EditScheduleDialog(
                             placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.min_1_second")) },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
-                            shape = RoundedCornerShape(AppRadius.SM),
+                            shape = RoundedCornerShape(Radius.SM),
                             colors = pocoFieldColors()
                         )
                         Spacer(Modifier.height(4.dp))
@@ -485,8 +483,8 @@ fun EditScheduleDialog(
 
                 AnimatedVisibility(
                     visible = repeatMode == "weekly",
-                    enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                    exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
+                    enter = expandVertically(furSpec(Motion.NORMAL_MS)) + fadeIn(furSpec(Motion.NORMAL_MS)),
+                    exit = shrinkVertically(furSpec(Motion.NORMAL_MS)) + fadeOut(furSpec(Motion.QUICK_MS))
                 ) {
                     Column {
                         Text(
@@ -500,7 +498,9 @@ fun EditScheduleDialog(
                                 val sel = repeatDays.contains(idx)
                                 Box(
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .weight(1f)
+                                        .widthIn(max = 36.dp)
+                                        .aspectRatio(1f)
                                         .clip(CircleShape)
                                         .background(
                                             if (sel) MaterialTheme.colorScheme.primary
@@ -549,7 +549,8 @@ fun EditScheduleDialog(
                             repeatMode = repeatMode,
                             repeatDays = if (repeatMode == "weekly") repeatDays else emptyList(),
                             intervalSeconds = interval,
-                            enabled = enabled
+                            enabled = enabled,
+                            conditions = conditions
                         ))
                     }
                 }
@@ -594,6 +595,10 @@ fun NewScheduleDialog(
     var workflowName by remember { mutableStateOf("") }
     var agentPrompt by remember { mutableStateOf("") }
     var agentSessionId by remember { mutableStateOf("") }
+    var conditions by remember { mutableStateOf(emptyList<TaskCondition>()) }
+    var condTypeDraft by remember { mutableStateOf("time_between") }
+    var condValueDraft by remember { mutableStateOf("") }
+    var condExpanded by remember { mutableStateOf(false) }
 
     var timeText by remember {
         mutableStateOf(sdf.format(Date(System.currentTimeMillis() + 60_000L)))
@@ -606,7 +611,8 @@ fun NewScheduleDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(AppRadius.DIALOG),
+        properties = DialogProperties(dismissOnClickOutside = false, dismissOnBackPress = false),
+        shape = RoundedCornerShape(Radius.DIALOG),
         containerColor = MaterialTheme.colorScheme.surface,
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -624,9 +630,108 @@ fun NewScheduleDialog(
                     label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.task_description")) },
                     placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_remind_me_to_drink_water_every_morning")) },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    shape = RoundedCornerShape(AppRadius.SM),
+                    shape = RoundedCornerShape(Radius.SM),
                     colors = pocoFieldColors()
                 )
+
+                // 触发条件：只暴露普通人能填写的条件，技术型条件由后端继续支持
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        net.xinkong.furagent.shared.i18n.Localization.t("ui.trigger_conditions"),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (conditions.isEmpty()) {
+                        Text(
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.no_conditions_run_every_time"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        conditions.forEachIndexed { idx, c ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    net.xinkong.furagent.shared.i18n.Localization.t(
+                                        net.xinkong.furagent.shared.ui.ConditionUi.labelKey(c.type)
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    net.xinkong.furagent.shared.ui.ConditionUi.display(
+                                        c.type, c.value
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                IconButton(onClick = { conditions = conditions.filterIndexed { i, _ -> i != idx } }) {
+                                    Icon(Icons.Default.Delete, net.xinkong.furagent.shared.i18n.Localization.t("common.delete"))
+                                }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            OutlinedButton(onClick = { condExpanded = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(Radius.SM)) {
+                                Text(condTypeDraft, maxLines = 1)
+                            }
+                            CompactDropdownMenu(expanded = condExpanded, onDismissRequest = { condExpanded = false }) {
+                                net.xinkong.furagent.shared.ui.ConditionUi.visibleTypes.forEach { k ->
+                                    CompactDropdownMenuItem(
+                                        text = {
+                                            Text(net.xinkong.furagent.shared.i18n.Localization.t(
+                                                net.xinkong.furagent.shared.ui.ConditionUi.labelKey(k)
+                                            ))
+                                        },
+                                        onClick = {
+                                            condTypeDraft = k
+                                            if (net.xinkong.furagent.shared.ui.ConditionUi.isBoolean(k) && condValueDraft.isBlank()) {
+                                                condValueDraft = "true"
+                                            }
+                                            condExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        if (net.xinkong.furagent.shared.ui.ConditionUi.isBoolean(condTypeDraft)) {
+                            Row(
+                                Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.condition_yes"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = condValueDraft.equals("true", ignoreCase = true),
+                                    onCheckedChange = { condValueDraft = if (it) "true" else "false" }
+                                )
+                            }
+                        } else {
+                            val hintKey = net.xinkong.furagent.shared.ui.ConditionUi.hintKey(condTypeDraft)
+                            OutlinedTextField(
+                                condValueDraft, { condValueDraft = it },
+                                label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.condition_value")) },
+                                placeholder = if (hintKey == null) null else {
+                                    { Text(net.xinkong.furagent.shared.i18n.Localization.t(hintKey)) }
+                                },
+                                modifier = Modifier.weight(1f), singleLine = true,
+                                shape = RoundedCornerShape(Radius.SM), colors = pocoFieldColors()
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                if (condValueDraft.isNotBlank()) {
+                                    conditions = conditions + TaskCondition(type = condTypeDraft, value = condValueDraft.trim())
+                                    condValueDraft = ""
+                                }
+                            },
+                            enabled = condValueDraft.isNotBlank(),
+                            shape = RoundedCornerShape(Radius.SM)
+                        ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.add")) }
+                    }
+                }
 
                 // 动作
                 Column {
@@ -656,7 +761,7 @@ fun NewScheduleDialog(
                             label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.notification_title")) },
                             placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.furagent_reminder")) },
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
-                            shape = RoundedCornerShape(AppRadius.SM),
+                            shape = RoundedCornerShape(Radius.SM),
                             colors = pocoFieldColors()
                         )
                         OutlinedTextField(
@@ -665,7 +770,7 @@ fun NewScheduleDialog(
                             placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.time_to_drink_water")) },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
                             minLines = 2,
-                            shape = RoundedCornerShape(AppRadius.SM),
+                            shape = RoundedCornerShape(Radius.SM),
                             colors = pocoFieldColors()
                         )
                     }
@@ -678,7 +783,7 @@ fun NewScheduleDialog(
                             placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_summarize_today_tasks_and_remind_me")) },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp),
                             minLines = 3,
-                            shape = RoundedCornerShape(AppRadius.SM),
+                            shape = RoundedCornerShape(Radius.SM),
                             colors = pocoFieldColors()
                         )
                         // 会话绑定：绑定后 AI 有上下文，回复写回该会话
@@ -689,24 +794,24 @@ fun NewScheduleDialog(
                             OutlinedButton(
                                 onClick = { sessionExpanded = true },
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(AppRadius.SM)
+                                shape = RoundedCornerShape(Radius.SM)
                             ) {
                                 Text(
                                     boundTitle?.let { "已绑定：$it" } ?: net.xinkong.furagent.shared.i18n.Localization.t("ui.unbound_no_context_notification_only"),
                                     maxLines = 1
                                 )
                             }
-                            DropdownMenu(
+                            CompactDropdownMenu(
                                 expanded = sessionExpanded,
                                 onDismissRequest = { sessionExpanded = false },
                                 containerColor = MaterialTheme.colorScheme.surface
                             ) {
-                                DropdownMenuItem(
+                                CompactDropdownMenuItem(
                                     text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.unbound_no_context_notification_only")) },
                                     onClick = { agentSessionId = ""; sessionExpanded = false }
                                 )
                                 sessions.forEach { s ->
-                                    DropdownMenuItem(
+                                    CompactDropdownMenuItem(
                                         text = { Text(s.title, maxLines = 1) },
                                         onClick = { agentSessionId = s.id; sessionExpanded = false }
                                     )
@@ -728,7 +833,7 @@ fun NewScheduleDialog(
                             OutlinedButton(
                                 onClick = { toolExpanded = true },
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(AppRadius.SM)
+                                shape = RoundedCornerShape(Radius.SM)
                             ) {
                                 Text(
                                     if (toolName.isBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.select_tool")
@@ -736,14 +841,14 @@ fun NewScheduleDialog(
                                     maxLines = 1
                                 )
                             }
-                            DropdownMenu(
+                            CompactDropdownMenu(
                                 expanded = toolExpanded,
                                 onDismissRequest = { toolExpanded = false },
                                 containerColor = MaterialTheme.colorScheme.surface,
                                 modifier = Modifier.heightIn(max = 360.dp)
                             ) {
                                 tools.forEach { (name, display) ->
-                                    DropdownMenuItem(
+                                    CompactDropdownMenuItem(
                                         text = {
                                             Column {
                                                 Text(display, style = MaterialTheme.typography.bodyMedium)
@@ -766,7 +871,7 @@ fun NewScheduleDialog(
                             placeholder = { Text("{}") },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
                             minLines = 2,
-                            shape = RoundedCornerShape(AppRadius.SM),
+                            shape = RoundedCornerShape(Radius.SM),
                             colors = pocoFieldColors()
                         )
                     }
@@ -785,17 +890,17 @@ fun NewScheduleDialog(
                                 OutlinedButton(
                                     onClick = { wfExpanded = true },
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(AppRadius.SM)
+                                    shape = RoundedCornerShape(Radius.SM)
                                 ) {
                                     Text(workflowName.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.select_workflow") }, maxLines = 1)
                                 }
-                                DropdownMenu(
+                                CompactDropdownMenu(
                                     expanded = wfExpanded,
                                     onDismissRequest = { wfExpanded = false },
                                     containerColor = MaterialTheme.colorScheme.surface
                                 ) {
                                     workflows.forEach { w ->
-                                        DropdownMenuItem(
+                                        CompactDropdownMenuItem(
                                             text = { Text(w.name) },
                                             onClick = { workflowName = w.name; wfExpanded = false }
                                         )
@@ -812,14 +917,14 @@ fun NewScheduleDialog(
                             label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.package_name")) },
                             placeholder = { Text("com.example.app") },
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
-                            shape = RoundedCornerShape(AppRadius.SM),
+                            shape = RoundedCornerShape(Radius.SM),
                             colors = pocoFieldColors()
                         )
                         OutlinedTextField(
                             value = appName, onValueChange = { appName = it },
                             label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.display_name_optional")) },
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
-                            shape = RoundedCornerShape(AppRadius.SM),
+                            shape = RoundedCornerShape(Radius.SM),
                             colors = pocoFieldColors()
                         )
                     }
@@ -832,7 +937,7 @@ fun NewScheduleDialog(
                             placeholder = { Text("am start -n ...") },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),
                             minLines = 3,
-                            shape = RoundedCornerShape(AppRadius.SM),
+                            shape = RoundedCornerShape(Radius.SM),
                             colors = pocoFieldColors()
                         )
                         Text(
@@ -858,7 +963,7 @@ fun NewScheduleDialog(
                     }
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.weekly_2"), "weekly", repeatMode) { repeatMode = it }
+                        RepeatOption(net.xinkong.furagent.shared.i18n.Localization.t("ui.weekly"), "weekly", repeatMode) { repeatMode = it }
                         RepeatOption("cron", "cron", repeatMode) { repeatMode = it }
                     }
                 }
@@ -869,7 +974,7 @@ fun NewScheduleDialog(
                         label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cron_expression_min_hour_day_month_weekday")) },
                         placeholder = { Text("0 9 * * *") },
                         modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        shape = RoundedCornerShape(AppRadius.SM),
+                        shape = RoundedCornerShape(Radius.SM),
                         colors = pocoFieldColors()
                     )
                     Text(
@@ -887,7 +992,7 @@ fun NewScheduleDialog(
                         placeholder = { Text("yyyy-MM-dd HH:mm:ss") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        shape = RoundedCornerShape(AppRadius.SM),
+                        shape = RoundedCornerShape(Radius.SM),
                         isError = timeError != null,
                         supportingText = timeError?.let { { Text(it) } },
                         colors = pocoFieldColors()
@@ -896,8 +1001,8 @@ fun NewScheduleDialog(
 
                 AnimatedVisibility(
                     visible = repeatMode == "interval",
-                    enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                    exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
+                    enter = expandVertically(furSpec(Motion.NORMAL_MS)) + fadeIn(furSpec(Motion.NORMAL_MS)),
+                    exit = shrinkVertically(furSpec(Motion.NORMAL_MS)) + fadeOut(furSpec(Motion.QUICK_MS))
                 ) {
                     Column {
                         OutlinedTextField(
@@ -907,7 +1012,7 @@ fun NewScheduleDialog(
                             placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.min_1_second")) },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
-                            shape = RoundedCornerShape(AppRadius.SM),
+                            shape = RoundedCornerShape(Radius.SM),
                             colors = pocoFieldColors()
                         )
                         Spacer(Modifier.height(4.dp))
@@ -923,8 +1028,8 @@ fun NewScheduleDialog(
 
                 AnimatedVisibility(
                     visible = repeatMode == "weekly",
-                    enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                    exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
+                    enter = expandVertically(furSpec(Motion.NORMAL_MS)) + fadeIn(furSpec(Motion.NORMAL_MS)),
+                    exit = shrinkVertically(furSpec(Motion.NORMAL_MS)) + fadeOut(furSpec(Motion.QUICK_MS))
                 ) {
                     Column {
                         Text(
@@ -938,7 +1043,9 @@ fun NewScheduleDialog(
                                 val sel = repeatDays.contains(idx)
                                 Box(
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .weight(1f)
+                                        .widthIn(max = 36.dp)
+                                        .aspectRatio(1f)
                                         .clip(CircleShape)
                                         .background(
                                             if (sel) MaterialTheme.colorScheme.primary
@@ -1005,7 +1112,8 @@ fun NewScheduleDialog(
                             notificationContent = if (action == "notify") notifContent.trim() else "",
                             prompt = if (action == "run_agent") agentPrompt.trim() else "",
                             sessionId = if (action == "run_agent") agentSessionId else "",
-                            description = description.trim()
+                            description = description.trim(),
+                            conditions = conditions,
                             // enabled 缺省 true，不用显式传
                         )
                         onConfirm(task)
@@ -1027,7 +1135,7 @@ private fun RowScope.RepeatOption(
     Surface(
         color = if (selected) MaterialTheme.colorScheme.primary
         else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-        shape = RoundedCornerShape(AppRadius.SM),
+        shape = RoundedCornerShape(Radius.SM),
         modifier = Modifier.weight(1f).clickable { onChange(value) }
     ) {
         Box(

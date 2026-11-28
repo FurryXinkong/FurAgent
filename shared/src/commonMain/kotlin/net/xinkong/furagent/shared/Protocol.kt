@@ -83,74 +83,86 @@ data class BridgeMessage(
         fun decodeFromString(text: String): BridgeMessage? =
             try { json.decodeFromString(serializer(), text) } catch (_: Exception) { null }
 
+        /** 工厂公共构造：统一时间戳注入，避免每个工厂重复写 timestamp。 */
+        private fun base(
+            type: String,
+            id: String = "",
+            from: String = "",
+            payload: Map<String, String> = emptyMap()
+        ): BridgeMessage = BridgeMessage(
+            type, id = id, from = from, timestamp = currentTimeMillis(), payload = payload
+        )
+
         /**
          * 上线握手。携带 HTTP 通道信息 + 本机 MAC（WOL 用）。
          */
         fun helloExtended(
             from: String, version: String,
             deviceName: String, httpPort: Int, httpToken: String,
-            mac: String = ""
-        ): BridgeMessage = BridgeMessage(
-            MessageType.HELLO, from = from, timestamp = currentTimeMillis(),
+            mac: String = "",
+            publicKey: String = "",
+            bridgeToken: String = ""
+        ): BridgeMessage = base(
+            MessageType.HELLO, from = from,
             payload = mapOf(
                 "version" to version,
                 "deviceName" to deviceName,
                 "httpPort" to httpPort.toString(),
                 "httpToken" to httpToken,
-                "mac" to mac
+                "mac" to mac,
+                "publicKey" to publicKey,
+                "bridgeToken" to bridgeToken
             )
         )
 
         fun welcomeWithHttp(
             from: String, version: String,
             httpPort: Int, httpToken: String, deviceName: String = "",
-            mac: String = ""
-        ): BridgeMessage = BridgeMessage(
-            MessageType.WELCOME, from = from, timestamp = currentTimeMillis(),
+            mac: String = "",
+            publicKey: String = ""
+        ): BridgeMessage = base(
+            MessageType.WELCOME, from = from,
             payload = mapOf(
                 "version" to version,
+                "deviceName" to deviceName,
                 "httpPort" to httpPort.toString(),
                 "httpToken" to httpToken,
-                "deviceName" to deviceName,
-                "mac" to mac
+                "mac" to mac,
+                "publicKey" to publicKey
             )
         )
 
         fun ping(from: String): BridgeMessage =
-            BridgeMessage(MessageType.PING, from = from, timestamp = currentTimeMillis())
+            base(MessageType.PING, from = from)
 
         fun pong(id: String, from: String): BridgeMessage =
-            BridgeMessage(MessageType.PONG, id = id, from = from, timestamp = currentTimeMillis())
+            base(MessageType.PONG, id = id, from = from)
 
         fun listTools(id: String, from: String): BridgeMessage =
-            BridgeMessage(MessageType.LIST_TOOLS, id = id, from = from, timestamp = currentTimeMillis())
+            base(MessageType.LIST_TOOLS, id = id, from = from)
 
         fun toolsList(id: String, from: String, toolsJson: String): BridgeMessage =
-            BridgeMessage(MessageType.TOOLS_LIST, id = id, from = from,
-                timestamp = currentTimeMillis(), payload = mapOf("tools" to toolsJson))
+            base(MessageType.TOOLS_LIST, id = id, from = from,
+                payload = mapOf("tools" to toolsJson))
 
         fun toolCall(id: String, from: String, tool: String, argsJson: String): BridgeMessage =
-            BridgeMessage(MessageType.TOOL_CALL, id = id, from = from,
-                timestamp = currentTimeMillis(),
+            base(MessageType.TOOL_CALL, id = id, from = from,
                 payload = mapOf("tool" to tool, "args" to argsJson))
 
         fun toolResult(id: String, from: String, success: Boolean, result: String): BridgeMessage =
-            BridgeMessage(MessageType.TOOL_RESULT, id = id, from = from,
-                timestamp = currentTimeMillis(),
+            base(MessageType.TOOL_RESULT, id = id, from = from,
                 payload = mapOf("success" to if (success) "true" else "false", "result" to result))
 
         fun error(from: String, message: String, refId: String = ""): BridgeMessage =
-            BridgeMessage(MessageType.ERROR, id = refId, from = from,
-                timestamp = currentTimeMillis(),
+            base(MessageType.ERROR, id = refId, from = from,
                 payload = mapOf("message" to message))
 
         fun deviceInfo(from: String, httpPort: Int, httpToken: String): BridgeMessage =
-            BridgeMessage(MessageType.DEVICE_INFO, from = from, timestamp = currentTimeMillis(),
+            base(MessageType.DEVICE_INFO, from = from,
                 payload = mapOf("httpPort" to httpPort.toString(), "httpToken" to httpToken))
 
         fun requestDeviceInfo(id: String, from: String): BridgeMessage =
-            BridgeMessage(MessageType.REQUEST_DEVICE_INFO, id = id, from = from,
-                timestamp = currentTimeMillis())
+            base(MessageType.REQUEST_DEVICE_INFO, id = id, from = from)
 
         /**
          * 请求中转文件。
@@ -169,8 +181,8 @@ data class BridgeMessage(
             size: Long,
             relayPath: String,
             source: String = ""
-        ): BridgeMessage = BridgeMessage(
-            MessageType.RELAY_FILE, id = id, from = from, timestamp = currentTimeMillis(),
+        ): BridgeMessage = base(
+            MessageType.RELAY_FILE, id = id, from = from,
             payload = mapOf(
                 "targetClientId" to targetClientId,
                 "relayId" to relayId,
@@ -191,8 +203,8 @@ data class BridgeMessage(
             relayId: String,
             success: Boolean,
             message: String
-        ): BridgeMessage = BridgeMessage(
-            MessageType.RELAY_FILE_RESULT, id = id, from = from, timestamp = currentTimeMillis(),
+        ): BridgeMessage = base(
+            MessageType.RELAY_FILE_RESULT, id = id, from = from,
             payload = mapOf(
                 "targetClientId" to targetClientId,
                 "relayId" to relayId,
@@ -203,13 +215,12 @@ data class BridgeMessage(
 
         /** 请求列出当前在线的所有设备。 */
         fun listPeers(id: String, from: String): BridgeMessage =
-            BridgeMessage(MessageType.LIST_PEERS, id = id, from = from,
-                timestamp = currentTimeMillis())
+            base(MessageType.LIST_PEERS, id = id, from = from)
 
         /** 回复设备列表。peersJson 是 JSON 数组。 */
         fun peersList(id: String, from: String, peersJson: String): BridgeMessage =
-            BridgeMessage(MessageType.PEERS_LIST, id = id, from = from,
-                timestamp = currentTimeMillis(), payload = mapOf("peers" to peersJson))
+            base(MessageType.PEERS_LIST, id = id, from = from,
+                payload = mapOf("peers" to peersJson))
 
         /**
          * 手机端通知转发到电脑。
@@ -231,8 +242,8 @@ data class BridgeMessage(
             text: String,
             postTime: Long,
             notifKey: String = ""
-        ): BridgeMessage = BridgeMessage(
-            MessageType.NOTIFICATION, from = from, timestamp = currentTimeMillis(),
+        ): BridgeMessage = base(
+            MessageType.NOTIFICATION, from = from,
             payload = mapOf(
                 "appName" to appName,
                 "packageName" to packageName,
@@ -247,9 +258,8 @@ data class BridgeMessage(
         fun confirmRequest(
             from: String, requestId: String, title: String, message: String,
             rememberKey: String = ""
-        ): BridgeMessage = BridgeMessage(
+        ): BridgeMessage = base(
             MessageType.CONFIRM_REQUEST, id = requestId, from = from,
-            timestamp = currentTimeMillis(),
             payload = mapOf(
                 "requestId" to requestId,
                 "title" to title,
@@ -261,9 +271,8 @@ data class BridgeMessage(
         /** 跨端确认回答：approved/remember 回传，对端按 requestId 精确关闭对应确认。 */
         fun confirmAnswer(
             from: String, requestId: String, approved: Boolean, remember: Boolean = false
-        ): BridgeMessage = BridgeMessage(
+        ): BridgeMessage = base(
             MessageType.CONFIRM_ANSWER, id = requestId, from = from,
-            timestamp = currentTimeMillis(),
             payload = mapOf(
                 "requestId" to requestId,
                 "approved" to approved.toString(),
@@ -274,9 +283,8 @@ data class BridgeMessage(
         /** 跨端问答请求：header/question/optionsJson 同步到对端。 */
         fun askUserRequest(
             from: String, requestId: String, header: String, question: String, optionsJson: String
-        ): BridgeMessage = BridgeMessage(
+        ): BridgeMessage = base(
             MessageType.ASK_USER_REQUEST, id = requestId, from = from,
-            timestamp = currentTimeMillis(),
             payload = mapOf(
                 "requestId" to requestId,
                 "header" to header,
@@ -288,9 +296,8 @@ data class BridgeMessage(
         /** 跨端问答回答：answer 回传，对端按 requestId 精确关掉对应问题。 */
         fun askUserAnswer(
             from: String, requestId: String, answer: String
-        ): BridgeMessage = BridgeMessage(
+        ): BridgeMessage = base(
             MessageType.ASK_USER_ANSWER, id = requestId, from = from,
-            timestamp = currentTimeMillis(),
             payload = mapOf("requestId" to requestId, "answer" to answer)
         )
 }

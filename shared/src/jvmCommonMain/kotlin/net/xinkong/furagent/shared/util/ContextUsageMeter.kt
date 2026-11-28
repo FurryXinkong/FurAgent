@@ -2,6 +2,7 @@ package net.xinkong.furagent.shared.util
 
 import net.xinkong.furagent.shared.ContextUsage
 import net.xinkong.furagent.shared.ContextUsageStore
+import net.xinkong.furagent.shared.tools.ToolPrefixes
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -42,13 +43,12 @@ object ContextUsageMeter {
             val name = toolName(t)
             val size = TokenEstimator.estimate(t.toString())
             when {
-                name.startsWith("mcp__") -> connectorTokens += size
-                name.startsWith("pytool_") || name == "skill" || name == "pytool" -> skillTokens += size
+                ToolPrefixes.isMcp(name) -> connectorTokens += size
+                ToolPrefixes.isPytool(name) -> skillTokens += size
                 else -> toolsTokens += size
             }
         }
 
-        val compaction = ContextUsageStore.lastCompaction.value
         return ContextUsage(
             systemTokens = system,
             toolsTokens = toolsTokens,
@@ -56,33 +56,18 @@ object ContextUsageMeter {
             connectorTokens = connectorTokens,
             skillTokens = skillTokens,
             budgetK = budgetK,
-            compacted = compaction.compacted,
-            compactedChars = compaction.savedChars,
             sessionId = sessionId
         )
     }
 
     private fun messageTokens(m: JSONObject): Int {
         var total = 0
-        when (val c = m.opt("content")) {
-            is String -> total += TokenEstimator.estimate(c)
-            is JSONArray -> {
-                for (j in 0 until c.length()) {
-                    val item = c.optJSONObject(j) ?: continue
-                    when (item.optString("type", "")) {
-                        "text" -> total += TokenEstimator.estimate(item.optString("text", ""))
-                        "image_url" -> total += TokenEstimator.PER_IMAGE_TOKENS
-                    }
-                }
-            }
-        }
+        MessageParts.forEachText(m.opt("content")) { total += TokenEstimator.estimate(it) }
+        MessageParts.forEachImageUrl(m.opt("content")) { total += TokenEstimator.PER_IMAGE_TOKENS }
         // tool_calls 的 name + arguments 也要算：并行调十个工具时这部分不小。
-        m.optJSONArray("tool_calls")?.let { tcs ->
-            for (j in 0 until tcs.length()) {
-                val fn = tcs.optJSONObject(j)?.optJSONObject("function") ?: continue
-                total += TokenEstimator.estimate(fn.optString("name", ""))
-                total += TokenEstimator.estimate(fn.optString("arguments", ""))
-            }
+        MessageParts.forEachToolCall(m) { fn ->
+            total += TokenEstimator.estimate(fn.optString("name", ""))
+            total += TokenEstimator.estimate(fn.optString("arguments", ""))
         }
         if (m.has("tool_call_id")) total += 8
         return total

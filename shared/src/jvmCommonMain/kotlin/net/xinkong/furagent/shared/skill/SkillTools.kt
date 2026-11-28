@@ -1,6 +1,7 @@
 package net.xinkong.furagent.shared.skill
 
 import net.xinkong.furagent.shared.tools.ToolResult
+import net.xinkong.furagent.shared.util.describe
 import org.json.JSONObject
 
 /**
@@ -32,40 +33,30 @@ object SkillTools {
     val TOOLS: List<ToolDef> = listOf(
         ToolDef(
             name = "pytool",
-            displayName = "自定义脚本",
-            description = "管理用户的自定义 Python 脚本（放在 scripts/ 下，一个 .py 一个脚本）。" +
-                    "op=list 列出所有脚本；op=info 查看详情（name）；op=run 执行（name + args）；" +
-                    "op=create 创建新脚本（name + description + params + code）；op=delete 删除（name）；" +
-                    "op=config 读写脚本配置（name）。写入配置推荐 values={\"键\":\"值\"}；" +
-                    "也支持 config={\"values\":{\"键\":\"值\"},\"enabled\":true,\"timeout\":30} 或扁平 config={\"键\":\"值\"}。" +
-                    "参数结构解析不出可写字段会直接报错，不会返回成功但什么都没写。" +
-                    "\n\n【环境限制】手机端内置了 numpy, pillow, beautifulsoup4, pyyaml（不支持 requests，网络请用标准库 urllib.request 或内置工具），不支持在运行时 pip install 其他库。桌面端环境取决于系统 Python，可随意安装。" +
-                    "\n\n【重要】每个脚本也会单独注册成一个工具（名字形如 pytool_<脚本名>），" +
-                    "你可以直接调用那个工具，不用先 list 再 run。" +
-                    "\n\n【创建脚本】用户要求「做个脚本 / 加个功能 / 以后都用这个流程」时用 op=create。" +
-                    "你只需提供：name（英文标识，字母数字下划线连字符）、description（给 AI 看的说明）、" +
-                    "params（参数定义对象，可为空）、code（脚本主体代码）。" +
-                    "工具会自动在文件头部生成 NAME/DESCRIPTION/PARAMS/TIMEOUT 元数据变量，你不用自己写。" +
-                    "\n脚本约定：从 stdin 读一行 JSON 参数；结果以 JSON 写到 stdout：" +
-                    "{\"ok\":true,\"result\":\"...\"}，失败 {\"ok\":false,\"error\":\"...\"}；" +
-                    "用 print(json.dumps(..., ensure_ascii=False)) 保证中文不乱码；不要用 input() 交互。" +
-                    "\nparams 格式：{\"参数名\":{\"type\":\"string\",\"description\":\"说明\",\"required\":true}}，" +
-                    "type 只能是 string/integer/number/boolean。" +
-                    "\n\n【脚本配置】脚本需要 API Key / 默认值这类长期参数时，用 CONFIG 声明配置项" +
-                    "（格式同 params，额外支持 secret:true 打码、default 默认值）。" +
-                    "普通配置（默认值、开关、URL 等）可以用 op=config 写入实际值；" +
-                    "运行时配置会以 args[\"_config\"] 和环境变量 FURAGENT_SKILL_CONFIG 注入脚本，" +
-                    "脚本里读 args.get(\"_config\", {}) 即可，FurAgent 注入前已解密，脚本拿到的是明文。" +
-                    "\n【配置结构】values 和 config.values 都是「键到值」对象；不要把键直接放在外层 args 上，" +
-                    "例如写 values={\"signature\":\"xxx\"}，不要写 args.signature。写入后会回读校验并回报实际写入的键。" +
-                    "\n【密钥安全 · 必读】secret:true 的项是用户专属密钥，只允许用户在「自定义脚本 → 配置」里手动填写：" +
-                    "① 不得用 op=config、write_file、file_op、execute_command 写入或改写密钥值；" +
-                    "② 不得用 read_file 读 scripts/ 下的 .config.json（里面是 sk- 开头的混淆串，不是明文，读到了也没用）；" +
-                    "③ 不要让用户把密钥贴进对话，也不要把密钥写进脚本代码、PARAMS 或 default；" +
-                    "④ 脚本报 invalid_api_key / 鉴权失败时，不要反复重写配置、重建脚本或清空重填，" +
-                    "直接告诉用户去「自定义脚本 → 配置」重新填一次密钥即可；" +
-                    "⑤ create 时 secret 项必须写清楚 description，否则会被拒绝。" +
-                    "\n创建后建议用 pytool(op=run) 实测一次，再告知用户用法。",
+            displayName = "Scripts",
+            description = "Manage user custom Python scripts (stored under scripts/, one .py file per script)." +
+                    "op=list list all scripts; op=info details (name); op=run execute (name + args); " +
+                    "op=create create a script (name + description + params + code); op=delete delete (name); " +
+                    "op=config read/write script config (name). Prefer values={\"key\":\"value\"} for writes; " +
+                    "also accepts config={\"values\":{\"key\":\"value\"},\"enabled\":true,\"timeout\":30} or flat config={\"key\":\"value\"}. " +
+                    "If no writable field can be parsed, the tool errors instead of silently doing nothing.\n\n" +
+                    "[Environment] Phone ships numpy, pillow, beautifulsoup4, pyyaml (no requests; use urllib.request or built-in tools for network); runtime pip install is unavailable on phone. Desktop depends on system Python.\n\n" +
+                    "[Important] Each script is also registered as its own tool (name like pytool_<script name>); call that tool directly instead of list + run.\n\n" +
+                    "[Create] When the user asks for a script / new capability / a reusable workflow, use op=create with name (ASCII identifier), description, params (may be empty), and code. " +
+                    "NAME/DESCRIPTION/PARAMS/TIMEOUT headers are generated automatically.\n" +
+                    "Script contract: read one line of JSON args from stdin; write JSON to stdout: {\"ok\":true,\"result\":\"...\"} or {\"ok\":false,\"error\":\"...\"}. " +
+                    "Use print(json.dumps(..., ensure_ascii=False)); never use interactive input().\n" +
+                    "params format: {\"param\":{\"type\":\"string\",\"description\":\"...\",\"required\":true}}, type limited to string/integer/number/boolean.\n\n" +
+                    "[Config] For long-lived values such as API keys or defaults, declare CONFIG items (same shape as params, plus secret:true and default). " +
+                    "Normal config can be written with op=config. At runtime config is injected as args[\"_config\"] and env FURAGENT_SKILL_CONFIG; read args.get(\"_config\", {}) in the script (already decrypted).\n" +
+                    "values and config.values are key-to-value maps; do not put keys at the top level of args (write values={\"signature\":\"xxx\"}, not args.signature). Writes are read back and verified.\n\n" +
+                    "[Secrets - mandatory] secret:true items are user-specific credentials; the user must enter them manually under Scripts > Config: " +
+                    "(1) never write secret values via op=config, write_file, file_op or execute_command; " +
+                    "(2) never read .config.json under scripts/ with read_file (obfuscated, not plaintext); " +
+                    "(3) never paste secrets into chat or script code/PARAMS/default; " +
+                    "(4) on invalid_api_key / auth failure, do not rewrite config or recreate the script - tell the user to re-enter the key once under Scripts > Config; " +
+                    "(5) when creating, always write a clear description for secret items or creation is rejected.\n" +
+                    "After creating, test once with pytool(op=run) before telling the user how to use it.",
             paramsSchema = """{"type":"object","properties":{"op":{"type":"string","enum":["list","info","run","create","delete","config"]},"name":{"type":"string"},"args":{"type":"object"},"description":{"type":"string"},"params":{"type":"object"},"config":{"type":"object"},"values":{"type":"object"},"enabled":{"type":"boolean"},"code":{"type":"string"},"timeout":{"type":"integer"}},"required":["op"]}"""
         )
     )
@@ -92,15 +83,15 @@ object SkillTools {
                 .map { meta ->
                     ToolDef(
                         name = SkillStore.TOOL_PREFIX + meta.name,
-                        displayName = "脚本：${meta.name}",
-                        description = "[自定义脚本] " + meta.toolDescription(),
+                        displayName = "Script: ${meta.name}",
+                        description = "[Skill] " + meta.toolDescription(),
                         paramsSchema = meta.paramsSchema()
                     )
                 }
         } catch (e: Exception) {
             net.xinkong.furagent.shared.tools.ToolLogger.log(
                 "Skill",
-                "dynamicTools 失败（Python 未就绪？）：${e.javaClass.simpleName}: ${e.message}"
+                "dynamicTools failed (Python not ready?): ${e.describe}"
             )
             emptyList()
         }
@@ -123,7 +114,7 @@ object SkillTools {
             "create" -> doCreate(args)
             "delete" -> doDelete(args)
             "config" -> doConfig(args)
-            else -> ToolResult.fail("op 只能是 list / info / run / create / delete / config")
+            else -> ToolResult.fail("op must be one of list / info / run / create / delete / config")
         }
     }
 
@@ -142,9 +133,9 @@ object SkillTools {
      */
     private fun doConfig(args: JSONObject): ToolResult {
         val name = args.optString("name", "").trim()
-        if (name.isBlank()) return ToolResult.fail("未提供 name")
+        if (name.isBlank()) return ToolResult.fail("name is required")
         val meta = SkillStore.find(name)
-            ?: return ToolResult.fail("脚本不存在：$name（可用 pytool(op=list) 查看）")
+            ?: return ToolResult.fail("Script not found: $name (use pytool(op=list) to see available scripts)")
 
         val hasWrite = args.has("config") || args.has("values") ||
                 args.has("enabled") || args.has("timeout")
@@ -161,8 +152,8 @@ object SkillTools {
         if (args.has("config")) {
             val c = args.optJSONObject("config")
                 ?: return ToolResult.fail(
-                    "config 必须是 JSON 对象。正确写法：config={\"values\":{\"键\":\"值\"}} " +
-                            "或扁平写法 config={\"键\":\"值\"}。"
+                    "config must be a JSON object. Use config={\"values\":{\"key\":\"value\"}} " +
+                            "or flat form config={\"key\":\"value\"}."
                 )
             val nested = c.optJSONObject("values")
             if (nested != null) {
@@ -184,7 +175,7 @@ object SkillTools {
             if (args.has("values")) {
                 val v = args.optJSONObject("values")
                     ?: return ToolResult.fail(
-                        "values 必须是 JSON 对象，例如 values={\"键\":\"值\"}。"
+                        "values must be a JSON object, e.g. values={\"key\":\"value\"}."
                     )
                 v.keys().forEach { k -> values[k] = v.opt(k); writtenKeys.add(k) }
             }
@@ -201,10 +192,10 @@ object SkillTools {
                         args.optJSONObject("config")?.has("timeout") == true)
         if (writtenKeys.isEmpty() && !metaOnly) {
             return ToolResult.fail(
-                "没有解析到任何配置项，配置未改动。正确写法：\n" +
-                        "  values={\"键\":\"值\"}\n" +
-                        "  config={\"values\":{\"键\":\"值\"}}\n" +
-                        "  config={\"键\":\"值\"}（扁平写法）"
+                "No config value parsed; nothing changed. Use one of:\n" +
+                        "  values={\"key\":\"value\"}\n" +
+                        "  config={\"values\":{\"key\":\"value\"}}\n" +
+                        "  config={\"key\":\"value\"} (flat form)"
             )
         }
 
@@ -212,10 +203,10 @@ object SkillTools {
         val rejected = writtenKeys.filter { meta.configSpec[it]?.secret == true }
         if (rejected.isNotEmpty()) {
             return ToolResult.fail(
-                "拒绝写入敏感配置项：${rejected.joinToString(", ")}\n\n" +
-                        "这些项声明了 secret=true，只能由用户在「自定义脚本 → 配置」里手动填写。" +
-                        "不要重试写入、不要用 write_file/file_op 改配置文件、不要让用户把密钥贴进对话；" +
-                        "如果脚本报鉴权失败，直接告诉用户去配置页重填一次即可。"
+                "Refused to write secret config items: ${rejected.joinToString(", ")}\n\n" +
+                        "These items are secret:true and can only be entered manually by the user under Scripts > Config. " +
+                        "Do not retry, do not edit the config file with write_file/file_op, do not ask the user to paste the secret into chat; " +
+                        "on auth failure just tell the user to re-enter it once in the Config page."
             )
         }
 
@@ -240,12 +231,12 @@ object SkillTools {
         }
         if (lost.isNotEmpty()) {
             return ToolResult.fail(
-                "配置写入校验失败，以下项未生效：${lost.joinToString(", ")}。" +
-                        "请检查配置文件是否可写，或改用 values= 参数重试。"
+                "Config write verification failed; these items did not persist: ${lost.joinToString(", ")}. " +
+                        "Check that the config file is writable, or retry with the values= argument."
             )
         }
         return ToolResult.ok(
-            "已更新脚本 $name 的配置（写入 ${writtenKeys.size} 项：${writtenKeys.joinToString(", ")}）。\n\n" +
+            "Updated config for script $name (${writtenKeys.size} items written: ${writtenKeys.joinToString(", ")}).\n\n" +
                     renderConfig(meta, saved)
         )
     }
@@ -253,18 +244,18 @@ object SkillTools {
     /** 渲染配置给 AI 看（敏感项打码）。 */
     private fun renderConfig(meta: SkillMeta, cfg: SkillConfig): String {
         val sb = StringBuilder()
-        sb.append("脚本：").append(meta.name).append("\n")
-        sb.append("启用：").append(if (cfg.enabled) "是" else "否").append("\n")
-        sb.append("超时：")
-            .append(cfg.timeout?.let { "$it 秒（配置覆盖）" } ?: "${meta.timeout} 秒（脚本默认）")
+        sb.append("Script: ").append(meta.name).append("\n")
+        sb.append("Enabled: ").append(if (cfg.enabled) "yes" else "no").append("\n")
+        sb.append("Timeout: ")
+            .append(cfg.timeout?.let { "$it s (config override)" } ?: "${meta.timeout} s (script default)")
             .append("\n")
         // 不暴露配置文件路径：避免引导 AI 去 read_file 读 scripts/ 下的文件。
         // 密钥已加密，但没必要给 AI 指路。
         if (meta.configSpec.isEmpty() && cfg.values.isEmpty()) {
-            sb.append("配置项：无（脚本头部没有 CONFIG 声明）")
+            sb.append("Config items: none (no CONFIG declared in the script header)")
             return sb.toString()
         }
-        sb.append("配置项：\n")
+        sb.append("Config items:\n")
         val keys = LinkedHashSet<String>().apply {
             addAll(meta.configSpec.keys)
             addAll(cfg.values.keys)
@@ -275,14 +266,14 @@ object SkillTools {
             sb.append("  - ").append(k)
             if (spec != null) {
                 sb.append("（").append(spec.type)
-                if (spec.secret) sb.append("，敏感")
+                if (spec.secret) sb.append(", secret")
                 sb.append("）")
                 if (spec.description.isNotBlank()) sb.append("：").append(spec.description)
             }
-            sb.append("\n    当前值：")
+            sb.append("\n    current value: ")
             sb.append(
                 when {
-                    v == null -> "(未设置)"
+                    v == null -> "(not set)"
                     spec?.secret == true -> maskSecret(v.toString())
                     else -> v.toString()
                 }
@@ -303,34 +294,34 @@ object SkillTools {
         val broken = SkillStore.listBroken()
 
         if (skills.isEmpty()) {
-            val sb = StringBuilder("暂无可用自定义脚本。\n\n")
-            sb.append("脚本目录：${SkillStore.scriptsDir().absolutePath}/\n")
+            val sb = StringBuilder("No custom scripts available.\n\n")
+            sb.append("Scripts dir: ${SkillStore.scriptsDir().absolutePath}/\n")
             // 如果目录里有 .py 但解析失败，必须告诉 AI，
             // 否则表现为“create 成功但 list 为空”，极难排查。
             if (broken.isNotEmpty()) {
-                sb.append("\n【注意】目录里有 ${broken.size} 个 .py 文件但解析失败：\n")
+                sb.append("\n[Note] ${broken.size} .py files in the directory failed to parse:\n")
                 broken.forEach { b ->
                     sb.append("  - ${b.fileName}：${b.reason}\n")
                 }
-                sb.append("\n这通常是 Python 运行时未就绪或脚本语法错误。请把上面的错误告知用户。")
+                sb.append("\nUsually the Python runtime is not ready or the script has a syntax error. Report the errors above to the user.")
             } else {
-                sb.append("一个 .py 一个脚本，元数据写在文件头部（NAME / DESCRIPTION / PARAMS / TIMEOUT）。\n")
-                sb.append("可用 pytool(op=create) 创建，或让用户手动放进去。")
+                sb.append("One .py file per script; metadata lives in the file header (NAME / DESCRIPTION / PARAMS / TIMEOUT).\n")
+                sb.append("Create one with pytool(op=create), or let the user place the file manually.")
             }
             return ToolResult.ok(sb.toString().trim())
         }
-        val sb = StringBuilder("共 ${skills.size} 个自定义脚本：\n")
+        val sb = StringBuilder("${skills.size} custom scripts:\n")
         skills.forEach { s ->
             val cfg = SkillStore.loadConfig(s.name)
             sb.append("\n- ").append(s.name)
-            sb.append("（工具名 ").append(SkillStore.TOOL_PREFIX).append(s.name).append("）")
-            if (!cfg.enabled) sb.append(" [已禁用]")
+            sb.append(" (tool: ").append(SkillStore.TOOL_PREFIX).append(s.name).append(")")
+            if (!cfg.enabled) sb.append(" [disabled]")
             if (s.description.isNotBlank()) sb.append("：").append(s.description)
             if (s.params.isNotEmpty()) {
-                sb.append("\n  参数：").append(s.params.keys.joinToString(", "))
+                sb.append("\n  params: ").append(s.params.keys.joinToString(", "))
             }
             if (s.configSpec.isNotEmpty()) {
-                sb.append("\n  配置项：").append(s.configSpec.keys.joinToString(", "))
+                sb.append("\n  config: ").append(s.configSpec.keys.joinToString(", "))
             }
         }
         return ToolResult.ok(sb.toString())
@@ -338,36 +329,36 @@ object SkillTools {
 
     private fun doInfo(args: JSONObject): ToolResult {
         val name = args.optString("name", "").trim()
-        if (name.isBlank()) return ToolResult.fail("未提供 name")
+        if (name.isBlank()) return ToolResult.fail("name is required")
         val meta = SkillStore.find(name)
-            ?: return ToolResult.fail("脚本不存在：$name（可用 pytool(op=list) 查看）")
+            ?: return ToolResult.fail("Script not found: $name (use pytool(op=list) to see available scripts)")
 
         val sb = StringBuilder()
-        sb.append("名称：").append(meta.name).append("\n")
-        sb.append("说明：").append(meta.description.ifBlank { "(无)" }).append("\n")
-        sb.append("文件：").append(meta.file.absolutePath).append("\n")
-        sb.append("工具名：").append(SkillStore.TOOL_PREFIX).append(meta.name).append("\n")
+        sb.append("Name: ").append(meta.name).append("\n")
+        sb.append("Description: ").append(meta.description.ifBlank { "(none)" }).append("\n")
+        sb.append("File: ").append(meta.file.absolutePath).append("\n")
+        sb.append("Tool: ").append(SkillStore.TOOL_PREFIX).append(meta.name).append("\n")
         val cfg = SkillStore.loadConfig(name)
-        sb.append("启用：").append(if (cfg.enabled) "是" else "否（AI 看不到这个工具）").append("\n")
-        sb.append("超时：").append(SkillStore.effectiveTimeout(meta, cfg)).append(" 秒\n")
+        sb.append("Enabled: ").append(if (cfg.enabled) "yes" else "no (tool hidden from AI)").append("\n")
+        sb.append("Timeout: ").append(SkillStore.effectiveTimeout(meta, cfg)).append(" s\n")
         if (meta.params.isEmpty()) {
-            sb.append("参数：无\n")
+            sb.append("Params: none\n")
         } else {
-            sb.append("参数：\n")
+            sb.append("Params:\n")
             meta.params.forEach { (k, p) ->
                 sb.append("  - ").append(k)
                 sb.append("（").append(p.type)
-                if (p.required) sb.append("，必填")
+                if (p.required) sb.append(", required")
                 sb.append("）")
                 if (p.description.isNotBlank()) sb.append("：").append(p.description)
                 sb.append("\n")
             }
         }
         if (meta.configSpec.isNotEmpty()) {
-            sb.append("配置项（secret 项仅用户可填，AI 不可写入）：\n")
+            sb.append("Config items (secret items are user-only; AI cannot write them):\n")
             meta.configSpec.forEach { (k, c) ->
                 sb.append("  - ").append(k).append("（").append(c.type)
-                if (c.secret) sb.append("，敏感")
+                if (c.secret) sb.append(", secret")
                 sb.append("）")
                 if (c.description.isNotBlank()) sb.append("：").append(c.description)
                 sb.append("\n")
@@ -378,10 +369,10 @@ object SkillTools {
 
     private fun doCreate(args: JSONObject): ToolResult {
         val name = args.optString("name", "").trim()
-        if (name.isBlank()) return ToolResult.fail("未提供 name")
+        if (name.isBlank()) return ToolResult.fail("name is required")
         val description = args.optString("description", "").trim()
         val code = args.optString("code", "")
-        if (code.isBlank()) return ToolResult.fail("未提供 code（脚本主体代码）")
+        if (code.isBlank()) return ToolResult.fail("code is required (the script body)")
         val params = args.optJSONObject("params")
         val config = args.optJSONObject("config")
         val timeout = args.optInt("timeout", 60)
@@ -389,10 +380,10 @@ object SkillTools {
         val err = SkillStore.create(name, description, params, timeout, code, config)
         return if (err == null) {
             ToolResult.ok(
-                "已创建脚本 $name。\n" +
-                        "文件：${SkillStore.scriptsDir().absolutePath}/$name.py\n" +
-                        "工具名：${SkillStore.TOOL_PREFIX}$name\n\n" +
-                        "建议用 pytool(op=run, name=\"$name\", args={...}) 实测一次。"
+                "Created script $name.\n" +
+                        "File: ${SkillStore.scriptsDir().absolutePath}/$name.py\n" +
+                        "Tool: ${SkillStore.TOOL_PREFIX}$name\n\n" +
+                        "Test once with pytool(op=run, name=\"$name\", args={...})."
             )
         } else {
             ToolResult.fail(err)
@@ -401,15 +392,15 @@ object SkillTools {
 
     private fun doDelete(args: JSONObject): ToolResult {
         val name = args.optString("name", "").trim()
-        if (name.isBlank()) return ToolResult.fail("未提供 name")
+        if (name.isBlank()) return ToolResult.fail("name is required")
         val err = SkillStore.delete(name)
-        return if (err == null) ToolResult.ok("已删除脚本 $name")
+        return if (err == null) ToolResult.ok("Deleted script $name")
         else ToolResult.fail(err)
     }
 
     private suspend fun doRun(args: JSONObject): ToolResult {
         val name = args.optString("name", "").trim()
-        if (name.isBlank()) return ToolResult.fail("未提供 name")
+        if (name.isBlank()) return ToolResult.fail("name is required")
         val scriptArgs = args.optJSONObject("args") ?: JSONObject()
         return doRunByName(name, scriptArgs)
     }
@@ -417,11 +408,11 @@ object SkillTools {
     /** 执行脚本。args 直接就是脚本参数对象（动态工具调用时）。 */
     suspend fun doRunByName(name: String, scriptArgs: JSONObject): ToolResult {
         val meta = SkillStore.find(name)
-            ?: return ToolResult.fail("脚本不存在：$name（可用 pytool(op=list) 查看）")
+            ?: return ToolResult.fail("Script not found: $name (use pytool(op=list) to see available scripts)")
 
         val cfg = SkillStore.loadConfig(name)
         // 禁用必须是执行闸门，而不只影响工具列表可见性——否则 AI 记得工具名仍能跑禁用脚本。
-        if (!cfg.enabled) return ToolResult.fail("脚本已禁用：$name（请到设置里启用后再运行）")
+        if (!cfg.enabled) return ToolResult.fail("Script is disabled: $name (enable it in Settings before running)")
 
         // 必填参数校验：不仅要看 key 存在，还要看值非空。
         // 传 "" 或 JSONObject.NULL 时 has() 为 true，此前会放过，脚本收到空值。
@@ -429,7 +420,7 @@ object SkillTools {
             p.required && scriptArgs.opt(k).let { v -> v == null || v == JSONObject.NULL || v.toString().isBlank() }
         }.keys
         if (missing.isNotEmpty()) {
-            return ToolResult.fail("缺少必填参数：${missing.joinToString(", ")}")
+            return ToolResult.fail("Missing required params: ${missing.joinToString(", ")}")
         }
 
         val timeout = SkillStore.effectiveTimeout(meta, cfg)

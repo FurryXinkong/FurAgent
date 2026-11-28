@@ -112,10 +112,8 @@ object ApiErrorInfo {
             //   2) 配额用尽（quota exceeded）：等几秒没用，得等重置或充值
             // 之前混在一起说“稍等片刻再试”，配额用尽时用户白等。
             val quota = detectQuotaExhausted(rawBody)
-            if (quota != null) {
-                quota
-            } else {
-                Info(
+            quota
+                ?: Info(
                     code = 429,
                     title = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_rate_limit_reached"),
                     reason = net.xinkong.furagent.shared.i18n.Localization.t("ui.api_request_rate_or_concurrency_exceeded_provider_limi"),
@@ -124,7 +122,6 @@ object ApiErrorInfo {
                     retryable = true,
                     retryAfterMs = 5000L
                 )
-            }
         }
         500 -> Info(
             code = 500,

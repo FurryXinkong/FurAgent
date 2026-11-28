@@ -58,6 +58,11 @@ object Playbook {
         val successes: Int = 0,
         val createdAt: Long,
         val updatedAt: Long,
+        /**
+         * 适用条件：这条经验在什么场景下才值得参考（AI 写规则/人工编辑均可填）。
+         * 为空表示没有明确限制。它是「记住怎么做」升级为「记住什么时候该用」的最小落点。
+         */
+        val appliesWhen: String = "",
     ) {
         val failures: Int get() = steps.count { !it.ok }
 
@@ -111,6 +116,7 @@ object Playbook {
                         successes = o.optInt("successes", 0),
                         createdAt = o.optLong("createdAt", 0L),
                         updatedAt = o.optLong("updatedAt", 0L),
+                        appliesWhen = o.optString("appliesWhen", ""),
                     )
                 )
             }
@@ -132,6 +138,7 @@ object Playbook {
                 if (e.successes > 0) put("successes", e.successes)
                 put("createdAt", e.createdAt)
                 put("updatedAt", e.updatedAt)
+                if (e.appliesWhen.isNotBlank()) put("appliesWhen", e.appliesWhen)
                 put("steps", JSONArray().apply {
                     e.steps.forEach { s ->
                         put(JSONObject().apply {
@@ -179,7 +186,8 @@ object Playbook {
      *
      * @return 落盘后的条目；不值得记录（步数太少且无失败）时返回 null
      */
-    fun record(root: File, intent: String, steps: List<Step>, turns: Int): Entry? {
+    fun record(root: File, intent: String, steps: List<Step>, turns: Int,
+               appliesWhen: String = ""): Entry? {
         val clean = steps.filter { it.tool.isNotBlank() }.take(24)
         if (clean.isEmpty()) return null
         if (clean.size == 1 && clean[0].ok) return null
@@ -214,6 +222,7 @@ object Playbook {
                     // 「三次都一次跑通」才算这条路稳了，可以固化成工作流。
                     successes = if (allOk) all[idx].successes + 1 else 0,
                     updatedAt = now,
+                    appliesWhen = appliesWhen.ifBlank { all[idx].appliesWhen },
                 ).also { all[idx] = it }
             } else {
                 Entry(
@@ -227,6 +236,7 @@ object Playbook {
                     successes = if (allOk) 1 else 0,
                     createdAt = now,
                     updatedAt = now,
+                    appliesWhen = appliesWhen,
                 ).also { all.add(it) }
             }
             save(root, all.takeLast(MAX_ENTRIES))
@@ -283,6 +293,7 @@ object Playbook {
         return buildString {
             appendLine(HEADER)
             appendLine("目标：" + e.intent)
+            if (e.appliesWhen.isNotBlank()) appendLine("适用条件：" + e.appliesWhen)
             appendLine("上次实际执行序列（" + e.steps.size + " 步 / " + e.turns + " 轮）：")
             e.steps.forEachIndexed { i, s ->
                 val mark = if (s.ok) "✓" else "✗"
@@ -390,17 +401,4 @@ object Playbook {
 
     // endregion
 
-    fun remove(root: File, id: String): Boolean = synchronized(lock) {
-        val all = list(root)
-        val left = all.filterNot { it.id == id }
-        if (left.size == all.size) return@synchronized false
-        save(root, left)
-        true
-    }
-
-    fun clear(root: File) {
-        synchronized(lock) {
-            try { file(root).delete() } catch (_: Exception) { }
-        }
-    }
 }

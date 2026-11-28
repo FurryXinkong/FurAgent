@@ -7,6 +7,11 @@ import java.io.File
 /**
  * 自定义脚本（Skill）元数据。
  *
+ * 术语约定：本项目里 "Skill" 就是用户放在 scripts/ 下的 Python 脚本能力包，
+ * 不是提示词技能（prompt skill）。工具层对应 pytool 与 pytool_<name>，
+ * 项目里并不存在名为 "skill" 的工具；上下文用量面板的 skillTokens
+ * 统计的也是这些脚本工具的描述文本。UI 文案统一用「自定义脚本」。
+ *
  * 双端共用 2026-10-18 从桌面端 desktop.data.SkillStore 抽到 shared，
  * 桌面端（ProcessBuilder 跑 python）与安卓端（Chaquopy 内嵌 python）共用同一套
  * 脚本格式、元数据解析、配置管理。脚本文件本身两端完全通用。
@@ -18,7 +23,7 @@ import java.io.File
  *   NAME = "天气查询"
  *   DESCRIPTION = "查询指定城市天气"
  *   PARAMS = {
- *       "city": {"type": "string", "description": "城市名", "required": True},
+ *       "city": {"type": "string", "description": "City name", "required": True},
  *   }
  *   TIMEOUT = 60
  *
@@ -64,7 +69,13 @@ data class SkillMeta(
     /** 脚本文件（scripts/xxx.py）。 */
     val file: File
 ) {
-    /** 生成给 AI 看的工具描述。 */
+    /**
+     * 给 AI 看的工具描述。
+     *
+     * 只放 config.json 的简短 description + 参数列表——让 AI 一眼知道这个工具干什么、
+     * 怎么传参。完整用法写在 skill.md，需要时用 read_file 读
+     * `skills/<name>/skill.md`。这样工具列表不会因教程全文而撑爆上下文。
+     */
     fun toolDescription(): String {
         val sb = StringBuilder()
         sb.append(description.ifBlank { name })
@@ -78,6 +89,7 @@ data class SkillMeta(
                 if (p.description.isNotBlank()) sb.append("：").append(p.description)
             }
         }
+        sb.append("\n\n完整用法见 skills/").append(name).append("/skill.md，需要时用 read_file 阅读。")
         return sb.toString()
     }
 

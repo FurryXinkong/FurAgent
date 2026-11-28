@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.system
 
+import net.xinkong.furagent.shared.util.describe
+
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -194,7 +196,7 @@ object NativeFilePicker {
             try { reader.join(1000) } catch (_: Throwable) { }
             outRef.get()
         } catch (e: Exception) {
-            DesktopLoggerHolder.log("NativeFilePicker 执行失败：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLoggerHolder.log("NativeFilePicker 执行失败：${e.describe}")
             null
         }
     }

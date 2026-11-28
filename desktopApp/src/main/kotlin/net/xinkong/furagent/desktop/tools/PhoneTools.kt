@@ -1,5 +1,12 @@
 package net.xinkong.furagent.desktop.tools
 
+import net.xinkong.furagent.shared.util.intIn
+import net.xinkong.furagent.shared.util.lower
+
+import net.xinkong.furagent.shared.util.str
+import net.xinkong.furagent.shared.util.strOr
+import net.xinkong.furagent.shared.util.describe
+
 import kotlinx.coroutines.*
 import net.xinkong.furagent.desktop.bridge.BridgeServer
 import net.xinkong.furagent.desktop.core.DownloadManager
@@ -10,6 +17,7 @@ import net.xinkong.furagent.shared.EndpointId
 import net.xinkong.furagent.shared.tools.ToolResult
 import net.xinkong.furagent.shared.util.DateFormats
 import net.xinkong.furagent.shared.util.FileNaming
+import net.xinkong.furagent.shared.util.FileTransferSupport
 import net.xinkong.furagent.shared.util.formatFileSize
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -84,12 +92,12 @@ object PhoneTools {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             clientHttpMap[clientId]?.let { if (it.port > 0 && it.token.isNotBlank()) return it }
-            delay(100)
+            delay(100.milliseconds)
         }
         return clientHttpMap[clientId]?.takeIf { it.port > 0 && it.token.isNotBlank() }
     }
 
-    /** 第一台在线手机的 client_id，供投屏面板默认选中。 */
+    /** 第一台在线手机的 client_id，作为需要指定设备时的默认值。 */
     fun firstPhoneClientId(): String? = findPhoneClient()
 
     data class PhoneTool(
@@ -101,7 +109,7 @@ object PhoneTools {
         PhoneTool(
             name = "phone_list_tools",
             displayName = "列出手机工具",
-            description = "查询手机端 FurAgent 提供的工具列表。调用 phone_call 之前先调用它。" +
+            description = "List the tools provided by the phone-side FurAgent. Call this before phone_call." +
                     "可选 client_id 指定设备；不填时默认用第一台在线设备。" +
                     "多设备场景先用 phone_status 查所有在线设备的 client_id。" +
                     "手机端离线时 phone_* 工具会失败。",
@@ -110,28 +118,28 @@ object PhoneTools {
         PhoneTool(
             name = "phone_call",
             displayName = "调用手机工具",
-            description = "让手机端 FurAgent 执行一个工具并返回结果。参数必须是手机端真实存在的工具名。" +
+            description = "Have the phone-side FurAgent execute a tool and return the result. The tool name must really exist on the phone side." +
                     "可选 client_id 指定设备；不填时默认用第一台在线设备。",
             paramsSchema = """{"type":"object","properties":{"tool":{"type":"string"},"args":{"type":"object"},"timeout":{"type":"integer"},"client_id":{"type":"string"}},"required":["tool"]}"""
         ),
         PhoneTool(
             name = "phone_status",
             displayName = "手机连接状态",
-            description = "查看手机端连接状态、在线客户端列表（含 MAC）。" +
+            description = "Check phone-side connection status and list online clients (including MAC addresses)." +
                     "返回的 client_id 可用于其它 phone_* 工具指定设备。",
             paramsSchema = """{"type":"object","properties":{}}"""
         ),
         PhoneTool(
             name = "phone_send_file",
             displayName = "发送文件到手机",
-            description = "把电脑上的文件传送到手机。大文件自动走 HTTP 通道。" +
+            description = "Send a file from the PC to the phone. Large files automatically use the HTTP channel." +
                     "可选 client_id 指定设备；不填时默认用第一台在线设备。",
             paramsSchema = """{"type":"object","properties":{"local_path":{"type":"string"},"remote_path":{"type":"string"},"client_id":{"type":"string"}},"required":["local_path"]}"""
         ),
         PhoneTool(
             name = "phone_receive_file",
             displayName = "从手机接收文件",
-            description = "把手机上的文件拉取到电脑。大文件自动走 HTTP 通道（异步下载，不阻塞）。" +
+            description = "Pull a file from the phone to the PC. Large files automatically use the HTTP channel (async download, non-blocking)." +
                     "可选 client_id 指定设备；不填时默认用第一台在线设备。",
             paramsSchema = """{"type":"object","properties":{"remote_path":{"type":"string"},"local_path":{"type":"string"},"client_id":{"type":"string"}},"required":["remote_path"]}"""
         ),
@@ -146,7 +154,7 @@ object PhoneTools {
     private fun findPhoneClient(): String? = allPhoneClients().firstOrNull()?.id
 
     private fun resolveClientId(args: JSONObject): String? {
-        val requested = args.optString("client_id", "").trim()
+        val requested = args.str("client_id")
         if (requested.isBlank()) return findPhoneClient()
         val phones = allPhoneClients()
         phones.firstOrNull { it.id == requested }?.let { return it.id }
@@ -212,9 +220,21 @@ object PhoneTools {
 
         return try {
             val url = "http://$host:${info.port}/upload" +
-                    "?token=${URLEncoder.encode(info.token, "UTF-8")}" +
-                    "&path=${URLEncoder.encode(localFile.name, "UTF-8")}" +
-                    "&dir=${URLEncoder.encode(remoteDir, "UTF-8")}"
+                    "?token=${
+                        withContext(Dispatchers.IO) {
+                            URLEncoder.encode(info.token, "UTF-8")
+                        }
+                    }" +
+                    "&path=${
+                        withContext(Dispatchers.IO) {
+                            URLEncoder.encode(localFile.name, "UTF-8")
+                        }
+                    }" +
+                    "&dir=${
+                        withContext(Dispatchers.IO) {
+                            URLEncoder.encode(remoteDir, "UTF-8")
+                        }
+                    }"
             val client = sharedUploadClient
             val body = localFile.asRequestBody("application/octet-stream".toMediaType())
             withContext(Dispatchers.IO) {
@@ -243,8 +263,16 @@ object PhoneTools {
         if (info.port <= 0 || info.token.isBlank()) return false to "HTTP 信息不完整"
 
         val url = "http://$host:${info.port}/download" +
-                "?token=${URLEncoder.encode(info.token, "UTF-8")}" +
-                "&path=${URLEncoder.encode(remotePath, "UTF-8")}"
+                "?token=${
+                    withContext(Dispatchers.IO) {
+                        URLEncoder.encode(info.token, "UTF-8")
+                    }
+                }" +
+                "&path=${
+                    withContext(Dispatchers.IO) {
+                        URLEncoder.encode(remotePath, "UTF-8")
+                    }
+                }"
 
         val taskId = DownloadManager.download(url, localFile.absolutePath)
         val result = waitForDownload(taskId, timeoutMs = 60 * 60 * 1000L)
@@ -262,8 +290,16 @@ object PhoneTools {
 
         return try {
             val url = "http://$host:${info.port}/delete" +
-                    "?token=${URLEncoder.encode(info.token, "UTF-8")}" +
-                    "&path=${URLEncoder.encode(remotePath, "UTF-8")}"
+                    "?token=${
+                        withContext(Dispatchers.IO) {
+                            URLEncoder.encode(info.token, "UTF-8")
+                        }
+                    }" +
+                    "&path=${
+                        withContext(Dispatchers.IO) {
+                            URLEncoder.encode(remotePath, "UTF-8")
+                        }
+                    }"
             val client = sharedShortClient
             withContext(Dispatchers.IO) {
                 val body = "".toRequestBody("text/plain".toMediaType())
@@ -365,10 +401,10 @@ object PhoneTools {
     }
 
     private suspend fun phoneCall(args: JSONObject): ToolResult {
-        val tool = args.optString("tool", "").trim()
+        val tool = args.str("tool")
         if (tool.isBlank()) return ToolResult.fail("未提供 tool 参数")
         val toolArgs = args.optJSONObject("args") ?: JSONObject()
-        val timeoutSec = args.optInt("timeout", 120).coerceIn(5, 600)
+        val timeoutSec = args.intIn("timeout", 120, 5, 600)
         val clientId = resolveClientId(args)
             ?: return ToolResult.fail(
                 "未找到目标手机（可能未连接，或 client_id 无效）。先用 phone_status 查看在线设备。"
@@ -377,12 +413,23 @@ object PhoneTools {
     }
 
     private suspend fun phoneSendFile(args: JSONObject): ToolResult {
-        val localPath = args.optString("local_path", "").trim()
+        val localPath = args.str("local_path")
         if (localPath.isBlank()) return ToolResult.fail("未提供 local_path")
-        val fileNameHint = FileNaming.extractFileName(args.optString("remote_path", ""))
-        val localFile = File(localPath)
-        if (!localFile.exists()) return ToolResult.fail("本地文件不存在：$localPath")
-        if (localFile.isDirectory) return ToolResult.fail("这是目录而非文件：$localPath")
+        val fileNameHint = FileNaming.extractFileName(args.str("remote_path"))
+        val root = File(localPath)
+        if (!root.exists()) return ToolResult.fail("本地文件不存在：$localPath")
+
+        // 目录支持：HTTP /upload 的 dir 参数在手机端还原相对目录树。
+        val isDir = root.isDirectory
+        val files: List<File>
+        if (isDir) {
+            val collected = FileTransferSupport.collectTransferFiles(root)
+                ?: return ToolResult.fail("目录文件数超过 ${FileTransferSupport.MAX_DIR_FILES} 个上限，请分批发送")
+            if (collected.isEmpty()) return ToolResult.fail("目录为空：$localPath")
+            files = collected
+        } else {
+            files = listOf(root)
+        }
 
         val clientId = resolveClientId(args)
             ?: return ToolResult.fail(
@@ -391,10 +438,28 @@ object PhoneTools {
 
         val httpInfo = ensureClientHttp(clientId)
         if (httpInfo != null && httpInfo.port > 0 && httpInfo.token.isNotBlank()) {
-            // HTTP 失败时直接返回真实原因，不再静默回退到只有 10MB 的 base64 通道
-            return uploadViaPhoneHttp(clientId, localFile, fileNameHint)
+            var ok = 0
+            var totalBytes = 0L
+            val failures = mutableListOf<String>()
+            for (f in files) {
+                val dir = FileTransferSupport.relativeDir(root, f, isDir)
+                val hint = if (isDir) f.name else fileNameHint
+                val r = uploadViaPhoneHttp(clientId, f, hint, dir)
+                if (!r.success) failures.add("${f.name}: ${r.output}")
+                else { ok++; totalBytes += f.length() }
+            }
+            if (ok == files.size) {
+                return if (isDir) ToolResult.ok("已发送目录 $localPath 到「${clientDisplayName(clientId)}」：$ok 个文件（${formatFileSize(totalBytes)}）")
+                       else ToolResult.ok("已发送到「${clientDisplayName(clientId)}」：$localPath（${formatFileSize(totalBytes)}）")
+            }
+            return ToolResult.fail("部分发送：$ok/${files.size} 个成功（${formatFileSize(totalBytes)}）。" +
+                    "失败 ${failures.size} 个：${failures.take(5).joinToString("；")}")
         }
 
+        // base64 回退只能写单文件，无 dir 概念
+        if (isDir) return ToolResult.fail("发送目录需要 HTTP 直传通道，但手机未上报文件端口。请重新连接手机后再发送目录。")
+
+        val localFile = root
         if (localFile.length() > MAX_FILE_BYTES) {
             return ToolResult.fail(
                 "文件过大（${formatFileSize(localFile.length())}），且手机未上报文件端口。" +
@@ -419,7 +484,8 @@ object PhoneTools {
     private suspend fun uploadViaPhoneHttp(
         clientId: String,
         localFile: File,
-        fileNameHint: String
+        fileNameHint: String,
+        dir: String = ""
     ): ToolResult = withContext(Dispatchers.IO) {
         val info = clientHttpMap[clientId]
             ?: return@withContext ToolResult.fail("手机未上报文件端口，请重连后重试")
@@ -429,9 +495,10 @@ object PhoneTools {
             return@withContext ToolResult.fail("手机上报的文件端口无效（port=${info.port}），请重连后重试")
         }
         try {
+            val dirParam = if (dir.isBlank()) "" else "&dir=${URLEncoder.encode(dir, "UTF-8")}"
             val url = "http://$host:${info.port}/upload" +
                     "?token=${URLEncoder.encode(info.token, "UTF-8")}" +
-                    "&path=${URLEncoder.encode(fileNameHint, "UTF-8")}"
+                    "&path=${URLEncoder.encode(fileNameHint, "UTF-8")}" + dirParam
             val client = sharedUploadClient
             val body = localFile.asRequestBody("application/octet-stream".toMediaType())
             client.newCall(Request.Builder().url(url).post(body).build()).execute().use { resp ->
@@ -447,14 +514,14 @@ object PhoneTools {
             }
             net.xinkong.furagent.desktop.system.DesktopLogger.warn(
                 "PhoneTools",
-                "HTTP 上传失败：${e.javaClass.simpleName}: ${e.message}"
+                "HTTP 上传失败：${e.describe}"
             )
-            ToolResult.fail("HTTP 直传失败：${e.javaClass.simpleName}: ${e.message}")
+            ToolResult.fail("HTTP 直传失败：${e.describe}")
         }
     }
 
     private suspend fun phoneReceiveFile(args: JSONObject): ToolResult {
-        val remotePath = args.optString("remote_path", "").trim()
+        val remotePath = args.str("remote_path")
         if (remotePath.isBlank()) return ToolResult.fail("未提供 remote_path")
 
         val clientId = resolveClientId(args)
@@ -467,8 +534,16 @@ object PhoneTools {
             val host = findHostByClientId(clientId)
             if (host != null) {
                 val url = "http://$host:${httpInfo.port}/download" +
-                        "?token=${URLEncoder.encode(httpInfo.token, "UTF-8")}" +
-                        "&path=${URLEncoder.encode(remotePath, "UTF-8")}"
+                        "?token=${
+                            withContext(Dispatchers.IO) {
+                                URLEncoder.encode(httpInfo.token, "UTF-8")
+                            }
+                        }" +
+                        "&path=${
+                            withContext(Dispatchers.IO) {
+                                URLEncoder.encode(remotePath, "UTF-8")
+                            }
+                        }"
                 val fileName = FileNaming.extractFileName(remotePath)
                 val target = FileNaming.resolveReceiveFile(DesktopSettingsHolder.current.receiveDir, fileName)
                 val taskId = DownloadManager.download(url, target.absolutePath)

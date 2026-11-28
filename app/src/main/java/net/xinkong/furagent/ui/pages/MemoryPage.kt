@@ -1,5 +1,15 @@
 package net.xinkong.furagent.ui.pages
 
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.shared.ui.furAnimateItem
+import net.xinkong.furagent.ui.SearchField
+import net.xinkong.furagent.ui.ConfirmDeleteDialog
+import net.xinkong.furagent.ui.PocoPageScaffold
+import net.xinkong.furagent.ui.Button
+import net.xinkong.furagent.shared.ui.CompactDropdownMenu
+import net.xinkong.furagent.shared.ui.CompactDropdownMenuItem
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -17,13 +27,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import net.xinkong.furagent.data.Memory
 import net.xinkong.furagent.data.MemoryStore
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.util.DateFormats
 import net.xinkong.furagent.system.notifyToast
 import net.xinkong.furagent.ui.*
-import net.xinkong.furagent.ui.theme.AppRadius
+import net.xinkong.furagent.shared.ui.Radius
 
 /**
  * 长期记忆 —— 整屏页面。
@@ -37,8 +50,13 @@ fun MemoryPage(onBack: () -> Unit) {
     var refreshKey by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
 
-    // 最新在前：Store 保持升序是为 prompt 注入 takeLast 取最新，这里只翻转展示
-    val allMemories = remember(refreshKey) { MemoryStore.list(context).asReversed() }
+    val scope = rememberCoroutineScope()
+    // 最新在前：Store 保持升序是为 prompt 注入 takeLast 取最新，这里只翻转展示。
+    // list() 可能触发 readText + 全量 JSON 解析，必须在 IO 线程做。
+    var allMemories by remember { mutableStateOf(emptyList<Memory>()) }
+    LaunchedEffect(refreshKey) {
+        allMemories = withContext(Dispatchers.IO) { MemoryStore.list(context).asReversed() }
+    }
     val memories = remember(allMemories, searchQuery) {
         if (searchQuery.isBlank()) allMemories
         else allMemories.filter { it.content.contains(searchQuery, ignoreCase = true) }
@@ -55,7 +73,7 @@ fun MemoryPage(onBack: () -> Unit) {
 
     ApplyBackgroundBlur(true)
 
-    Scaffold(
+    PocoPageScaffold(
         topBar = {
             PocoPageTopBar(
                 title = net.xinkong.furagent.shared.i18n.Localization.t("ui.long_term_memory"),
@@ -64,7 +82,7 @@ fun MemoryPage(onBack: () -> Unit) {
                 actions = {
                     if (allMemories.isNotEmpty()) {
                         TextButton(onClick = { showClearConfirm = true }) {
-                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.clear"), color = MaterialTheme.colorScheme.error)
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("common.clear"), color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -79,7 +97,7 @@ fun MemoryPage(onBack: () -> Unit) {
             ) {
                 Button(
                     onClick = { showAdd = true },
-                    shape = RoundedCornerShape(AppRadius.MD_MINUS),
+                    shape = RoundedCornerShape(Radius.SM),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -88,8 +106,6 @@ fun MemoryPage(onBack: () -> Unit) {
                 }
             }
         },
-        containerColor = glassPageBg(),
-        contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { padding ->
         Column(
             modifier = Modifier
@@ -105,29 +121,44 @@ fun MemoryPage(onBack: () -> Unit) {
                 alpha = 0.06f
             )
 
-            OutlinedTextField(
+            SearchField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.search_memories")) },
-                leadingIcon = {
-                    Icon(
-                        Icons.Default.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        TextButton(onClick = { searchQuery = "" }) { Text("×") }
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                singleLine = true,
-                shape = RoundedCornerShape(AppRadius.MD_MINUS),
-                colors = pocoFieldColors()
+                placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.search_memories"),
+                icon = Icons.Default.Search,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
             )
+
+            if (showAdd) {
+                MobileInlineEditor(
+                    value = "",
+                    title = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_memory"),
+                    placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_the_user_is_an_android_developer"),
+                    singleLine = false,
+                    onSave = { text ->
+                        MemoryStore.add(context, text)
+                        refreshKey++
+                        newContent = ""
+                        showAdd = false
+                    },
+                    onCancel = { showAdd = false; newContent = "" },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+            }
+            editingId?.let { id ->
+                MobileInlineEditor(
+                    value = editingContent,
+                    title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_memory"),
+                    singleLine = false,
+                    onSave = { text ->
+                        MemoryStore.update(context, id, text)
+                        refreshKey++
+                        editingId = null
+                    },
+                    onCancel = { editingId = null },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+            }
 
             if (memories.isEmpty()) {
                 val empty = searchQuery.isBlank()
@@ -145,24 +176,24 @@ fun MemoryPage(onBack: () -> Unit) {
                 ) {
                     items(memories, key = { it.id }) { m ->
                         Box(
-                            Modifier.animateItem(
-                                fadeInSpec = tween(220),
-                                placementSpec = tween(260),
-                                fadeOutSpec = tween(160)
-                            )
+                            furAnimateItem()
                         ) {
                             MemoryRow(
                                 memory = m,
                                 onToggleEnabled = { enabled ->
-                                    MemoryStore.setEnabled(context, m.id, enabled)
-                                    refreshKey++
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { MemoryStore.setEnabled(context, m.id, enabled) }
+                                        refreshKey++
+                                    }
                                 },
                                 onToggleMode = {
                                     val policy = net.xinkong.furagent.shared.memory.MemoryPolicy
                                     val next = if (policy.shouldInject(m.injectMode))
                                         policy.MODE_QUERY else policy.MODE_ALWAYS
-                                    MemoryStore.setMode(context, m.id, next)
-                                    refreshKey++
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { MemoryStore.setMode(context, m.id, next) }
+                                        refreshKey++
+                                    }
                                 },
                                 onCopy = {
                                     try {
@@ -191,31 +222,22 @@ fun MemoryPage(onBack: () -> Unit) {
     // 弹窗
 
     pendingDeleteId?.let { id ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteId = null },
-            shape = RoundedCornerShape(AppRadius.DIALOG),
-            containerColor = MaterialTheme.colorScheme.surface,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_memory")) },
-            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_this_memory_cannot_be_undone")) },
-            confirmButton = {
-                TextButton(onClick = {
-                    MemoryStore.remove(context, id)
-                    refreshKey++
-                    pendingDeleteId = null
-                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error) }
+        ConfirmDeleteDialog(
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_memory"),
+            message = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_this_memory_cannot_be_undone"),
+            onConfirm = {
+                MemoryStore.remove(context, id)
+                refreshKey++
+                pendingDeleteId = null
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteId = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
-            }
+            onDismiss = { pendingDeleteId = null }
         )
     }
 
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            shape = RoundedCornerShape(AppRadius.DIALOG),
+            shape = RoundedCornerShape(Radius.DIALOG),
             containerColor = MaterialTheme.colorScheme.surface,
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -228,7 +250,7 @@ fun MemoryPage(onBack: () -> Unit) {
                     showClearConfirm = false
                     notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.cleared"))
                 }) {
-                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.clear"), color = MaterialTheme.colorScheme.error)
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("common.clear"), color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
@@ -237,77 +259,8 @@ fun MemoryPage(onBack: () -> Unit) {
         )
     }
 
-    editingId?.let { id ->
-        AlertDialog(
-            onDismissRequest = { editingId = null },
-            shape = RoundedCornerShape(AppRadius.DIALOG),
-            containerColor = MaterialTheme.colorScheme.surface,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_memory")) },
-            text = {
-                OutlinedTextField(
-                    value = editingContent,
-                    onValueChange = { editingContent = it },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp),
-                    minLines = 3,
-                    shape = RoundedCornerShape(AppRadius.MD_MINUS),
-                    colors = pocoFieldColors()
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (editingContent.isNotBlank()) {
-                        MemoryStore.update(context, id, editingContent.trim())
-                        refreshKey++
-                    }
-                    editingId = null
-                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.save")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { editingId = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
-            }
-        )
-    }
-
-    if (showAdd) {
-        AlertDialog(
-            onDismissRequest = { showAdd = false },
-            shape = RoundedCornerShape(AppRadius.DIALOG),
-            containerColor = MaterialTheme.colorScheme.surface,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_memory")) },
-            text = {
-                OutlinedTextField(
-                    value = newContent,
-                    onValueChange = { newContent = it },
-                    placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_the_user_is_an_android_developer")) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp),
-                    minLines = 3,
-                    shape = RoundedCornerShape(AppRadius.MD_MINUS),
-                    colors = pocoFieldColors()
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (newContent.isNotBlank()) {
-                        MemoryStore.add(context, newContent.trim())
-                        refreshKey++
-                        newContent = ""
-                    }
-                    showAdd = false
-                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.add")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAdd = false; newContent = "" }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
-            }
-        )
-    }
-
 
 }
-
 
 // 记忆行
 
@@ -393,26 +346,26 @@ private fun MemoryRow(
                 ) {
                     Icon(
                         Icons.Default.MoreVert,
-                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.more"),
+                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("common.more"),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
                 }
-                DropdownMenu(
+                CompactDropdownMenu(
                     expanded = showMenu,
                     onDismissRequest = { showMenu = false },
                     containerColor = MaterialTheme.colorScheme.surface
                 ) {
-                    DropdownMenuItem(
+                    CompactDropdownMenuItem(
                         text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.copy")) },
                         onClick = { showMenu = false; onCopy() }
                     )
-                    DropdownMenuItem(
+                    CompactDropdownMenuItem(
                         text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.edit")) },
                         onClick = { showMenu = false; onEdit() }
                     )
-                    DropdownMenuItem(
-                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error) },
+                    CompactDropdownMenuItem(
+                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.delete"), color = MaterialTheme.colorScheme.error) },
                         onClick = { showMenu = false; onDelete() }
                     )
                 }

@@ -12,7 +12,7 @@ import java.io.File
  *   - 触发所有功能域目录 mkdirs（config / data / state / exports / assets / history / scripts / logs / temp）
  *   - 首次启动时创建 5 个空 JSON 文件（内容写 `[]`，标准 JSON 不支持注释）
  *
- * 项目不支持向后兼容：只认规范化新布局，不做旧路径迁移。
+ * 只认规范化新布局，不做旧目录/路径迁移（数据字段级的缺省兼容不在此列）。
  * 幂等：已存在的文件不动。任何异常都只记日志，不阻塞启动。
  */
 object ConfigBootstrap {

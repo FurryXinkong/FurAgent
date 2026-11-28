@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>FurAgent 浏览器桥接</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: "Microsoft YaHei", system-ui, sans-serif;
+      --bg: #f5f6f7;
+      --surface: #ffffff;
+      --border: #e4e6ea;
+      --border-soft: #edeff2;
+      --text: #1a1d21;
+      --text-2: #6b7280;
+      --text-3: #9ca3af;
+      --accent: #1a1d21;
+      --accent-hover: #3a3f45;
+      --accent-soft: #e9eaed;
+      --danger: #b42318;
+      --ok: #16794c;
+      --radius: 10px;
+      --t: 120ms cubic-bezier(.2,.8,.2,1);
+    }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+           background: var(--bg); color: var(--text); }
+    .card { width: 540px; max-width: calc(100vw - 40px); background: var(--surface);
+            border: 1px solid var(--border); border-radius: var(--radius); padding: 24px; }
+    h1 { font-size: 16px; font-weight: 600; margin: 0 0 10px; }
+    p { font-size: 13px; color: var(--text-2); line-height: 1.6; margin: 0 0 14px; }
+    #tabs { max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; padding: 4px; }
+    .tab { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 6px;
+           cursor: pointer; transition: background var(--t); }
+    .tab:hover { background: var(--accent-soft); }
+    .tab input { accent-color: var(--accent); }
+    .tab .title { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tab .url { font-size: 11px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tab .body { min-width: 0; }
+    .actions { margin-top: 16px; display: flex; gap: 8px; align-items: center; }
+    button { border: 1px solid var(--border); border-radius: 7px; padding: 8px 14px; font-size: 12px;
+             font-weight: 500; cursor: pointer; background: var(--surface); color: var(--text);
+             transition: background var(--t), border-color var(--t), color var(--t); }
+    button:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--text-3); }
+    #connect { background: var(--accent); border-color: var(--accent); color: #fff; }
+    #connect:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+    #connect:disabled { background: var(--accent-soft); border-color: var(--border); color: var(--text-3); cursor: default; }
+    #status { margin-top: 12px; font-size: 12px; color: var(--text-2); min-height: 18px; }
+    #status.error { color: var(--danger); }
+    #status.ok { color: var(--ok); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>FurAgent 浏览器桥接</h1>
+    <p id="hint">正在自动连接 FurAgent，此页面会自行关闭。浏览器顶部会显示调试提示条，这是 Chrome 的安全机制；点「取消」即可断开。</p>
+    <div id="tabs">正在读取标签页…</div>
+    <div class="actions">
+      <button id="connect">连接并交给 FurAgent 控制</button>
+      <button id="newtab">新建空白标签页</button>
+    </div>
+    <div id="status"></div>
+  </div>
+  <script src="connect.js"></script>
+</body>
+</html>

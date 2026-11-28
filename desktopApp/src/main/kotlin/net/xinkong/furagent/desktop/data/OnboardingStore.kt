@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.data
 
+import net.xinkong.furagent.shared.util.describe
+
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import org.json.JSONObject
 import java.io.File
@@ -28,7 +30,7 @@ object OnboardingStore {
         } catch (e: Exception) {
             DesktopLogger.warn(
                 "SYS",
-                "读取 onboarding 状态失败：${e.javaClass.simpleName}: ${e.message}"
+                "读取 onboarding 状态失败：${e.describe}"
             )
             false
         }
@@ -48,16 +50,11 @@ object OnboardingStore {
             }
             o.put("guideDone", true)
 
-            val tmp = File(f.parentFile, f.name + ".tmp")
-            tmp.writeText(o.toString(2), Charsets.UTF_8)
-            if (!tmp.renameTo(f)) {
-                f.writeText(o.toString(2), Charsets.UTF_8)
-                tmp.delete()
-            }
+            net.xinkong.furagent.shared.util.JsonFile.atomicWrite(f, o.toString(2))
         } catch (e: Exception) {
             DesktopLogger.warn(
                 "SYS",
-                "写入 onboarding 状态失败：${e.javaClass.simpleName}: ${e.message}"
+                "写入 onboarding 状态失败：${e.describe}"
             )
         }
     }

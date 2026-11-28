@@ -1,5 +1,7 @@
 package net.xinkong.furagent.system
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,7 +33,6 @@ object PermissionRequestBroker {
     val pending: PendingPermission? get() = _pending
 
     private var deferred: CompletableDeferred<Boolean>? = null
-    private var waitingPermission: String? = null
 
     /**
      * 并行请求保护：按 permission 名做 key。
@@ -76,7 +77,7 @@ object PermissionRequestBroker {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "打开权限设置页失败（${p.permission}）：${e.javaClass.simpleName}: ${e.message}"
+                "打开权限设置页失败（${p.permission}）：${e.describe}"
             )
         }
         _pending = null

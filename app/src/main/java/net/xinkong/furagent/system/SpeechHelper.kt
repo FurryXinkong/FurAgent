@@ -1,5 +1,7 @@
 package net.xinkong.furagent.system
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -18,14 +20,9 @@ import java.util.*
  *  - stop() 不清 error
  *  - clearError() 只清 error，不动 speaking
  *  - reset() 全清（切会话用）
- *
- * 兼容层：
- *  - isSpeaking: StateFlow<Boolean>（老调用方仍可用）
- *  - lastError / languageMissing 保留为 state.error 的映射
  */
 object SpeechHelper {
 
-    private val RE_SENTENCE_SPLIT = Regex("(?<=[。！？\n])")
 
     data class State(
         val speaking: Boolean = false,
@@ -36,6 +33,9 @@ object SpeechHelper {
 
     private var tts: TextToSpeech? = null
 
+    /** 云端 TTS / 媒体播放需要 Context，init 时保存 applicationContext。 */
+    @Volatile private var appContext: Context? = null
+
     @Volatile
     private var ready = false
 
@@ -44,10 +44,6 @@ object SpeechHelper {
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
-
-    /** 兼容：老的 Boolean StateFlow。 */
-    private val _isSpeaking = MutableStateFlow(false)
-    val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
     // 分段朗读：把长文本切成句子段，逐段加入 TTS 队列。
     // 支持 pause() 暂停 / resume() 从上次位置继续。
@@ -66,15 +62,8 @@ object SpeechHelper {
      */
     private val pendingSegments = java.util.concurrent.atomic.AtomicInteger(0)
 
-    /** 兼容：老调用方读 lastError。 */
-    val lastError: String?
-        get() = _state.value.error
-
-    /** 兼容：老调用方读 languageMissing。 */
-    val languageMissing: Boolean
-        get() = _state.value.languageMissing
-
     fun init(context: Context) {
+        appContext = context.applicationContext
         if (tts != null || initializing) return
         initializing = true
         try {
@@ -102,7 +91,6 @@ object SpeechHelper {
                                     val i = utteranceId.removePrefix("seg_").toIntOrNull()
                                     if (i != null) currentSegmentIdx = i
                                 }
-                                _isSpeaking.value = true
                                 _state.value = _state.value.copy(speaking = true)
                             }
                             override fun onDone(utteranceId: String?) {
@@ -110,7 +98,6 @@ object SpeechHelper {
                                 if (utteranceId != null && utteranceId.startsWith("seg_")) {
                                     if (pendingSegments.decrementAndGet() > 0) return
                                 }
-                                _isSpeaking.value = false
                                 _state.value = _state.value.copy(speaking = false)
                             }
                             @Deprecated("Deprecated in Java")
@@ -125,7 +112,6 @@ object SpeechHelper {
                                         return
                                     }
                                 }
-                                _isSpeaking.value = false
                                 AgentLogger.log("SYS", "TTS onError（utteranceId=$utteranceId）")
                                 _state.value = _state.value.copy(
                                     speaking = false,
@@ -136,7 +122,7 @@ object SpeechHelper {
                     } catch (e: Exception) {
                         AgentLogger.log(
                             "ERR",
-                            "TTS 初始化后配置失败：${e.javaClass.simpleName}: ${e.message}"
+                            "TTS 初始化后配置失败：${e.describe}"
                         )
                         _state.value = _state.value.copy(error = e.message ?: "TTS 配置失败")
                     }
@@ -149,7 +135,7 @@ object SpeechHelper {
             initializing = false
             AgentLogger.log(
                 "ERR",
-                "创建 TTS 实例失败：${e.javaClass.simpleName}: ${e.message}"
+                "创建 TTS 实例失败：${e.describe}"
             )
             _state.value = _state.value.copy(error = e.message ?: "创建 TTS 失败")
         }
@@ -157,32 +143,66 @@ object SpeechHelper {
 
     fun isReady(): Boolean = ready
 
-    fun speak(text: String, flush: Boolean = true): Boolean {
+    /** 纯系统朗读（保留公共 API）；智能朗读请用 [speakSmart]。 */
+    fun speak(text: String, flush: Boolean = true): Boolean = speakSystem(text)
+
+    /**
+     * 智能朗读入口：云端 TTS 可用时优先走云端（音色更好），失败/不可用时回退系统 TextToSpeech。
+     * 朗读消息、自动朗读都走这里。云端播放进度复用本对象的 state。
+     *
+     * @param maxChars 系统回退时的截断长度（云端支持更长，不受此限）；0=不截断
+     */
+    fun speakSmart(text: String, maxChars: Int = 0): Boolean {
+        val clean = text.trim()
+        if (clean.isBlank()) return false
+        val ctx = appContext
+        stop()
+
+        if (ctx != null) {
+            val started = CloudTtsPlayer.speak(
+                context = ctx,
+                text = clean,
+                onStart = { _state.value = State(speaking = true, text = clean) },
+                onProgress = { /* 手机端进度条不展示百分比，保留接口 */ },
+                onDone = { ok, err ->
+                    if (ok) {
+                        _state.value = _state.value.copy(speaking = false)
+                    } else if (err != null) {
+                        AgentLogger.log("SYS", "云端朗读失败，回退系统 TTS：$err")
+                        speakSystem(clean, maxChars)
+                    }
+                }
+            )
+            if (started) return true
+        }
+        return speakSystem(clean, maxChars)
+    }
+
+    /** 系统 TextToSpeech 朗读（原 speak 实现，参数化截断长度便于回退复用）。 */
+    private fun speakSystem(text: String, maxChars: Int = 0): Boolean {
+        val clean = if (maxChars > 0 && text.length > maxChars) text.take(maxChars) else text
         if (!ready || tts == null) {
             return false
         }
-        if (text.isBlank()) return false
-        val mode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        if (clean.isBlank()) return false
+        val mode = TextToSpeech.QUEUE_FLUSH
         return try {
-            val result = tts?.speak(text, mode, null, "furagent_${System.currentTimeMillis()}")
+            val result = tts?.speak(clean, mode, null, "furagent_${System.currentTimeMillis()}")
             if (result == TextToSpeech.ERROR) {
-                _isSpeaking.value = false
-                AgentLogger.log("ERR", "TTS speak 返回 ERROR（文本长度=${text.length}）")
+                AgentLogger.log("ERR", "TTS speak 返回 ERROR（文本长度=${clean.length}）")
                 _state.value = _state.value.copy(
                     speaking = false,
                     error = "朗读失败（系统返回 ERROR）"
                 )
                 false
             } else {
-                _isSpeaking.value = true
-                _state.value = _state.value.copy(speaking = true, text = text)
+                _state.value = _state.value.copy(speaking = true, text = clean)
                 true
             }
         } catch (e: Exception) {
-            _isSpeaking.value = false
             AgentLogger.log(
                 "ERR",
-                "TTS speak 异常：${e.javaClass.simpleName}: ${e.message}"
+                "TTS speak 异常：${e.describe}"
             )
             _state.value = _state.value.copy(
                 speaking = false,
@@ -228,12 +248,10 @@ object SpeechHelper {
         }
         if (queued <= 0) {
             pendingSegments.set(0)
-            _isSpeaking.value = false
             _state.value = _state.value.copy(speaking = false, error = "朗读失败（系统返回 ERROR）")
             return false
         }
         pendingSegments.set(queued)
-        _isSpeaking.value = true
         _state.value = _state.value.copy(speaking = true)
         return true
     }
@@ -248,7 +266,6 @@ object SpeechHelper {
         try { tts?.stop() } catch (_: Exception) { }
         // stop 会丢弃队列里所有段，计数必须清零，否则残留计数会让后续朗读永远不结束
         pendingSegments.set(0)
-        _isSpeaking.value = false
         _state.value = _state.value.copy(speaking = false)
     }
 
@@ -264,9 +281,9 @@ object SpeechHelper {
 
     /** 停止朗读。**不清除 error**。 */
     fun stop() {
+        CloudTtsPlayer.stop()
         try { tts?.stop() } catch (_: Exception) { }
         pendingSegments.set(0)
-        _isSpeaking.value = false
         _state.value = _state.value.copy(speaking = false)
         // stop 时清空分段状态
         segments = emptyList()
@@ -283,10 +300,10 @@ object SpeechHelper {
     fun reset() {
         stop()
         _state.value = State()
-        _isSpeaking.value = false
     }
 
     fun shutdown() {
+        CloudTtsPlayer.stop()
         try {
             tts?.stop()
             tts?.shutdown()
@@ -294,7 +311,6 @@ object SpeechHelper {
         tts = null
         ready = false
         pendingSegments.set(0)
-        _isSpeaking.value = false
         _state.value = State()
     }
 }

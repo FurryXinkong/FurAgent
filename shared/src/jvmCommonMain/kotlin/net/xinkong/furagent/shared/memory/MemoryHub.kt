@@ -64,17 +64,16 @@ object MemoryHub {
     /**
      * 统一检索门面（工程包 B · B1）。
      *
-     * 实现已委托给 [MemorySearch]——它内部仍复用 KnowledgeIndex / Playbook 底层算法，
-     * 只是把「入口、分数量纲归一、状态诊断」收敛到一处。
-     * SEARCH 模式只诊断不剔除，行为与旧实现完全一致（MemoryEval delta=0）。
-     * 需要「可注入」语义时走 MemorySearch.forInjection，不要在此处混用。
+     * 实现已委托给 [MemorySearch]——它内部复用 KnowledgeIndex / Playbook 底层算法，
+     * 只统一入口、分数量纲归一与 topK 截断。可注入语义由 LegacyPromptAdapter 负责。
      */
     fun search(
         root: File,
         query: String,
         topK: Int = 8,
-        scopes: Set<String> = ALL_SCOPES
-    ): List<Item> = MemorySearch.search(root, query, topK, scopes, MemorySearch.Mode.SEARCH).items
+        scopes: Set<String> = ALL_SCOPES,
+        groupId: String? = null
+    ): List<Item> = MemorySearch.search(root, query, topK, scopes, groupId).items
 
     // endregion
 
@@ -256,8 +255,17 @@ object MemoryHub {
     private fun saveRaw(f: File, entries: List<RawEntry>): Boolean =
         MemoryRepository.writeRawFile(f, entries)
 
-    /** 列出疑似重复组。不修改任何数据。 */
-    fun duplicates(root: File): List<DuplicateGroup> {
+    /** 列出疑似重复组。不修改任何数据。使用默认阈值 [DUP_THRESHOLD]。 */
+    fun duplicates(root: File): List<DuplicateGroup> = duplicates(root, DUP_THRESHOLD)
+
+    /**
+     * 列出疑似重复组，可指定 Jaccard 阈值。
+     * 整合的 STANDARD/AGGRESSIVE 档用更低的阈值，抓到「措辞改写过的重复」——
+     * 旧默认 0.92 只认逐字相同，实测对用户的记忆几乎永远报 0 组。
+     * @param threshold 0.5..1.0，越小越宽松；越界时 clamp。
+     */
+    fun duplicates(root: File, threshold: Double): List<DuplicateGroup> {
+        val threshold = threshold.coerceIn(0.5, 1.0)
         val raw = readRaw(root) ?: return emptyList()
         val active = raw.second.filter { MemoryGovernance.isAllowed(it.toRecord()) }
         if (active.size < 2) return emptyList()
@@ -274,7 +282,7 @@ object MemoryHub {
                 if (used[j]) continue
                 val inter = toks[i].count { it in toks[j] }
                 val union = toks[i].size + toks[j].size - inter
-                if (union > 0 && inter.toDouble() / union >= DUP_THRESHOLD) {
+                if (union > 0 && inter.toDouble() / union >= threshold) {
                     drops.add(j)
                     used[j] = true
                 }

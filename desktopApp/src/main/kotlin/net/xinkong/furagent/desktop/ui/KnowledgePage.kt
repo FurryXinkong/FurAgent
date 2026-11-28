@@ -1,6 +1,14 @@
 package net.xinkong.furagent.desktop.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.foundation.background
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -8,9 +16,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import net.xinkong.furagent.desktop.core.UiRefreshBus
 import androidx.compose.ui.Alignment
+import net.xinkong.furagent.shared.ui.contextMenuAnchor
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -18,12 +33,22 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import net.xinkong.furagent.desktop.data.DesktopPaths
 import net.xinkong.furagent.desktop.data.DesktopSettings
 import net.xinkong.furagent.shared.config.ConfigBundle
 import net.xinkong.furagent.shared.knowledge.EmbeddingConfig
 import net.xinkong.furagent.shared.knowledge.KnowledgeAdmin
+import net.xinkong.furagent.shared.knowledge.KnowledgeIndex
 import net.xinkong.furagent.shared.memory.MemoryConsolidator
+import net.xinkong.furagent.shared.memory.IntegrationRunner
+import net.xinkong.furagent.shared.memory.IntegrationStore
+import net.xinkong.furagent.shared.ui.FeatureTab
+import net.xinkong.furagent.shared.ui.KnowledgeNavGroupTitle
+import net.xinkong.furagent.shared.ui.KnowledgeNavItem
+import net.xinkong.furagent.shared.ui.KnowledgeSection
+import net.xinkong.furagent.shared.ui.FurDivider
+import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.util.OneShotConfig
 import java.io.File
 
@@ -35,21 +60,33 @@ import java.io.File
  * 用户在两端看到的统计数字和操作结果也一致。
  */
 @Composable
-fun KnowledgePage() {
+fun KnowledgePage(
+    onOpenSession: (String) -> Unit = {},
+    initialSection: KnowledgeSection = KnowledgeSection.DOCS
+) {
     val root = remember { DesktopPaths.dataDir() }
     val scope = rememberCoroutineScope()
 
-    var tab by remember { mutableIntStateOf(0) }
+    // 信息架构：内容（资料/记忆/日记）是日常任务，管理（画像/向量/治理/同步）是低频运维。
+    // 原 7 项平级 tab 把管理面板摆到第一屏，是「像 AI 生成的」主要来源；改为分组导航后
+    // 默认落在「资料」，管理项收进侧栏下半区，用户进页面第一眼就是内容与搜索。
+    var tab by rememberSaveable(inputs = arrayOf(initialSection)) {
+        mutableIntStateOf(initialSection.ordinal)
+    }
     var refreshKey by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("") }
+    var manageExpanded by rememberSaveable { mutableStateOf(!initialSection.isContent) }
     // MCP 改知识库后即时刷新
     LaunchedEffect(Unit) {
         UiRefreshBus.events.collect { if (it is UiRefreshBus.RefreshEvent.Knowledge) refreshKey++ }
     }
 
-    val overview = remember(refreshKey) { KnowledgeAdmin.overview(root) }
-    val tabs = listOf(net.xinkong.furagent.shared.i18n.Localization.t("ui.documents"), net.xinkong.furagent.shared.i18n.Localization.t("ui.retrieve"), net.xinkong.furagent.shared.i18n.Localization.t("ui.vector"), net.xinkong.furagent.shared.i18n.Localization.t("ui.profile"), net.xinkong.furagent.shared.i18n.Localization.t("ui.experience"), net.xinkong.furagent.shared.i18n.Localization.t("ui.governance"), net.xinkong.furagent.shared.i18n.Localization.t("ui.sync"))
-
+    // overview() 首次会全量建索引（memory.json + 最多 120 篇日记 + kb/docs），
+    // 放 remember 会在 composition / UI 线程同步跑，直接卡住开页。改后台加载。
+    var overview by remember { mutableStateOf(KnowledgeAdmin.EMPTY_OVERVIEW) }
+    LaunchedEffect(refreshKey, root) {
+        overview = withContext(Dispatchers.IO) { KnowledgeAdmin.overview(root) }
+    }
     // 画像归纳沿用「压缩模型 → 摘要模型 → 主模型」的回退顺序。
     val profileCfg = remember {
         try {
@@ -60,7 +97,7 @@ fun KnowledgePage() {
                 ?: s.profiles.firstOrNull { it.id == s.summaryProfileId && it.kind != "image" }
                 ?: main
             cp?.let {
-                net.xinkong.furagent.shared.util.OneShotConfig(
+                OneShotConfig(
                     baseUrl = it.baseUrl,
                     apiKey = it.apiKey.ifBlank { main?.apiKey.orEmpty() },
                     model = it.model,
@@ -75,42 +112,128 @@ fun KnowledgePage() {
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        PageTitleBar(
-            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.knowledge_base"),
-            subtitle = if (status.isNotBlank()) status else overview.embeddingDesc
-        )
-        Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 12.dp)) {
+    Row(Modifier.fillMaxSize()) {
+        // 左侧导航：常驻可见的分组结构，替代原先 7 项平铺 tab。
+        Column(
+            Modifier
+                .width(196.dp)
+                .fillMaxHeight()
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                .padding(horizontal = 8.dp, vertical = 12.dp)
+        ) {
+            KnowledgeNavGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.kn_section_base"))
+            KnowledgeNavItem(
+                label = net.xinkong.furagent.shared.i18n.Localization.t("ui.documents"),
+                icon = Icons.Default.Description,
+                selected = tab == KnowledgeSection.DOCS.ordinal,
+                onClick = { tab = KnowledgeSection.DOCS.ordinal }
+            )
+            KnowledgeNavItem(
+                label = net.xinkong.furagent.shared.i18n.Localization.t("ui.kn_section_memory"),
+                icon = Icons.Default.Psychology,
+                selected = tab == KnowledgeSection.MEMORY.ordinal,
+                onClick = { tab = KnowledgeSection.MEMORY.ordinal }
+            )
+            KnowledgeNavItem(
+                label = net.xinkong.furagent.shared.i18n.Localization.t("ui.kn_section_diary"),
+                icon = Icons.Default.Edit,
+                selected = tab == KnowledgeSection.DIARY.ordinal,
+                onClick = { tab = KnowledgeSection.DIARY.ordinal }
+            )
+
+            Spacer(Modifier.height(12.dp))
+            FurDivider()
+            // 管理项是低频运维，默认折叠，避免与内容抢注意力。
+            KnowledgeNavItem(
+                label = net.xinkong.furagent.shared.i18n.Localization.t("common.settings"),
+                icon = Icons.Default.Settings,
+                selected = !KnowledgeSection.of(tab).isContent,
+                onClick = { manageExpanded = !manageExpanded },
+                trailing = {
+                    Icon(
+                        if (manageExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            )
+            if (manageExpanded) {
+                KnowledgeNavItem(
+                    label = net.xinkong.furagent.shared.i18n.Localization.t("ui.profile"),
+                    icon = Icons.Default.Memory,
+                    selected = tab == KnowledgeSection.PROFILE.ordinal,
+                    onClick = { tab = KnowledgeSection.PROFILE.ordinal }
+                )
+                KnowledgeNavItem(
+                    label = net.xinkong.furagent.shared.i18n.Localization.t("ui.vector"),
+                    icon = Icons.Default.Storage,
+                    selected = tab == KnowledgeSection.VECTOR.ordinal,
+                    onClick = { tab = KnowledgeSection.VECTOR.ordinal }
+                )
+                KnowledgeNavItem(
+                    label = net.xinkong.furagent.shared.i18n.Localization.t("ui.governance"),
+                    icon = Icons.Default.Build,
+                    selected = tab == KnowledgeSection.GOVERNANCE.ordinal,
+                    onClick = { tab = KnowledgeSection.GOVERNANCE.ordinal }
+                )
+                KnowledgeNavItem(
+                    label = net.xinkong.furagent.shared.i18n.Localization.t("ui.sync"),
+                    icon = Icons.Default.Loop,
+                    selected = tab == KnowledgeSection.SYNC.ordinal,
+                    onClick = { tab = KnowledgeSection.SYNC.ordinal }
+                )
+            }
+
+            Spacer(Modifier.weight(1f))
+            // 概览收敛为一行弱信息，不再占标题下方的黄金位置。
             Text(
                 net.xinkong.furagent.shared.i18n.Localization.t("ui.n_chunks_mem_diary_kb_vec_dims_mode",
                     overview.chunks, overview.memory, overview.diary, overview.kb, overview.vectors,
                     if (overview.dims > 0) net.xinkong.furagent.shared.i18n.Localization.t("ui.dims_suffix", overview.dims) else "",
                     if (overview.mode == "hybrid") net.xinkong.furagent.shared.i18n.Localization.t("ui.mode_hybrid") else "BM25"),
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                fontSize = 10.sp,
+                lineHeight = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
             )
-            Spacer(Modifier.height(8.dp))
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                tabs.forEachIndexed { i, label ->
-                    FilterChip(
-                        selected = tab == i,
-                        onClick = { tab = i },
-                        label = { Text(label, fontSize = 12.sp) }
-                    )
-                }
+        }
+
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            // 记忆/日记页自带标题栏；其余分区共用知识库标题。
+            if (KnowledgeSection.of(tab).isContent && tab != KnowledgeSection.MEMORY.ordinal && tab != KnowledgeSection.DIARY.ordinal) {
+                PageTitleBar(
+                    title = net.xinkong.furagent.shared.i18n.Localization.t("ui.knowledge_base"),
+                    subtitle = status.ifBlank { overview.embeddingDesc }
+                )
             }
-            Spacer(Modifier.height(10.dp))
-            when (tab) {
-                0 -> DocsTab(root, refreshKey, { status = it }) { refreshKey++ }
-                1 -> SearchTab(root) { status = it }
-                2 -> VectorTab(root, overview, scope, { status = it }) { refreshKey++ }
-                3 -> ProfileTab(root, scope, profileCfg, { status = it }) { refreshKey++ }
-                4 -> PlaybookTab(root, refreshKey, { status = it }) { refreshKey++ }
-                5 -> GovernanceTab(root, profileCfg, refreshKey, { status = it }) { refreshKey++ }
-                else -> SyncTab(root, scope, { status = it }) { refreshKey++ }
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(
+                        horizontal = net.xinkong.furagent.shared.ui.Spacing.PAGE_H,
+                        vertical = net.xinkong.furagent.shared.ui.Spacing.PAGE_V
+                    )
+            ) {
+                val reduceMotion = net.xinkong.furagent.shared.ui.LocalReducedMotion.current
+                val tabFadeMs = net.xinkong.furagent.shared.ui.Motion.duration(
+                    net.xinkong.furagent.shared.ui.Motion.NORMAL_MS, reduceMotion
+                )
+                AnimatedContent(
+                    targetState = tab,
+                    transitionSpec = { fadeIn(tween(tabFadeMs)) togetherWith fadeOut(tween(tabFadeMs)) },
+                    label = "knowledgeSection"
+                ) { activeTab ->
+                    when (activeTab) {
+                        KnowledgeSection.DOCS.ordinal -> DocsTab(root, refreshKey, { status = it }) { refreshKey++ }
+                        KnowledgeSection.MEMORY.ordinal -> MemoryPage(onOpenSession = onOpenSession)
+                        KnowledgeSection.DIARY.ordinal -> DiaryPage()
+                        KnowledgeSection.PROFILE.ordinal -> ProfileTab(root, scope, profileCfg, { status = it }) { refreshKey++ }
+                        KnowledgeSection.VECTOR.ordinal -> VectorTab(root, overview, scope, { status = it }) { refreshKey++ }
+                        KnowledgeSection.GOVERNANCE.ordinal -> GovernanceTab(root, profileCfg, refreshKey, { status = it }) { refreshKey++ }
+                        else -> SyncTab(root, scope, { status = it }) { refreshKey++ }
+                    }
+                }
             }
         }
     }
@@ -136,61 +259,100 @@ private fun GovernanceTab(
         }
     }
 
-    val digest = remember(refreshKey) { KnowledgeAdmin.memoryDigestText(root) }
-    val digestMeta = remember(refreshKey) { KnowledgeAdmin.memoryDigestMeta(root) }
-    val dups = remember(refreshKey) { KnowledgeAdmin.duplicateGroups(root) }
-    val conflicts = remember(refreshKey) { KnowledgeAdmin.conflictGroups(root) }
-    val merged = remember(refreshKey) { KnowledgeAdmin.mergedEntries(root) }
-    val audit = remember(refreshKey) { KnowledgeAdmin.governanceAudit(root) }
+    // 治理 6 项各自全量解析 memory.json，且位于 AnimatedContent 内——切走再切回
+    // remember 全部重算。改为 state + 单个后台 LaunchedEffect：UI 线程零阻塞、切 tab 不重算。
+    var digest by remember { mutableStateOf("") }
+    var digestMeta by remember { mutableStateOf("") }
+    var dups by remember { mutableStateOf(emptyList<net.xinkong.furagent.shared.memory.MemoryHub.DuplicateGroup>()) }
+    var conflicts by remember { mutableStateOf(emptyList<net.xinkong.furagent.shared.memory.MemoryHub.Conflict>()) }
+    var merged by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
+    var audit by remember { mutableStateOf("") }
+    LaunchedEffect(refreshKey, root) {
+        withContext(Dispatchers.IO) {
+            digest = KnowledgeAdmin.memoryDigestText(root)
+            digestMeta = KnowledgeAdmin.memoryDigestMeta(root)
+            dups = KnowledgeAdmin.duplicateGroups(root)
+            conflicts = KnowledgeAdmin.conflictGroups(root)
+            merged = KnowledgeAdmin.mergedEntries(root)
+            audit = KnowledgeAdmin.governanceAudit(root)
+        }
+    }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        // ===== AI 一键整合：清理无效 + 去重 + 消歧 + 重建画像 =====
+    ScrollableColumn(Modifier.fillMaxSize()) {
+        // ===== AI 智能整合：范围 / 进度 / 逐条 diff / 回档（固定激进档） =====
         Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.ai_one_click_integration"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         Text(
             net.xinkong.furagent.shared.i18n.Localization.t("ui.ai_reviews_all_memories_one_by_one_removes_invalid_outdated"),
             fontSize = 10.sp, color = TextSecondary()
         )
         Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = {
-                    net.xinkong.furagent.shared.memory.IntegrationStore.start {
-                        if (profileCfg == null || !profileCfg.usable) {
-                            return@start net.xinkong.furagent.shared.i18n.Localization.t("ui.no_model_configured_please_set_an_api_key_in_settings_first")
-                        }
-                        val result = MemoryConsolidator.executeFull(root, profileCfg)
-                        var text = result.detail
-                        if (result.ok) {
-                            val extra = KnowledgeAdmin.integrateDocsAndExperience(root)
-                            text += "\n\n" + net.xinkong.furagent.shared.i18n.Localization.t(
-                                "ui.integration_docs", extra.docsBefore, extra.docsMerged
-                            )
-                            text += "\n" + net.xinkong.furagent.shared.i18n.Localization.t(
-                                "ui.integration_experience", extra.experienceBefore, extra.experiencesAdded
-                            )
-                            text += "\n\n" + net.xinkong.furagent.shared.i18n.Localization.t("ui.integration_rebuilding_profile") +
-                                    "\n" + KnowledgeAdmin.refreshProfile(root, profileCfg, force = true)
-                            if (extra.backupPath.isNotBlank()) {
-                                text += "\n" + net.xinkong.furagent.shared.i18n.Localization.t(
-                                    "ui.integration_backup", extra.backupPath
-                                )
-                            }
-                        }
-                        if (result.backupPath.isNotBlank()) text += "\n" +
-                                net.xinkong.furagent.shared.i18n.Localization.t("ui.integration_backup", result.backupPath)
-                        text
-                    }
-                },
-                enabled = !consolidating
-            ) { Text(if (consolidating) net.xinkong.furagent.shared.i18n.Localization.t("ui.consolidating") else if (consolidateReport.isBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.start_consolidation") else net.xinkong.furagent.shared.i18n.Localization.t("ui.re_consolidate"), fontSize = 11.sp) }
-            if (consolidateReport.isNotBlank() && !consolidating) {
-                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.done"), fontSize = 11.sp, color = AccentColor())
+
+        var optMemory by remember { mutableStateOf(true) }
+        var optKnowledge by remember { mutableStateOf(true) }
+        var optProfile by remember { mutableStateOf(true) }
+
+        // 范围复选
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = optMemory, onCheckedChange = { optMemory = it }, enabled = !consolidating)
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.memory"), fontSize = 11.sp)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = optKnowledge, onCheckedChange = { optKnowledge = it }, enabled = !consolidating)
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.knowledge"), fontSize = 11.sp)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = optProfile, onCheckedChange = { optProfile = it }, enabled = !consolidating)
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.profile"), fontSize = 11.sp)
             }
         }
+        Spacer(Modifier.height(4.dp))
+
+        fun launch() {
+            val opts = IntegrationRunner.Options(
+                memory = optMemory, knowledge = optKnowledge, profile = optProfile,
+            )
+            IntegrationStore.start { phaseCb, progressCb ->
+                IntegrationRunner.run(root, profileCfg, opts, phaseCb, progressCb)
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(shape = androidx.compose.foundation.shape.RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = { launch() }, enabled = !consolidating) {
+                Text(if (consolidating) net.xinkong.furagent.shared.i18n.Localization.t("ui.consolidating") else if (consolidateReport.isBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.start_consolidation") else net.xinkong.furagent.shared.i18n.Localization.t("ui.reconsolidate"), fontSize = 11.sp)
+            }
+            if (consolidation.backupPath.isNotBlank() && !consolidating) {
+                TextButton(onClick = { onStatus(IntegrationStore.undoLastBackup(root)); onRefresh() }) {
+                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.one_click_rollback"), fontSize = 11.sp)
+                }
+            }
+            if (consolidateReport.isNotBlank() && !consolidating) {
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("common.done"), fontSize = 11.sp, color = AccentColor())
+            }
+        }
+        // 进度条
+        if (consolidating && consolidation.total > 0) {
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(progress = { consolidation.progress }, modifier = Modifier.fillMaxWidth())
+            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.stage", consolidation.phase, consolidation.done, consolidation.total),
+                fontSize = 10.sp, color = TextSecondary())
+        }
+        // 报告 + 逐条 diff
         if (consolidateReport.isNotBlank()) {
-            Card(Modifier.fillMaxWidth().heightIn(max = 160.dp)) {
-                Column(Modifier.padding(10.dp).verticalScroll(rememberScrollState())) {
+            Card(Modifier.fillMaxWidth().heightIn(max = 220.dp)) {
+                ScrollableColumn(Modifier.padding(10.dp)) {
                     Text(consolidateReport, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    if (consolidation.decisions.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.memory_diff_title"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        consolidation.decisions.filter { it.action != MemoryConsolidator.Action.KEEP }.forEach { d ->
+                            val tag = if (d.action == MemoryConsolidator.Action.DISCARD) net.xinkong.furagent.shared.i18n.Localization.t("ui.discard") else net.xinkong.furagent.shared.i18n.Localization.t("ui.rewrite")
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.diff_line", tag, d.original.take(70)), fontSize = 10.sp, color = TextSecondary())
+                            if (d.rewritten.isNotBlank()) Text("    → ${d.rewritten.take(70)}", fontSize = 10.sp)
+                            if (d.reason.isNotBlank()) Text("    理由：${d.reason.take(50)}", fontSize = 10.sp, color = TextSecondary())
+                            Spacer(Modifier.height(4.dp))
+                        }
+                    }
                 }
             }
         }
@@ -200,16 +362,15 @@ private fun GovernanceTab(
         Text(digestMeta, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(4.dp))
         Card(Modifier.fillMaxWidth().heightIn(max = 180.dp)) {
-            Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState())) {
+            ScrollableColumn(Modifier.padding(12.dp)) {
                 Text(
-                    if (digest.isBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.none_yet_the_system_rebuilds_automatically_after_5_new_memor")
-                    else digest,
+                    digest.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.none_yet_the_system_rebuilds_automatically_after_5_new_memor") },
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
                 )
             }
         }
-        OutlinedButton(onClick = {
+        OutlinedButton(shape = androidx.compose.foundation.shape.RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = {
             onStatus(KnowledgeAdmin.rebuildDigest(root)); onRefresh()
         }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.rebuild_now"), fontSize = 11.sp) }
 
@@ -228,7 +389,7 @@ private fun GovernanceTab(
                     Column(Modifier.padding(12.dp)) {
                         Text(g.preview, fontSize = 11.sp)
                         Text(
-                            "保留较新的一条 · 重合度 ${(g.similarity * 100).toInt()}% · 可合并 ${g.dropIds.size} 条",
+                            net.xinkong.furagent.shared.i18n.Localization.t("ui.kn_dup_merge_hint", (g.similarity * 100).toInt(), g.dropIds.size),
                             fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         TextButton(onClick = {
@@ -289,142 +450,187 @@ private fun DocsTab(
     onRefresh: () -> Unit
 ) {
     val docs = remember(refreshKey) { KnowledgeAdmin.docs(root) }
+    var query by remember { mutableStateOf("") }
+    var composing by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf("") }
     var content by remember { mutableStateOf("") }
     var path by remember { mutableStateOf("") }
+    var openingDocId by remember { mutableStateOf<String?>(null) }
 
-    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        Column(Modifier.width(340.dp)) {
+    // 知识库的主任务是「找到并管理资料」，不是填表。新建收进按需展开的行内卡片，
+    // 顶部常驻搜索 + 新建入口；删除收敛到右键菜单，列表行保持干净。
+    val visible = remember(docs, query) {
+        if (query.isBlank()) docs else docs.filter {
+            it.title.contains(query, true) || it.tags.contains(query, true) || it.origin.contains(query, true)
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             OutlinedTextField(
-                value = title, onValueChange = { title = it },
-                label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.document_title"), fontSize = 11.sp) },
-                modifier = Modifier.fillMaxWidth(), singleLine = true
+                value = query, onValueChange = { query = it },
+                placeholder = { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.search"), fontSize = 12.sp) },
+                leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(16.dp)) },
+                modifier = Modifier.weight(1f), singleLine = true
             )
-            Spacer(Modifier.height(6.dp))
-            OutlinedTextField(
-                value = content, onValueChange = { content = it },
-                label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.body"), fontSize = 11.sp) },
-                modifier = Modifier.fillMaxWidth().height(160.dp)
-            )
-            Spacer(Modifier.height(6.dp))
-            OutlinedTextField(
-                value = path, onValueChange = { path = it },
-                label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.local_text_file_path"), fontSize = 11.sp) },
-                modifier = Modifier.fillMaxWidth(), singleLine = true
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = {
-                        onStatus(KnowledgeAdmin.addText(root, title, content, ""))
-                        title = ""; content = ""; onRefresh()
-                    },
-                    enabled = content.isNotBlank()
-                ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.import_text")) }
-                OutlinedButton(
-                    onClick = {
-                        onStatus(KnowledgeAdmin.addFile(root, path, title))
-                        path = ""; onRefresh()
-                    },
-                    enabled = path.isNotBlank()
-                ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.import_file")) }
+            Button(shape = androidx.compose.foundation.shape.RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = { composing = !composing }) {
+                Icon(if (composing) Icons.Default.Close else Icons.Default.Add, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.import_text"), fontSize = 12.sp)
             }
         }
-        Column(Modifier.weight(1f)) {
-            if (docs.isEmpty()) {
-                Text(
-                    net.xinkong.furagent.shared.i18n.Localization.t("ui.no_documents_imported_yet_long_term_memory_and_diary_are_ind"),
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                LazyColumn(Modifier.fillMaxSize()) {
-                    items(docs, key = { it.id }) { d ->
-                        Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(d.title, fontSize = 13.sp)
-                                    Text(
-                                        "${d.chars} 字" +
-                                                (if (d.tags.isNotBlank()) " · ${d.tags}" else "") +
-                                                (if (d.origin.isNotBlank()) " · ${d.origin}" else ""),
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                TextButton(onClick = {
-                                    onStatus(KnowledgeAdmin.remove(root, d.id)); onRefresh()
-                                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), fontSize = 12.sp) }
-                            }
+
+        if (composing) {
+            Spacer(Modifier.height(10.dp))
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ContainerRadius)
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    OutlinedTextField(
+                        value = title, onValueChange = { title = it },
+                        label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.document_title"), fontSize = 11.sp) },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = content, onValueChange = { content = it },
+                        label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.body"), fontSize = 11.sp) },
+                        modifier = Modifier.fillMaxWidth().height(120.dp)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = path, onValueChange = { path = it },
+                        label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.local_text_file_path"), fontSize = 11.sp) },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(shape = androidx.compose.foundation.shape.RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), 
+                            onClick = {
+                                val msg = if (path.isNotBlank()) KnowledgeAdmin.addFile(root, path, title)
+                                else KnowledgeAdmin.addText(root, title, content, "")
+                                onStatus(msg)
+                                title = ""; content = ""; path = ""
+                                composing = false
+                                onRefresh()
+                            },
+                            enabled = content.isNotBlank() || path.isNotBlank()
+                        ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.import_text"), fontSize = 12.sp) }
+                        OutlinedButton(shape = androidx.compose.foundation.shape.RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = { composing = false }) {
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"), fontSize = 12.sp)
                         }
                     }
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun SearchTab(root: File, onStatus: (String) -> Unit) {
-    var query by remember { mutableStateOf("") }
-    var scopeKey by remember { mutableStateOf("all") }
-    var rows by remember { mutableStateOf<List<KnowledgeAdmin.SearchRow>>(emptyList()) }
-    var searched by remember { mutableStateOf(false) }
-
-    Column(Modifier.fillMaxSize()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = query, onValueChange = { query = it },
-                label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.retrieval_query"), fontSize = 11.sp) },
-                modifier = Modifier.weight(1f), singleLine = true
+        Spacer(Modifier.height(12.dp))
+        if (visible.isEmpty()) {
+            net.xinkong.furagent.shared.ui.FurEmptyState(
+                icon = Icons.Default.Description,
+                title = if (query.isBlank())
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.no_documents_imported_yet")
+                else net.xinkong.furagent.shared.i18n.Localization.t("ui.no_matches_2"),
+                subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.long_term_memory_and_diary_are_indexed_automatically_add_onl"),
+                modifier = Modifier.weight(1f)
             )
-            Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = {
-                    rows = KnowledgeAdmin.search(root, query, 8, scopeKey)
-                    searched = true
-                    onStatus("检索到 ${rows.size} 条")
-                },
-                enabled = query.isNotBlank()
-            ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.retrieve")) }
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("all" to net.xinkong.furagent.shared.i18n.Localization.t("ui.all"), "memory" to net.xinkong.furagent.shared.i18n.Localization.t("nav.memory"), "diary" to net.xinkong.furagent.shared.i18n.Localization.t("nav.diary"), "doc" to net.xinkong.furagent.shared.i18n.Localization.t("ui.documents"))
-                .forEach { (k, label) ->
-                    FilterChip(
-                        selected = scopeKey == k,
-                        onClick = { scopeKey = k },
-                        label = { Text(label, fontSize = 11.sp) }
-                    )
-                }
-        }
-        Spacer(Modifier.height(8.dp))
-        if (searched && rows.isEmpty()) {
+        } else {
             Text(
-                net.xinkong.furagent.shared.i18n.Localization.t("ui.no_match_try_rephrasing_if_semantic_search_is_on_otherwise_t_2"),
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                net.xinkong.furagent.shared.i18n.Localization.t("ui.kn_search_result_n", visible.size),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 6.dp)
             )
-        }
-        LazyColumn(Modifier.fillMaxSize()) {
-            items(rows) { r ->
-                Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text("${r.title}  · ${r.scope}", fontSize = 13.sp)
-                        Text(
-                            "${when (r.source) {
-                                "vector" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.semantic")
-                                "hybrid" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.keyword_semantic")
-                                else -> net.xinkong.furagent.shared.i18n.Localization.t("ui.keyword")
-                            }} ${"%.2f".format(r.score)}",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(r.snippet, fontSize = 11.sp)
+            ScrollableLazyColumn(Modifier.fillMaxSize()) {
+                items(visible, key = { it.id }) { d ->
+                    val menu = rememberContextMenuState()
+                    Box {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .clip(RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ItemRadius))
+                                .then(menu.rightClick(d.id)),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Description, null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(d.title, fontSize = 13.sp, maxLines = 1)
+                                Text(
+                                    "${d.chars}${net.xinkong.furagent.shared.i18n.Localization.t("ui.wake.unit_char")}" +
+                                            (if (d.tags.isNotBlank()) " · ${d.tags}" else "") +
+                                            (if (d.origin.isNotBlank()) " · ${d.origin}" else ""),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                            Box(menu.anchor()) {
+                                IconButton(onClick = { menu.openAtAnchor() }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Default.MoreVert, null, modifier = Modifier.size(16.dp))
+                                }
+                                CompactContextMenu(expanded = menu.expanded, onDismiss = { menu.dismiss() }, offset = menu.position.offset) {
+                                    Item(
+                                        label = net.xinkong.furagent.shared.i18n.Localization.t("ui.open"),
+                                        icon = Icons.Default.Description,
+                                        onClick = {
+                                            menu.dismiss()
+                                            openingDocId = d.id
+                                        }
+                                    )
+                                    Item(
+                                        label = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
+                                        icon = Icons.Default.Delete,
+                                        danger = true,
+                                        onClick = {
+                                            menu.dismiss()
+                                            onStatus(KnowledgeAdmin.remove(root, d.id))
+                                            onRefresh()
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
+                    FurDivider()
                 }
+            }
+        }
+
+        // 资料详情查看器：查看器属于允许模态的四类之一，禁止点遮罩关闭避免误触。
+        openingDocId?.let { id ->
+            val full = remember(id) { KnowledgeIndex.readDocs(root).firstOrNull { it.id == id } }
+            if (full != null) {
+                GlassDialog(
+                    title = full.title,
+                    onDismiss = { openingDocId = null },
+                    width = 640.dp,
+                    dismissOnOutside = false,
+                    content = {
+                        ScrollableColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                            Text(
+                                full.text,
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    actions = {
+                        OutlinedButton(shape = RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = { openingDocId = null }) {
+                            Text(net.xinkong.furagent.shared.i18n.Localization.t("common.close"))
+                        }
+                    }
+                )
             }
         }
     }
@@ -445,7 +651,7 @@ private fun VectorTab(
     var apiKey by remember { mutableStateOf(cur.apiKey) }
     var protocol by remember { mutableStateOf(cur.protocol) }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    ScrollableColumn(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Switch(checked = enabled, onCheckedChange = { enabled = it })
             Spacer(Modifier.width(8.dp))
@@ -478,16 +684,18 @@ private fun VectorTab(
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("openai" to net.xinkong.furagent.shared.i18n.Localization.t("ui.openai_compatible"), "ollama" to "Ollama").forEach { (k, label) ->
-                FilterChip(
+                FeatureTab(
+                    label = label,
                     selected = protocol == k,
-                    onClick = { protocol = k },
-                    label = { Text(label, fontSize = 11.sp) }
-                )
+                    accent = MaterialTheme.colorScheme.primary,
+                    unselectedBorder = MaterialTheme.colorScheme.outline,
+                    unselectedText = MaterialTheme.colorScheme.onSurfaceVariant
+                ) { protocol = k }
             }
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
+            Button(shape = androidx.compose.foundation.shape.RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = {
                 onStatus(
                     KnowledgeAdmin.saveEmbedding(
                         root,
@@ -499,17 +707,17 @@ private fun VectorTab(
                 )
                 onRefresh()
             }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.save")) }
-            OutlinedButton(onClick = {
+            OutlinedButton(shape = androidx.compose.foundation.shape.RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = {
                 scope.launch { onStatus(KnowledgeAdmin.testEmbedding(root)) }
             }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.test_connection")) }
-            OutlinedButton(onClick = {
+            OutlinedButton(shape = androidx.compose.foundation.shape.RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = {
                 onStatus(KnowledgeAdmin.rebuildVectors(root)); onRefresh()
             }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.rebuild_index")) }
         }
         Spacer(Modifier.height(14.dp))
         Text(
-            "当前：${overview.embeddingDesc}\n已缓存向量 ${overview.vectors} 条" +
-                    (if (overview.dims > 0) "（${overview.dims} 维）" else ""),
+            net.xinkong.furagent.shared.i18n.Localization.t("ui.kn_vector_cached", overview.embeddingDesc, overview.vectors,
+                    if (overview.dims > 0) net.xinkong.furagent.shared.i18n.Localization.t("ui.dims_suffix", overview.dims) else ""),
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -520,7 +728,7 @@ private fun VectorTab(
 private fun ProfileTab(
     root: File,
     scope: CoroutineScope,
-    cfg: net.xinkong.furagent.shared.util.OneShotConfig?,
+    cfg: OneShotConfig?,
     onStatus: (String) -> Unit,
     onRefresh: () -> Unit
 ) {
@@ -538,15 +746,15 @@ private fun ProfileTab(
                 contentPadding = PaddingValues(0.dp)
             ) {
                 Text(
-                    if (showSources) "收起归纳依据（${sources.size} 项）"
-                    else "查看归纳依据（${sources.size} 项）",
+                    if (showSources) net.xinkong.furagent.shared.i18n.Localization.t("ui.kn_sources_toggle", net.xinkong.furagent.shared.i18n.Localization.t("common.collapse"), sources.size)
+                    else net.xinkong.furagent.shared.i18n.Localization.t("ui.kn_sources_toggle", net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"), sources.size),
                     fontSize = 11.sp
                 )
             }
         }
         if (showSources) {
             Card(Modifier.fillMaxWidth().heightIn(max = 200.dp)) {
-                Column(Modifier.padding(10.dp).verticalScroll(rememberScrollState())) {
+                ScrollableColumn(Modifier.padding(10.dp)) {
                     sources.forEach { line ->
                         Text(
                             "· $line",
@@ -567,7 +775,7 @@ private fun ProfileTab(
             )
         } else {
             Card(Modifier.fillMaxWidth().weight(1f)) {
-                LazyColumn(Modifier.padding(14.dp)) {
+                ScrollableLazyColumn(Modifier.padding(14.dp)) {
                     item { Text(text, fontSize = 12.sp, fontFamily = FontFamily.Default) }
                 }
             }
@@ -576,20 +784,20 @@ private fun ProfileTab(
         ProjectProfileBlock(root)
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
+            Button(shape = androidx.compose.foundation.shape.RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = {
                 scope.launch {
                     onStatus(KnowledgeAdmin.refreshProfile(root, cfg, true))
                     onRefresh()
                 }
             }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.re_summarize_now")) }
-            OutlinedButton(onClick = {
+            OutlinedButton(shape = androidx.compose.foundation.shape.RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = {
                 onStatus(KnowledgeAdmin.clearProfile(root)); onRefresh()
             }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.clear_profile")) }
         }
         Spacer(Modifier.height(6.dp))
         Text(
             net.xinkong.furagent.shared.i18n.Localization.t("ui.the_profile_keeps_only_long_term_stable_information_identity_2") +
-                    net.xinkong.furagent.shared.i18n.Localization.t("ui.one_off_task_details_remain_in_memories_and_diary_for_on_dem_2"),
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.one_off_task_details_remain_in_memories_and_diary_for_on_dem"),
             fontSize = 10.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -615,91 +823,11 @@ private fun ProjectProfileBlock(root: File) {
         if (expanded) {
             Spacer(Modifier.height(4.dp))
             Card(Modifier.fillMaxWidth().heightIn(max = 200.dp)) {
-                Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState())) {
+                ScrollableColumn(Modifier.padding(12.dp)) {
                     Text(
-                        if (text.isBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.none_yet_write_a_few_memories_starting_with_project_or_log_y")
-                        else text,
+                        text.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.none_yet_write_a_few_memories_starting_with_project_or_log_y") },
                         fontSize = 11.sp
                     )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PlaybookTab(
-    root: File,
-    refreshKey: Int,
-    onStatus: (String) -> Unit,
-    onRefresh: () -> Unit
-) {
-    val rows = remember(refreshKey) { KnowledgeAdmin.playbookEntries(root) }
-    var detail by remember { mutableStateOf("") }
-
-    Column(Modifier.fillMaxSize()) {
-        Text(
-            net.xinkong.furagent.shared.i18n.Localization.t("ui.after_each_task_the_agent_records_the_execution_sequence_inc") +
-                    net.xinkong.furagent.shared.i18n.Localization.t("ui.the_closest_one_is_injected_into_the_prompt_as_a_reference_t"),
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { onRefresh() }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.refresh")) }
-            OutlinedButton(onClick = {
-                onStatus(KnowledgeAdmin.promotePlaybook(root)); onRefresh()
-            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save_as_workflow")) }
-            OutlinedButton(onClick = {
-                onStatus(KnowledgeAdmin.clearPlaybook(root)); onRefresh()
-            }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.clear")) }
-        }
-        Spacer(Modifier.height(10.dp))
-        if (rows.isEmpty()) {
-            Text(
-                net.xinkong.furagent.shared.i18n.Localization.t("ui.no_records_yet_after_a_few_multi_step_tasks_reusable_executi"),
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        } else {
-            LazyColumn(Modifier.weight(1f)) {
-                items(rows, key = { it.id }) { r ->
-                    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text(r.intent, fontSize = 13.sp)
-                            Text(
-                                "${r.steps} 步 · ${r.turns} 轮" +
-                                        (if (r.failures > 0) " · 失败 ${r.failures} 次" else net.xinkong.furagent.shared.i18n.Localization.t("ui.passed_on_first_try")) +
-                                        (if (r.successes > 1) " · 连续 ${r.successes} 次" else ""),
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (r.stable) {
-                                Text(
-                                    if (r.promoted) net.xinkong.furagent.shared.i18n.Localization.t("ui.solidified_into_a_workflow") else net.xinkong.furagent.shared.i18n.Localization.t("ui.stable_enough_to_solidify_into_a_workflow"),
-                                    fontSize = 10.sp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                TextButton(onClick = {
-                                    detail = KnowledgeAdmin.playbookDetail(root, r.id)
-                                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.view_steps"), fontSize = 12.sp) }
-                                TextButton(onClick = {
-                                    onStatus(KnowledgeAdmin.removePlaybook(root, r.id)); onRefresh()
-                                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), fontSize = 12.sp) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (detail.isNotBlank()) {
-            Spacer(Modifier.height(10.dp))
-            Card(Modifier.fillMaxWidth().heightIn(max = 220.dp)) {
-                Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState())) {
-                    Text(detail, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                 }
             }
         }
@@ -734,11 +862,11 @@ private fun SyncTab(
         )
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
+            Button(shape = androidx.compose.foundation.shape.RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = {
                 onStatus(KnowledgeAdmin.exportBundle(paths, "desktop", setOf("all")))
                 refreshKey++
             }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.export_config_bundle")) }
-            OutlinedButton(onClick = { refreshKey++ }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.refresh_list")) }
+            OutlinedButton(shape = androidx.compose.foundation.shape.RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = { refreshKey++ }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.refresh_list")) }
         }
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -747,7 +875,7 @@ private fun SyncTab(
                     Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.no_config_bundle_on_this_device"), fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    LazyColumn(Modifier.fillMaxSize()) {
+                    ScrollableLazyColumn(Modifier.fillMaxSize()) {
                         items(bundles, key = { it.path }) { b ->
                             Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                                 Column(Modifier.padding(12.dp)) {
@@ -776,9 +904,7 @@ private fun SyncTab(
             Column(Modifier.weight(1f)) {
                 if (preview.isNotBlank()) {
                     Card(Modifier.fillMaxWidth().fillMaxHeight()) {
-                        Column(
-                            Modifier.padding(12.dp).verticalScroll(rememberScrollState())
-                        ) {
+                        ScrollableColumn(Modifier.padding(12.dp)) {
                             Text(preview, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                         }
                     }

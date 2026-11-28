@@ -2,6 +2,13 @@
 
 package net.xinkong.furagent.ui
 
+import net.xinkong.furagent.shared.ui.FurCollapsiblePanel
+import net.xinkong.furagent.shared.ui.furDurationSpec
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.shared.ui.GlassDragHandle
+import net.xinkong.furagent.shared.ui.PulsingDot
+
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
@@ -35,17 +42,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import net.xinkong.furagent.data.ChatMessage
+import net.xinkong.furagent.shared.data.ChatMessage
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.ui.InlineBlocks
+import net.xinkong.furagent.shared.ui.TreeBranch
+import net.xinkong.furagent.shared.ui.BlinkingCursor
+import net.xinkong.furagent.shared.ui.ParallelGroupHeader
 import net.xinkong.furagent.shared.ui.stripInlineBlocks
 import net.xinkong.furagent.shared.util.*
 import net.xinkong.furagent.tools.ToolRegistry
-import net.xinkong.furagent.ui.theme.AppRadius
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.MessageRenderers
 
 // 图片路径提取
 
@@ -92,7 +102,7 @@ fun EmptyStatePlaceholder(
                 Spacer(Modifier.height(20.dp))
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(AppRadius.SM),
+                    shape = RoundedCornerShape(Radius.SM),
                     modifier = Modifier.clickable { onOpenSettings() }
                 ) {
                     Row(
@@ -180,7 +190,7 @@ private fun SubSessionCard(message: ChatMessage) {
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(AppRadius.SM),
+        shape = RoundedCornerShape(Radius.SM),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -267,85 +277,21 @@ fun CollapsiblePanel(
     accent: Color,
     isRunning: Boolean = false,
     modifier: Modifier = Modifier,
-    /** 默认展开，且任务结束不自动收起（工作过程用；工具组保持默认折叠）。 */
     defaultExpanded: Boolean = false,
     header: @Composable RowScope.() -> Unit,
     content: @Composable ColumnScope.() -> Unit
-) {
-    var expanded by remember { mutableStateOf(isRunning || defaultExpanded) }
-    var userToggled by remember { mutableStateOf(false) }
-    LaunchedEffect(isRunning) {
-        if (!isRunning && !userToggled && !defaultExpanded) expanded = false
-    }
-
-    Column(modifier.fillMaxWidth()) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(AppRadius.SM),
-            border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(AppRadius.SM))
-                .clickable {
-                    expanded = !expanded
-                    userToggled = true
-                }
-        ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                header()
-                Spacer(Modifier.weight(1f))
-                // 运行中的动态提示，让新手一眼看出「还在执行」而不是卡住
-                if (isRunning) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = accent
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-                val rotation by animateFloatAsState(
-                    targetValue = if (expanded) 180f else 0f,
-                    animationSpec = spring(dampingRatio = 0.7f, stiffness = 400f),
-                    label = "collapsibleArrow"
-                )
-                Icon(
-                    Icons.Default.ExpandMore,
-                    contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .size(16.dp)
-                        .graphicsLayer { rotationZ = rotation }
-                )
-            }
-        }
-
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(
-                animationSpec = tween(240, easing = FastOutSlowInEasing),
-                expandFrom = Alignment.Top
-            ) + fadeIn(tween(180)),
-            exit = shrinkVertically(
-                animationSpec = tween(200, easing = FastOutSlowInEasing),
-                shrinkTowards = Alignment.Top
-            ) + fadeOut(tween(140))
-        ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp, start = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                content()
-            }
-        }
-    }
-}
+) = FurCollapsiblePanel(
+    accent = accent,
+    containerColor = MaterialTheme.colorScheme.surface,
+    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    shape = RoundedCornerShape(Radius.SM),
+    borderAlpha = 0.45f,
+    isRunning = isRunning,
+    modifier = modifier,
+    defaultExpanded = defaultExpanded,
+    header = header,
+    content = content
+)
 
 @Composable
 fun ToolsGroupBubble(
@@ -414,7 +360,7 @@ fun WorkProcessItemList(
                     key(e.main.id) {
                         // 原 AnimatedVisibility(visible = true) 永不触发动画，
                         // 只是多了一层 composition/state。直接去掉。
-                        TreeBranch(isLast = runIndex == runs.lastIndex) {
+                        TreeBranch(MaterialTheme.colorScheme.outline, isLast = runIndex == runs.lastIndex) {
                             WorkProcessEntryRow(
                                 e = e,
                                 onMessageLongPress = onMessageLongPress,
@@ -425,9 +371,9 @@ fun WorkProcessItemList(
                 }
             } else {
                 // 并行组：一个头部 + 组内段落，视觉上明确这一批是同时跑的
-                TreeBranch(isLast = runIndex == runs.lastIndex) {
+                TreeBranch(MaterialTheme.colorScheme.outline, isLast = runIndex == runs.lastIndex) {
                     Column(Modifier.fillMaxWidth()) {
-                        ParallelGroupHeader(run.entries.size)
+                        ParallelGroupHeader(run.entries.size, MaterialTheme.colorScheme.primary)
                         Column(Modifier.padding(start = 10.dp)) {
                             run.entries.forEach { e ->
                                 key(e.main.id) {
@@ -449,7 +395,7 @@ fun WorkProcessItemList(
     // 点开就是完整流式内容，边想边滚。
     if (liveReasoning.isNotBlank()) {
         key("live_reasoning") {
-            TreeBranch(isLast = true) {
+            TreeBranch(MaterialTheme.colorScheme.outline, isLast = true) {
                 LiveReasoningStep(liveReasoning)
             }
         }
@@ -463,103 +409,15 @@ fun WorkProcessItemList(
  * 标题带呼吸点表示还在跑。完整内容全部保留，不截成一行。
  */
 @Composable
-internal fun LiveReasoningStep(text: String) {
-    var expanded by remember { mutableStateOf(true) }
-    val lineCount = remember(text) { text.count { it == '\n' } + 1 }
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = !expanded },
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val rotation by animateFloatAsState(
-                targetValue = if (expanded) 90f else 0f,
-                animationSpec = spring(dampingRatio = 0.7f, stiffness = 400f),
-                label = "liveReasoningArrow"
-            )
-            Icon(
-                Icons.Default.ChevronRight,
-                contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .size(14.dp)
-                    .graphicsLayer { rotationZ = rotation }
-            )
-            Spacer(Modifier.width(6.dp))
-            PulsingDot()
-            Spacer(Modifier.width(6.dp))
-            Text(
-                net.xinkong.furagent.shared.i18n.Localization.t("ui.wp_thinking_line", lineCount),
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
-            )
-        }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(
-                animationSpec = tween(160, easing = FastOutSlowInEasing),
-                expandFrom = Alignment.Top
-            ),
-            exit = shrinkVertically(tween(140), shrinkTowards = Alignment.Top)
-        ) {
-            Column(Modifier.padding(start = 20.dp, top = 4.dp)) {
-                Text(
-                    text,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-    }
-}
+internal fun LiveReasoningStep(text: String) = MessageRenderers.LiveReasoningStep(
+    text = text,
+    arrowColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    accent = MaterialTheme.colorScheme.primary,
+    bodyColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+)
 
-/** 思考中的呼吸点，给“还在跑”一个可感知的信号。 */
-@Composable
-internal fun PulsingDot() {
-    val transition = rememberInfiniteTransition(label = "pulse")
-    val alpha by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(700, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulseAlpha"
-    )
-    Box(
-        Modifier
-            .size(6.dp)
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = alpha), CircleShape)
-    )
-}
 
 /** 并行批次标题：告诉用户接下来这 N 个工具是一起跑的，不是排队。 */
-@Composable
-private fun ParallelGroupHeader(count: Int) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 3.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            Icons.AutoMirrored.Filled.CallSplit,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-            modifier = Modifier.size(13.dp)
-        )
-        Spacer(Modifier.width(5.dp))
-        Text(
-            net.xinkong.furagent.shared.i18n.Localization.t("ui.parallel_n", count),
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-        )
-    }
-}
 
 /** 工作过程里一条条目（与之前内联的渲染保持一致）。 */
 @Composable
@@ -608,14 +466,14 @@ private fun WorkProcessResultItem(
     Column(Modifier.fillMaxWidth()) {
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(AppRadius.XS),
+            shape = RoundedCornerShape(Radius.XS),
             border = BorderStroke(
                 0.5.dp,
                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(AppRadius.XS))
+                .clip(RoundedCornerShape(Radius.XS))
                 .combinedClickable(
                     onClick = { expanded = !expanded },
                     onLongClick = { onLongPress(result) }
@@ -636,7 +494,7 @@ private fun WorkProcessResultItem(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     if (failed) {
-                        val reason = net.xinkong.furagent.shared.util.ProtocolDisplay.localizedFailureReason(result.content)
+                        val reason = ProtocolDisplay.localizedFailureReason(result.content)
                         if (reason.isNotBlank()) net.xinkong.furagent.shared.i18n.Localization.t("ui.failed_reason", reason) else net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_result_failed")
                     } else net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_result"),
                     fontSize = 13.sp,
@@ -676,8 +534,8 @@ private fun WorkProcessResultItem(
         }
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(tween(200)) + fadeIn(tween(160)),
-            exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
+            enter = expandVertically(furSpec(Motion.NORMAL_MS)) + fadeIn(furSpec(Motion.QUICK_MS)),
+            exit = shrinkVertically(furSpec(Motion.NORMAL_MS)) + fadeOut(furSpec(Motion.QUICK_MS))
         ) {
             Column(
                 Modifier.fillMaxWidth().padding(start = 18.dp, top = 4.dp),
@@ -689,11 +547,13 @@ private fun WorkProcessResultItem(
                     } else {
                         // 大文本分段加载，避免超长输出一次性渲染卡顿
                         val maxLines = 2000
-                        val lines = remember(result.content) { result.content.lines() }
+                        // 工具返回给 AI 的是英文协议，展示时映射回用户语言。
+                        val displayContent = remember(result.content) { net.xinkong.furagent.shared.util.ProtocolDisplay.localize(result.content) }
+                        val lines = remember(displayContent) { displayContent.lines() }
                         val displayText = if (lines.size > maxLines) {
                             lines.take(maxLines).joinToString("\n")
                         } else {
-                            result.content
+                            displayContent
                         }
                         Text(
                             displayText,
@@ -781,40 +641,6 @@ fun WorkProcessBubble(
     }
 }
 
-/**
- * 树形连线：条目左侧画 ├─ / └─ 线段，纵向拼成工作过程的树状结构。
- *
- * [isLast] 决定竖线是贯穿到底还是只画到本条目的分支点。
- */
-@Composable
-private fun TreeBranch(isLast: Boolean, content: @Composable () -> Unit) {
-    val lineColor = MaterialTheme.colorScheme.outline
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .drawBehind {
-                val x = 7.dp.toPx()
-                val y = 14.dp.toPx()
-                val branchEnd = 15.dp.toPx()
-                val stroke = 2.dp.toPx()
-                drawLine(
-                    color = lineColor,
-                    start = Offset(x, 0f),
-                    end = Offset(x, if (isLast) y else size.height),
-                    strokeWidth = stroke
-                )
-                drawLine(
-                    color = lineColor,
-                    start = Offset(x, y),
-                    end = Offset(branchEnd, y),
-                    strokeWidth = stroke
-                )
-            }
-            .padding(start = 18.dp)
-    ) {
-        content()
-    }
-}
 
 /**
  * 工作过程内的单个工具调用（调用 + 返回配对），默认折叠为一行紧凑摘要。
@@ -835,14 +661,14 @@ private fun WorkProcessToolItem(
     Column(Modifier.fillMaxWidth()) {
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(AppRadius.XS),
+            shape = RoundedCornerShape(Radius.XS),
             border = BorderStroke(
                 0.5.dp,
                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(AppRadius.XS))
+                .clip(RoundedCornerShape(Radius.XS))
                 .combinedClickable(
                     onClick = { expanded = !expanded },
                     onLongClick = { onLongPress(call) }
@@ -936,7 +762,7 @@ private fun WorkProcessToolItem(
                     if (result != null) {
                         Row(
                             Modifier
-                                .clip(RoundedCornerShape(AppRadius.MICRO))
+                                .clip(RoundedCornerShape(Radius.MICRO))
                                 .clickable { expanded = !expanded }
                                 .padding(end = 6.dp, bottom = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -958,8 +784,8 @@ private fun WorkProcessToolItem(
                     }
                     AnimatedVisibility(
                         visible = expanded,
-                        enter = expandVertically(tween(200)) + fadeIn(tween(160)),
-                        exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
+                        enter = expandVertically(furSpec(Motion.NORMAL_MS)) + fadeIn(furSpec(Motion.QUICK_MS)),
+                        exit = shrinkVertically(furSpec(Motion.NORMAL_MS)) + fadeOut(furSpec(Motion.QUICK_MS))
                     ) {
                         Column(
                             Modifier
@@ -1005,14 +831,14 @@ internal fun WorkProcessText(message: ChatMessage, onLongPress: () -> Unit) {
         Surface(
             // 12dp 圆角 + 通栏
             color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(AppRadius.SM),
+            shape = RoundedCornerShape(Radius.SM),
             border = BorderStroke(
                 1.dp,
                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(AppRadius.SM))
+                .clip(RoundedCornerShape(Radius.SM))
         ) {
             Column(
                 Modifier
@@ -1099,13 +925,13 @@ private fun ReasoningStep(text: String) {
         AnimatedVisibility(
             visible = expanded,
             enter = expandVertically(
-                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                animationSpec = furSpec(Motion.NORMAL_MS),
                 expandFrom = Alignment.Top
-            ) + fadeIn(tween(160)),
+            ) + fadeIn(furSpec(Motion.QUICK_MS)),
             exit = shrinkVertically(
-                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                animationSpec = furSpec(Motion.NORMAL_MS),
                 shrinkTowards = Alignment.Top
-            ) + fadeOut(tween(120))
+            ) + fadeOut(furSpec(Motion.QUICK_MS))
         ) {
             Column(Modifier.padding(start = 20.dp, top = 4.dp)) {
                 Text(
@@ -1138,7 +964,7 @@ fun ChipSurface(
 ) {
     Surface(
         color = if (active) accent.copy(alpha = 0.14f) else glassInputBg(),
-        shape = RoundedCornerShape(AppRadius.MD),
+        shape = RoundedCornerShape(Radius.MD),
         border = BorderStroke(
             1.dp,
             if (active) accent.copy(alpha = 0.45f) else glassInputBorder()
@@ -1170,7 +996,7 @@ fun ChipSurface(
 ) {
     Surface(
         color = if (selected) MaterialTheme.colorScheme.primary else glassInputBg(),
-        shape = RoundedCornerShape(AppRadius.MD),
+        shape = RoundedCornerShape(Radius.MD),
         border = BorderStroke(
             1.dp,
             if (selected) Color.Transparent else glassInputBorder()
@@ -1270,7 +1096,7 @@ fun TextBubble(
                                     Spacer(Modifier.width(6.dp))
                                     Surface(
                                         color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
-                                        shape = RoundedCornerShape(AppRadius.MICRO)
+                                        shape = RoundedCornerShape(Radius.MICRO)
                                     ) {
                                         Text(
                                             net.xinkong.furagent.shared.i18n.Localization.t("ui.interrupted"),
@@ -1334,7 +1160,7 @@ fun TextBubble(
                                     Spacer(Modifier.width(6.dp))
                                     Surface(
                                         color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
-                                        shape = RoundedCornerShape(AppRadius.MICRO)
+                                        shape = RoundedCornerShape(Radius.MICRO)
                                     ) {
                                         Text(
                                             net.xinkong.furagent.shared.i18n.Localization.t("ui.interrupted"),
@@ -1389,70 +1215,28 @@ private fun MessageImage(path: String, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = 280.dp)
-            .clip(RoundedCornerShape(AppRadius.SM))
+            .clip(RoundedCornerShape(Radius.SM))
             .clickable { onClick() },
         contentScale = ContentScale.Fit
     )
 }
 
 @Composable
-fun DateSeparatorChip(text: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.Center
-    ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-            shape = RoundedCornerShape(AppRadius.PILL)
-        ) {
-            Text(
-                text,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp)
-            )
-        }
-    }
-}
+fun DateSeparatorChip(text: String) = net.xinkong.furagent.shared.ui.DateSeparatorChip(
+    text = text,
+    surfaceColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+    textColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+    shape = RoundedCornerShape(Radius.PILL)
+)
 
 @Composable
 fun SystemNoteBubble(message: ChatMessage) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center
-    ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-            shape = RoundedCornerShape(AppRadius.PILL)
-        ) {
-            Text(
-                message.content,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-            )
-        }
-    }
-}
-
-@Composable
-fun BlinkingCursor(color: Color) {
-    val infiniteTransition = rememberInfiniteTransition(label = "cursor")
-    val alpha by infiniteTransition.animateFloat(
-        initialValue = 0.2f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(600, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "cursorAlpha"
-    )
-    Text(
-        "▎",
-        color = color.copy(alpha = alpha),
-        fontSize = 14.sp,
-        fontWeight = FontWeight.Bold
+    net.xinkong.furagent.shared.ui.SystemNoticePill(
+        text = message.content,
+        surfaceColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        shape = RoundedCornerShape(Radius.PILL),
+        fontSize = 12.sp
     )
 }
 
@@ -1462,21 +1246,21 @@ fun ThinkingBubble(text: String) {
     val dot1 by infiniteTransition.animateFloat(
         initialValue = 0.3f, targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(500, easing = LinearEasing),
+            animation = furDurationSpec<Float>(Motion.SLOW_MS),
             repeatMode = RepeatMode.Reverse
         ), label = "d1"
     )
     val dot2 by infiniteTransition.animateFloat(
         initialValue = 0.3f, targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(500, delayMillis = 150, easing = LinearEasing),
+            animation = furDurationSpec<Float>(500, delayMillis = 150, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ), label = "d2"
     )
     val dot3 by infiniteTransition.animateFloat(
         initialValue = 0.3f, targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(500, delayMillis = 300, easing = LinearEasing),
+            animation = furDurationSpec<Float>(500, delayMillis = 300, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ), label = "d3"
     )
@@ -1485,7 +1269,7 @@ fun ThinkingBubble(text: String) {
     // 与 ReasoningPanel / 工具组统一，不再“一块紫一块白”。
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(AppRadius.SM),
+        shape = RoundedCornerShape(Radius.SM),
         border = BorderStroke(
             1.dp,
             MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
@@ -1547,7 +1331,7 @@ fun ErrorBubble(
 ) {
     Surface(
         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f),
-        shape = RoundedCornerShape(AppRadius.SM),
+        shape = RoundedCornerShape(Radius.SM),
         border = BorderStroke(
             1.dp,
             MaterialTheme.colorScheme.error.copy(alpha = 0.25f)
@@ -1579,7 +1363,7 @@ fun ErrorBubble(
                 ) {
                     Icon(
                         Icons.Default.Refresh,
-                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.retry"),
+                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("common.retry"),
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
@@ -1593,7 +1377,7 @@ fun ErrorBubble(
                 ) {
                     Icon(
                         Icons.Default.Close,
-                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.close"),
+                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("common.close"),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp)
                     )
@@ -1614,58 +1398,12 @@ fun ErrorBubble(
  * 思考作为 type="reasoning" 消息进「工作过程」面板。
  */
 @Composable
-fun ReasoningPanel(text: String) {
-    val accent = Color(0xFF7C5CFF)
-    var expanded by remember { mutableStateOf(false) }
-    val lines = remember(text) { text.count { it == '\n' } + 1 }
-
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = !expanded },
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                Icons.Default.Psychology,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(14.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                net.xinkong.furagent.shared.i18n.Localization.t("ui.deep_thinking_line", lines),
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.weight(1f))
-            Icon(
-                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(14.dp)
-            )
-        }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(
-                animationSpec = tween(200, easing = FastOutSlowInEasing),
-                expandFrom = Alignment.Top
-            ) + fadeIn(tween(160)),
-            exit = shrinkVertically(
-                animationSpec = tween(180, easing = FastOutSlowInEasing),
-                shrinkTowards = Alignment.Top
-            ) + fadeOut(tween(120))
-        ) {
-            Text(
-                text,
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
-                modifier = Modifier.padding(start = 20.dp, top = 4.dp)
-            )
-        }
-    }
-}
+fun ReasoningPanel(text: String) = MessageRenderers.ReasoningPanel(
+    text = text,
+    accent = MaterialTheme.colorScheme.primary,
+    muted = MaterialTheme.colorScheme.onSurfaceVariant,
+    bodyColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+)
 
 // 工具气泡
 
@@ -1676,14 +1414,14 @@ fun ToolCallBubble(message: ChatMessage, onLongPress: () -> Unit, status: Boolea
         Surface(
             // 卡片色 + 12dp 圆角 + 通栏，不再紫色半透明窄条
             color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(AppRadius.SM),
+            shape = RoundedCornerShape(Radius.SM),
             border = BorderStroke(
                 1.dp,
                 MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(AppRadius.SM))
+                .clip(RoundedCornerShape(Radius.SM))
                 .combinedClickable(
                     onClick = { expanded = !expanded },
                     onLongClick = onLongPress
@@ -1759,14 +1497,14 @@ fun ToolResultBubble(
         Surface(
             // 卡片色 + 12dp 圆角 + 通栏
             color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(AppRadius.SM),
+            shape = RoundedCornerShape(Radius.SM),
             border = BorderStroke(
                 1.dp,
                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(AppRadius.SM))
+                .clip(RoundedCornerShape(Radius.SM))
                 .combinedClickable(
                     onClick = { expanded = !expanded },
                     onLongClick = onLongPress
@@ -1784,7 +1522,7 @@ fun ToolResultBubble(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        net.xinkong.furagent.shared.i18n.Localization.t("ui.back"), fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                        net.xinkong.furagent.shared.i18n.Localization.t("common.back"), fontSize = 11.sp, fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.weight(1f))
@@ -1869,36 +1607,16 @@ private fun looksLikePatch(content: String): Boolean {
  * 与桌面端 PatchView 一致，最多渲染 300 行避免卡顿。
  */
 @Composable
-private fun PatchView(patch: String) {
-    // 不截断：diff 是审计依据，用户需要看到完整改动。
-    // 之前 take(300) 会砍掉大文件的 diff 尾部。
-    val lines = remember(patch) { patch.lines() }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(AppRadius.TINY))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-            .padding(8.dp)
-    ) {
-        lines.forEach { line ->
-            val color = when {
-                line.startsWith("+++") || line.startsWith("---") ->
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                line.startsWith("@@") -> MaterialTheme.colorScheme.primary
-                line.startsWith("+") -> SuccessColor()
-                line.startsWith("-") -> ErrorColor()
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
-            Text(
-                line,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-                color = color,
-                lineHeight = 16.sp
-            )
-        }
-    }
-}
+private fun PatchView(patch: String) = MessageRenderers.PatchView(
+    patch = patch,
+    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+    containerShape = RoundedCornerShape(Radius.TINY),
+    metaColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+    accent = MaterialTheme.colorScheme.primary,
+    addedColor = SuccessColor(),
+    removedColor = ErrorColor(),
+    bodyColor = MaterialTheme.colorScheme.onSurfaceVariant
+)
 
 // 富文本
 @Composable
@@ -1999,7 +1717,8 @@ fun MessageOptionsSheet(
     onCopy: () -> Unit, onEdit: () -> Unit,
     onRegenerate: () -> Unit, onDelete: () -> Unit,
     onShare: () -> Unit,
-    onReExecute: (() -> Unit)? = null
+    onReExecute: (() -> Unit)? = null,
+    onContinue: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -2009,7 +1728,7 @@ fun MessageOptionsSheet(
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = { GlassDragHandle() }
+        dragHandle = { GlassDragHandle(RoundedCornerShape(Radius.HAIRLINE)) }
     ) {
         Column(modifier = Modifier.padding(bottom = 24.dp)) {
             Text(
@@ -2026,13 +1745,23 @@ fun MessageOptionsSheet(
             )
 
             MessageMenuItem(
-                text = net.xinkong.furagent.shared.i18n.Localization.t("ui.copy"),
+                text = net.xinkong.furagent.shared.i18n.Localization.t("common.copy"),
                 icon = Icons.Default.ContentCopy,
                 onClick = {
                     onCopy()
                     Toast.makeText(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.copied"), Toast.LENGTH_SHORT).show()
                 }
             )
+
+            if (message.interrupted && message.role == "assistant" &&
+                message.type == "text" && onContinue != null
+            ) {
+                MessageMenuItem(
+                    text = net.xinkong.furagent.shared.i18n.Localization.t("ui.continue_generation"),
+                    icon = Icons.Default.PlayArrow,
+                    onClick = onContinue
+                )
+            }
 
             if (message.type == "tool_call" && onReExecute != null) {
                 MessageMenuItem(
@@ -2047,6 +1776,25 @@ fun MessageOptionsSheet(
                 icon = Icons.Default.Share,
                 onClick = onShare
             )
+            // 朗读此消息：优先云端 TTS（音色更好），失败回退系统（与桌面端一致）
+            if (message.role == "assistant" && message.type == "text" && message.content.isNotBlank()) {
+                MessageMenuItem(
+                    text = net.xinkong.furagent.shared.i18n.Localization.t("ui.read_this_message_aloud"),
+                    icon = Icons.AutoMirrored.Filled.VolumeUp,
+                    onClick = {
+                        onDismiss()
+                        val clean = SpeechCleaner.cleanForSpeech(message.content)
+                        val ok = net.xinkong.furagent.system.SpeechHelper.speakSmart(clean)
+                        if (!ok) {
+                            Toast.makeText(
+                                context,
+                                net.xinkong.furagent.shared.i18n.Localization.t("ui.read_aloud_failed_not_supported_by_this_system"),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                )
+            }
             // 体验优化 允许编辑任意 text 类型的消息：
             //   - user 消息：编辑后重新生成
             //   - assistant 消息：编辑内容后作为新的 user 消息重新生成
@@ -2065,26 +1813,12 @@ fun MessageOptionsSheet(
                     onClick = onRegenerate
                 )
             }
-            var showDeleteConfirm by remember { mutableStateOf(false) }
             MessageMenuItem(
                 text = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
                 icon = Icons.Default.Delete,
-                onClick = { showDeleteConfirm = true },
+                onClick = onDelete,
                 tint = MaterialTheme.colorScheme.error
             )
-            if (showDeleteConfirm) {
-                PocoAlertDialog(
-                    onDismiss = { showDeleteConfirm = false },
-                    title = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_message"),
-                    text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_this_message_this_cannot_be_undone")) },
-                    confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
-                    confirmColor = MaterialTheme.colorScheme.error,
-                    onConfirm = {
-                        showDeleteConfirm = false
-                        onDelete()
-                    }
-                )
-            }
         }
     }
 }
@@ -2115,43 +1849,25 @@ private fun MessageMenuItem(
     }
 }
 
+/**
+ * 消息就地编辑卡：替代原来的居中 AlertDialog。
+ * 直接嵌在消息列表里、气泡原位，不遮罩、不居中、不打断上下文。
+ * 草稿按消息 id 保存，进入编辑态才创建，滚动/重组不丢；取消即丢弃。
+ */
 @Composable
-fun EditMessageDialog(
+fun InlineMessageEditor(
+    messageId: String,
     initialContent: String,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit
 ) {
-    // 草稿用 rememberSaveable：切后台/旋屏重建后编辑内容不丢。
-    var text by rememberSaveable(initialContent) { mutableStateOf(initialContent) }
-    AlertDialog(
-        // 点遮罩完全不响应：误触不该丢草稿。返回键仍可关（dismissOnBackPress 默认 true）。
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(dismissOnClickOutside = false),
-        shape = RoundedCornerShape(AppRadius.DIALOG),
-        containerColor = MaterialTheme.colorScheme.surface,
-        titleContentColor = MaterialTheme.colorScheme.onSurface,
-        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_message")) },
-        text = {
-            OutlinedTextField(
-                value = text, onValueChange = { text = it },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),
-                minLines = 3, shape = RoundedCornerShape(AppRadius.MD),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                )
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { if (text.isNotBlank()) onSave(text.trim()) }) {
-                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save_and_regenerate"))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
-        }
+    MobileInlineEditor(
+        value = initialContent,
+        onSave = onSave,
+        onCancel = onDismiss,
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_message"),
+        saveLabel = net.xinkong.furagent.shared.i18n.Localization.t("ui.save_and_regenerate"),
+        draftKey = messageId,
+        singleLine = false
     )
 }

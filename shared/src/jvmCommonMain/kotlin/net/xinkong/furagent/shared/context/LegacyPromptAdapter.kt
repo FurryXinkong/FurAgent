@@ -2,6 +2,7 @@ package net.xinkong.furagent.shared.context
 
 import net.xinkong.furagent.shared.memory.MemoryPolicy
 import net.xinkong.furagent.shared.memory.MemoryRecord
+import net.xinkong.furagent.shared.util.TextClip
 
 /**
  * 旧版 Prompt 渲染的共享实现（工程包 C · C6 双端统一）。
@@ -20,6 +21,11 @@ object LegacyPromptAdapter {
     const val MAX_ENTRY_CHARS = 180
     const val MAX_PROMPT_CHARS = 3600
 
+    private const val GROUP_PREFERENCE = "偏好"
+    private const val GROUP_USER_FACT = "用户事实"
+    private const val GROUP_PROJECT = "项目"
+    private const val GROUP_LOG = "日志"
+
     /** 信息时点前缀：按原始字符串精度显示，不做任何时区/精度转换。 */
     internal fun stampObserved(observedAt: String): String =
         if (observedAt.isBlank()) "" else "[信息时点 $observedAt] "
@@ -36,7 +42,6 @@ object LegacyPromptAdapter {
      * @param maxEntries 最多注入条数（对应旧实现 maxEntries=20）
      * @param query 当前问题；非空时按相关度检索并补 fallback
      * @param hits 检索命中的记忆 id（源 id，不含 chunk 后缀）；由平台层用 MemorySearch 得到
-     * @param onRender 平台层用于记录 provenance 的回调（可选，不进 prompt）
      */
     data class RenderResult(
         val text: String,
@@ -48,7 +53,6 @@ object LegacyPromptAdapter {
         maxEntries: Int,
         query: String,
         hits: List<String>,
-        onRender: (ContextItem) -> Unit = {},
     ): RenderResult {
         if (allAlwaysRecords.isEmpty()) return RenderResult("", emptyList())
 
@@ -71,37 +75,29 @@ object LegacyPromptAdapter {
         val logs = mutableListOf<Triple<String, String, String>>()
 
         selected.forEach { rec ->
-            val body = rec.content.trim().take(MAX_ENTRY_CHARS)
-            val (group, display) = when {
-                rec.content.startsWith("[偏好]") ->
-                    ContextItem.GROUP_PREFERENCE to rec.content.removePrefix("[偏好]").trim().take(MAX_ENTRY_CHARS)
-                rec.content.startsWith("[项目]") ->
-                    ContextItem.GROUP_PROJECT to rec.content.removePrefix("[项目]").trim().take(MAX_ENTRY_CHARS)
-                rec.content.startsWith("[日志]") ->
-                    ContextItem.GROUP_LOG to rec.content.removePrefix("[日志]").trim().take(MAX_ENTRY_CHARS)
-                else -> ContextItem.GROUP_USER_FACT to body
+            // 按完整句子裁剪，第一句就超长的整条跳过——不再用 take(N) 断半句。
+            fun clip(s: String): String? {
+                val r = TextClip.head(s, MAX_ENTRY_CHARS)
+                return if (r.length > MAX_ENTRY_CHARS) null else r
             }
-            val item = ContextItem(
-                sourceType = ContextItem.SOURCE_MEMORY,
-                sourceId = rec.id,
-                content = display,
-                priority = if (group == ContextItem.GROUP_PREFERENCE) ContextItem.Priority.P1
-                           else if (group == ContextItem.GROUP_USER_FACT) ContextItem.Priority.P1
-                           else ContextItem.Priority.P2,
-                tokenCost = BudgetPolicy.estimate(display),
-                provenance = "memory:${rec.id}",
-                group = group,
-                updatedAt = rec.createdAt,
-            )
-            onRender(item)
+            val normalized = net.xinkong.furagent.shared.memory.MemoryPolicy.normalizeTag(rec.content)
+            val rawGroup = when {
+                normalized.startsWith("[偏好]") -> GROUP_PREFERENCE to normalized.removePrefix("[偏好]").trim()
+                normalized.startsWith("[项目]") -> GROUP_PROJECT to normalized.removePrefix("[项目]").trim()
+                normalized.startsWith("[日志]") -> GROUP_LOG to normalized.removePrefix("[日志]").trim()
+                else -> GROUP_USER_FACT to normalized.trim()
+            }
+            val display = clip(rawGroup.second)
+            if (display.isNullOrBlank()) return@forEach // 半句不注入，整条跳过
+            val group = rawGroup.first
             // 信息时点非空（这条信息反映的是某时/过去的事）按原始精度标注；
             // 否则用记录时间 createdAt（固定 UTC 时区，双端一致）。
             val stamp = if (rec.observedAt.isNotBlank()) stampObserved(rec.observedAt)
                         else stampRecorded(rec.createdAt)
             when (group) {
-                ContextItem.GROUP_PREFERENCE -> prefs += Triple(rec.id, display, stamp)
-                ContextItem.GROUP_PROJECT -> projects += Triple(rec.id, display, stamp)
-                ContextItem.GROUP_LOG -> logs += Triple(rec.id, display, stamp)
+                GROUP_PREFERENCE -> prefs += Triple(rec.id, display, stamp)
+                GROUP_PROJECT -> projects += Triple(rec.id, display, stamp)
+                GROUP_LOG -> logs += Triple(rec.id, display, stamp)
                 else -> users += Triple(rec.id, display, stamp)
             }
         }
@@ -113,8 +109,11 @@ object LegacyPromptAdapter {
             sb.append(if (sb.isEmpty()) title else "\n" + title).append('\n')
             items.forEach { (id, item, stamp) ->
                 val dated = stamp + item
-                if (sb.length + dated.length + 2 > MAX_PROMPT_CHARS) return@forEach
-                sb.append("- ").append(dated).append('\n')
+                // 带稳定 id 注入：AI 才知道「这条依据哪条记忆」，执行期才能标记过时。
+                // id 计入预算，避免额外字符撑破 3600 上限。
+                val line = "- [$id] $dated\n"
+                if (sb.length + line.length > MAX_PROMPT_CHARS) return@forEach
+                sb.append(line)
                 retained += id
             }
             return true
@@ -123,23 +122,14 @@ object LegacyPromptAdapter {
         group("已知关于用户的信息：", users)
         group("项目 / 工作区笔记：", projects)
         group("近期工作日志：", logs)
+        // group() 已逐条按 MAX_PROMPT_CHARS 预算累加，不会超；不再用 take() 硬切半句。
         val out = sb.toString().trim()
-        return RenderResult(
-            if (out.length > MAX_PROMPT_CHARS) out.take(MAX_PROMPT_CHARS) else out,
-            retained,
-        )
+        return RenderResult(out, retained)
     }
 
-    /**
-     * 平台层筛选 always 记忆的统一入口：enabled + lifecycle + superseded + injectMode + 验证状态。
-     * verification 为空时按「未验证仍可注入」处理，存量记忆不因缺字段而消失。
-     */
-    fun eligibleAlways(
-        records: List<MemoryRecord>,
-        verification: Map<String, net.xinkong.furagent.shared.memory.MemoryVerification.Record> = emptyMap(),
-    ): List<MemoryRecord> = records.filter {
+    /** 平台层筛选 always 记忆的统一入口：enabled + lifecycle + superseded + injectMode。 */
+    fun eligibleAlways(records: List<MemoryRecord>): List<MemoryRecord> = records.filter {
         it.enabled && it.lifecycle == MemoryRecord.LIFECYCLE_ACTIVE &&
-                it.supersededBy.isBlank() && MemoryPolicy.shouldInject(it.injectMode) &&
-                net.xinkong.furagent.shared.memory.MemoryVerification.isCurrentFact(verification[it.id])
+                it.supersededBy.isBlank() && MemoryPolicy.shouldInject(it.injectMode)
     }
 }

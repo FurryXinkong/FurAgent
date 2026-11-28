@@ -38,6 +38,26 @@ object DiaryStore {
 
     private val writeLock = Any()
 
+    // 正文缓存：日记页搜索每次按键都会对全部日期做 raw()/listDays()，
+    // 逐文件 readText + 两条正则在 UI 线程上很慢。这里按 (mtime,size) 签名缓存，
+    // 命中就不再读盘/解析；写操作同步更新，外部改动靠签名变化失效。
+    private data class CachedText(val mtime: Long, val size: Long, val text: String)
+    private val textCache = java.util.concurrent.ConcurrentHashMap<String, CachedText>()
+
+    private fun readCached(f: File): String {
+        if (!f.isFile) return ""
+        val key = f.absolutePath
+        val mtime = f.lastModified()
+        val size = f.length()
+        val hit = textCache[key]
+        if (hit != null && hit.mtime == mtime && hit.size == size) return hit.text
+        val text = try { f.readText(Charsets.UTF_8) } catch (_: Exception) { "" }
+        textCache[key] = CachedText(mtime, size, text)
+        return text
+    }
+
+    private fun invalidate(f: File) { textCache.remove(f.absolutePath) }
+
     data class WriteResult(
         val date: String,
         val path: String,
@@ -105,6 +125,7 @@ object DiaryStore {
                 error("写入日记失败：${e.message ?: e.javaClass.simpleName}")
             }
             val text = try { f.readText(Charsets.UTF_8) } catch (_: Exception) { "" }
+            textCache[f.absolutePath] = CachedText(f.lastModified(), f.length(), text)
             val count = Regex("(?m)^## ").findAll(text).count()
             return WriteResult(date, f.absolutePath, count, text.length)
         }
@@ -132,7 +153,7 @@ object DiaryStore {
 
         val sb = StringBuilder()
         for (f in files) {
-            var text = try { f.readText(Charsets.UTF_8) } catch (_: Exception) { "" }
+            var text = readCached(f)
             if (text.isBlank()) continue
             if (!keyword.isNullOrBlank()) text = filterSections(text, keyword)
             if (text.isBlank()) continue
@@ -140,13 +161,19 @@ object DiaryStore {
             if (sb.length >= maxChars) break
         }
         val out = sb.toString().trim()
-        return if (out.length > maxChars) out.take(maxChars) + "\n…（日记已截断）" else out
+        if (out.length <= maxChars) return out
+        // 硬切会断在半句：回退到 maxChars 之前最后一个完整的 ## 条目边界。
+        val window = out.take(maxChars)
+        val cut = window.lastIndexOf("\n## ")
+        val safe = if (cut > maxChars / 2) window.substring(0, cut) else window
+        val kept = safe.substringBeforeLast("\n\n").trim()
+        return (kept.ifBlank { safe.trim() }) + "\n（后续条目因篇幅省略，可按日期/关键词再读）"
     }
 
     /** 列出有日记的日期（新 → 旧）。 */
     fun listDays(root: File, limit: Int = 30): List<DiaryDay> {
         return allDayFiles(root).take(limit.coerceIn(1, 365)).mapNotNull { f ->
-            val text = try { f.readText(Charsets.UTF_8) } catch (_: Exception) { "" }
+            val text = readCached(f)
             if (text.isBlank()) return@mapNotNull null
             val date = f.nameWithoutExtension
             val entries = Regex("(?m)^## ").findAll(text).count()
@@ -156,11 +183,7 @@ object DiaryStore {
     }
 
     /** 读某天日记的原始全文（编辑器用，不做 trim / 过滤 / 截断）。 */
-    fun raw(root: File, date: String): String {
-        val f = fileOf(root, date)
-        if (!f.isFile) return ""
-        return try { f.readText(Charsets.UTF_8) } catch (_: Exception) { "" }
-    }
+    fun raw(root: File, date: String): String = readCached(fileOf(root, date))
 
     /** 整体覆盖某天日记（编辑器即时保存用）；目录不存在会自动建，写盘走临时文件。 */
     fun overwrite(root: File, date: String, content: String) {
@@ -174,29 +197,44 @@ object DiaryStore {
                 target.writeText(content, Charsets.UTF_8)
                 tmp.delete()
             }
+            invalidate(target)
         }
-    }
-
-    /** 今天是否已经写过日记。 */
-    fun hasToday(root: File): Boolean {
-        val f = fileOf(root, DateFormats.formatDate())
-        return f.isFile && f.length() > 0
     }
 
     /**
      * 取最近几天日记的摘要，注入 system prompt，让 AI 知道「昨天做到哪」。
      *
-     * 只取每篇的最后 [maxCharsPerDay] 字：一天里最新的一条通常就是当前进度。
+     * 按 `## ` 条目取舍（一条 = 一次完整的工作记录），从最新往前整段取：
+     * 放不下就整条跳过，**绝不用 takeLast 从半句切开**——旧实现
+     * `"…" + takeLast(900)` 会把第一条从中间截断，喂给模型一段残缺上下文。
      */
     fun recentForPrompt(root: File, days: Int = 2, maxCharsPerDay: Int = 900): String {
         val files = allDayFiles(root).take(days.coerceIn(1, 7))
         if (files.isEmpty()) return ""
         val sb = StringBuilder()
         for (f in files) {
-            val text = try { f.readText(Charsets.UTF_8) } catch (_: Exception) { "" }
+            val text = readCached(f)
             if (text.isBlank()) continue
-            val body = if (text.length > maxCharsPerDay) "…" + text.takeLast(maxCharsPerDay) else text
-            sb.append(body.trim()).append("\n\n")
+            // 按 ## 分段，每段是一条完整日记；日期标题行单独保留作为分隔。
+            val parts = text.split(Regex("(?m)^(?=## )"))
+            val dayTitle = parts.firstOrNull { !it.trimStart().startsWith("## ") }?.trim().orEmpty()
+            val entries = parts.filter { it.trimStart().startsWith("## ") }
+            var dayUsed = if (dayTitle.isNotBlank()) dayTitle.length + 2 else 0
+            val keptEntries = mutableListOf<String>()
+            // 从最新（末尾）往前取完整条目。
+            for (entry in entries.asReversed()) {
+                val e = entry.trim()
+                if (dayUsed + e.length + 2 > maxCharsPerDay) continue
+                keptEntries.add(0, e)
+                dayUsed += e.length + 2
+            }
+            if (keptEntries.isEmpty()) continue
+            val dayBlock = buildString {
+                if (dayTitle.isNotBlank()) append(dayTitle).append("\n\n")
+                append(keptEntries.joinToString("\n\n"))
+            }
+            if (sb.isNotBlank()) sb.append("\n\n")
+            sb.append(dayBlock)
         }
         return sb.toString().trim()
     }

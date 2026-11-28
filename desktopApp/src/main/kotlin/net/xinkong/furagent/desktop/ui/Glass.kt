@@ -1,5 +1,6 @@
 package net.xinkong.furagent.desktop.ui
 
+import net.xinkong.furagent.shared.ui.furSpec
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -29,13 +30,24 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
-import net.xinkong.furagent.desktop.ui.theme.Radius
-import net.xinkong.furagent.desktop.ui.theme.Shadow
+import net.xinkong.furagent.desktop.system.openExternalUrl
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.Shadow
+import net.xinkong.furagent.shared.ui.FurUi
+import net.xinkong.furagent.shared.ui.FurDivider
+import net.xinkong.furagent.shared.ui.FurSectionTitle
+import net.xinkong.furagent.shared.ui.furContainerShape
+import net.xinkong.furagent.shared.ui.Spacing
+import net.xinkong.furagent.shared.ui.FurLevel
+import net.xinkong.furagent.shared.ui.LocalReducedMotion
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.shared.ui.SemanticLevel
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.util.ComposeMarkdownRenderer
 import net.xinkong.furagent.shared.util.MarkdownColors
@@ -68,10 +80,12 @@ import java.awt.Point
 @Composable fun AccentSoft() = furColors().accentSoft
 @Composable fun OnAccent() = furColors().onAccent
 
-@Composable fun ToolColor() = furColors().tool
-@Composable fun ResultColor() = furColors().result
-@Composable fun ErrorColor() = furColors().error
-@Composable fun WarningColor() = furColors().warning
+// 语义状态色统一收口到 shared 的 SemanticLevel（保留函数名以免大规模改调用点）。
+// 统一取 ink 变体：fill 直接用于小字 / 图标时对比度不足。
+@Composable fun ToolColor() = SemanticLevel.ink(FurLevel.WARN, furColors().isDark)
+@Composable fun ResultColor() = SemanticLevel.ink(FurLevel.INFO, furColors().isDark)
+@Composable fun ErrorColor() = SemanticLevel.ink(FurLevel.ERROR, furColors().isDark)
+@Composable fun WarningColor() = SemanticLevel.ink(FurLevel.WARN, furColors().isDark)
 
 @Composable fun ShadowColor() = furColors().shadow
 
@@ -94,14 +108,12 @@ fun GlassBackground(content: @Composable BoxScope.() -> Unit) {
     val top = BgGradientTop()
     val bottom = BgGradientBottom()
     val accent = AccentColor()
-    val violet = Color(0xFF7C5CFF)
-    val mint = Color(0xFF3ECFB2)
     val isDark = furColors().isDark
 
-    val a1 = if (isDark) 0.14f else 0.13f
-    val a2 = if (isDark) 0.10f else 0.09f
-    val a3 = if (isDark) 0.075f else 0.065f
-    val a4 = if (isDark) 0.055f else 0.050f
+    // 「简而美」：背景只用同色系双晕，不再叠紫色/薄荷色光斑。
+    // 暗色下压到亮色的一半以下，避免背景抢内容注意力。
+    val a1 = if (isDark) 0.06f else 0.13f
+    val a2 = if (isDark) 0.04f else 0.09f
 
     BoxWithConstraints(
         modifier = Modifier
@@ -157,38 +169,6 @@ fun GlassBackground(content: @Composable BoxScope.() -> Unit) {
 
         Box(
             Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to violet.copy(alpha = a3),
-                            0.40f to violet.copy(alpha = a3 * 0.35f),
-                            1.00f to Color.Transparent
-                        ),
-                        center = Offset(w * 1.05f, -h * 0.05f),
-                        radius = diag * 0.55f
-                    )
-                )
-        )
-
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to mint.copy(alpha = a4),
-                            0.50f to mint.copy(alpha = a4 * 0.25f),
-                            1.00f to Color.Transparent
-                        ),
-                        center = Offset(-w * 0.05f, h * 1.05f),
-                        radius = diag * 0.65f
-                    )
-                )
-        )
-
-        Box(
-            Modifier
                 .fillMaxWidth()
                 .height(220.dp)
                 .align(Alignment.TopCenter)
@@ -209,16 +189,7 @@ fun GlassBackground(content: @Composable BoxScope.() -> Unit) {
 }
 
 @Composable
-fun GlassDragHandle() {
-    Box(
-        modifier = Modifier
-            .padding(vertical = 12.dp)
-            .width(36.dp)
-            .height(4.dp)
-            .clip(RoundedCornerShape(Radius.HAIRLINE))
-            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f))
-    )
-}
+fun GlassDragHandle() = net.xinkong.furagent.shared.ui.GlassDragHandle(RoundedCornerShape(Radius.HAIRLINE))
 
 // 标准卡片 GlassCard / PocoCard
 
@@ -228,8 +199,6 @@ fun GlassDragHandle() {
 //   - 圆角  Radius.MD (16dp)
 //   - 阴影  hover 4dp / 常态 2dp / 按下 0dp
 
-// PocoCard 是历史遗留名（早期来自 Android 端），已改为转发到 GlassCard，
-// 保证两端视觉一致。所有新代码统一写 GlassCard。
 
 @Composable
 fun GlassCard(
@@ -246,7 +215,7 @@ fun GlassCard(
     val effectiveHover = hovered && (onClick != null || hoverable)
     val bg by animateColorAsState(
         targetValue = if (effectiveHover) CardHoverColor() else CardColor(),
-        animationSpec = tween(140),
+        animationSpec = furSpec(Motion.QUICK_MS),
         label = "cardBg"
     )
     val elevation by animateDpAsState(
@@ -255,14 +224,15 @@ fun GlassCard(
             hovered && onClick != null -> Shadow.MD
             else -> Shadow.SM
         },
-        animationSpec = tween(150),
+        animationSpec = furSpec(Motion.QUICK_MS),
         label = "cardElevation"
     )
     val shadowColor = glassShadowColor()
     // 有 hazeSource 时把卡片底色降到半透明，让下面的实时模糊透出来；
     // 没有时（独立窗口 / 降级路径）保持原来的不透明底色。
     val hasHaze = LocalHazeState.current != null
-    val cardBg = if (hasHaze) bg.copy(alpha = 0.78f) else bg
+    // 深色下透出底层彩色光晕会让卡片显灰显花；提高不透明度，仍保留毛玻璃模糊。
+    val cardBg = if (hasHaze) bg.copy(alpha = if (furColors().isDark) 0.92f else 0.78f) else bg
     val blurModifier = Modifier.glassCardBlur()
 
     Box(
@@ -292,10 +262,9 @@ fun GlassCard(
  * 右上角浮层卡片的统一外壳。
  *
  * 用于 ToastHost / TaskFloatingBar / DownloadToast 这类右上角浮层：
- *   - 底色 CardColor()
- *   - 圆角 RoundedCornerShape(Radius.MD)
- *   - 边框 1dp（默认 BorderColor，可自定义）
- *   - 阴影 Shadow.LG
+ *   - 底色 CardColor()（有 hazeSource 时降透明度，透出背景实时模糊）
+ *   - 圆角 Radius.MD(16dp) / 边框 1dp / 阴影 Shadow.LG(8dp) —— 全部走 token
+ *   - 与 GlassCard 共用同一套毛玻璃配方，让浮层与卡片视觉同源
  *
  * 为什么收口 三处曾各写一份 Surface(...) 参数，改一处要动三处。
  */
@@ -305,12 +274,24 @@ fun GlassFloatingCard(
     borderColor: Color = BorderColor(),
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Surface(
-        color = CardColor(),
-        shape = RoundedCornerShape(Radius.MD),
-        border = BorderStroke(1.dp, borderColor),
-        shadowElevation = Shadow.LG,
+    val hasHaze = LocalHazeState.current != null
+    val cardBg = if (hasHaze) {
+        CardColor().copy(alpha = if (furColors().isDark) 0.92f else 0.86f)
+    } else CardColor()
+
+    Box(
         modifier = modifier
+            .shadow(
+                elevation = Shadow.LG,
+                shape = RoundedCornerShape(Radius.MD),
+                clip = false,
+                ambientColor = glassShadowColor(),
+                spotColor = glassShadowColor()
+            )
+            .clip(RoundedCornerShape(Radius.MD))
+            .background(cardBg)
+            .then(Modifier.glassCardBlur())
+            .border(net.xinkong.furagent.shared.ui.FurUi.BorderWidth, borderColor, RoundedCornerShape(Radius.MD))
     ) {
         Column(content = content)
     }
@@ -318,7 +299,11 @@ fun GlassFloatingCard(
 
 @Composable
 fun GlassDivider(modifier: Modifier = Modifier, startIndent: Dp = 0.dp, color: Color = BorderColor()) {
-    Box(Modifier.fillMaxWidth().padding(start = startIndent).height(1.dp).background(color).then(modifier))
+    if (color == BorderColor()) {
+        FurDivider(modifier = modifier, startIndent = startIndent)
+    } else {
+        Box(Modifier.fillMaxWidth().padding(start = startIndent).height(FurUi.DividerThickness).background(color).then(modifier))
+    }
 }
 
 // 通用阴影包装 GlassShadow
@@ -353,17 +338,12 @@ fun GlassShadow(
     }
 }
 
-// 分组标题
-
-@Composable
-fun SectionLabel(text: String, modifier: Modifier = Modifier) {
-    Text(text, modifier.padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
-        fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = AccentColor(), letterSpacing = 0.3.sp)
-}
-
 @Composable
 fun HintText(text: String, modifier: Modifier = Modifier, color: Color = TextMuted()) {
-    Text(text, modifier, fontSize = 11.sp, lineHeight = 16.sp, color = color)
+    Text(
+        text, modifier, fontSize = 11.sp, lineHeight = 16.sp, color = color,
+        maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+    )
 }
 
 // 按钮
@@ -466,31 +446,35 @@ fun IconActionButton(
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
     tint: Color = TextSecondary(),
-    size: Dp = 36.dp
+    size: Dp = 36.dp,
+    enabled: Boolean = true
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
+    val reduced = LocalReducedMotion.current
+    val colorSpec = Motion.timed<Color>(Motion.QUICK_MS, reduced)
+    val scaleSpec = Motion.timed<Float>(Motion.QUICK_MS, reduced)
 
     val bg by animateColorAsState(
         targetValue = when {
-            hovered -> CardHoverColor()
+            enabled && hovered -> CardHoverColor()
             else -> Color.Transparent
         },
-        animationSpec = tween(140),
+        animationSpec = colorSpec,
         label = "iconBtnBg"
     )
     val resolvedTint by animateColorAsState(
         targetValue = when {
-            hovered && (tint == TextSecondary() || tint == TextMuted()) -> AccentColor()
+            enabled && hovered && (tint == TextSecondary() || tint == TextMuted()) -> AccentColor()
             else -> tint
         },
-        animationSpec = tween(140),
+        animationSpec = colorSpec,
         label = "iconBtnTint"
     )
     val iconScale by animateFloatAsState(
-        targetValue = if (pressed) 0.88f else 1f,
-        animationSpec = tween(120),
+        targetValue = if (enabled && pressed) 0.88f else 1f,
+        animationSpec = scaleSpec,
         label = "iconBtnScale"
     )
 
@@ -499,7 +483,7 @@ fun IconActionButton(
             .size(size)
             .clip(RoundedCornerShape(Radius.XS))
             .background(bg)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -580,10 +564,10 @@ fun GlassSwitchRow(
 ) {
     Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 13.sp, color = if (enabled) TextPrimary() else TextMuted())
+            Text(title, fontSize = 13.sp, color = if (enabled) TextPrimary() else TextMuted(), maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
-                Text(subtitle, fontSize = 11.sp, lineHeight = 16.sp, color = TextSecondary())
+                Text(subtitle, fontSize = 11.sp, lineHeight = 16.sp, color = TextSecondary(), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
         }
         Spacer(Modifier.width(12.dp))
@@ -605,8 +589,8 @@ fun GlassChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val bg by animateColorAsState(if (selected) AccentColor() else CardColor(), tween(140), label = "chipBg")
-    val fg by animateColorAsState(if (selected) OnAccent() else TextPrimary(), tween(140), label = "chipFg")
+    val bg by animateColorAsState(if (selected) AccentColor() else CardColor(), furSpec(Motion.QUICK_MS), label = "chipBg")
+    val fg by animateColorAsState(if (selected) OnAccent() else TextPrimary(), furSpec(Motion.QUICK_MS), label = "chipFg")
     Box(
         modifier.clip(RoundedCornerShape(Radius.SM)).background(bg)
             .border(1.dp, if (selected) Color.Transparent else BorderColor(), RoundedCornerShape(Radius.SM))
@@ -627,16 +611,29 @@ fun PageTitleBar(
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().height(64.dp).padding(horizontal = Spacing.PAGE_H),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Column(Modifier.weight(1f)) {
-                Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextPrimary())
+                Text(
+                    title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextPrimary(),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
                 if (subtitle != null) {
                     Spacer(Modifier.height(2.dp))
-                    Text(subtitle, fontSize = 12.sp, color = TextSecondary())
+                    Text(
+                        subtitle, fontSize = 12.sp, color = TextSecondary(),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically, content = actions)
+            Row(
+                Modifier.widthIn(max = 420.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                content = actions
+            )
         }
         GlassDivider(color = BorderSubtle())
     }
@@ -649,7 +646,8 @@ fun SidebarToggleButton(expanded: Boolean, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     Box(
-        Modifier.size(32.dp).clip(RoundedCornerShape(Radius.XS))
+        // 收起态侧栏内容宽 48dp，按钮撑满才能和下方 18dp 导航图标共用同一中心（30dp）。
+        Modifier.size(if (expanded) 32.dp else 48.dp).clip(RoundedCornerShape(Radius.XS))
             .background(if (hovered) CardHoverColor() else Color.Transparent)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
@@ -732,7 +730,7 @@ private fun WindowControlButton(kind: WindowControlKind, onClick: () -> Unit) {
         when (kind) {
             WindowControlKind.MINIMIZE -> Box(Modifier.width(10.dp).height(1.dp).background(fg))
             WindowControlKind.MAXIMIZE -> Box(Modifier.size(9.dp).border(1.dp, fg, RoundedCornerShape(Radius.HAIRLINE)))
-            WindowControlKind.CLOSE -> Icon(Icons.Default.Close, net.xinkong.furagent.shared.i18n.Localization.t("ui.close"), tint = fg, modifier = Modifier.size(14.dp))
+            WindowControlKind.CLOSE -> Icon(Icons.Default.Close, net.xinkong.furagent.shared.i18n.Localization.t("common.close"), tint = fg, modifier = Modifier.size(14.dp))
         }
     }
 }
@@ -750,12 +748,12 @@ fun rememberDialogEnter(): Modifier {
     LaunchedEffect(Unit) { visible = true }
     val scale by animateFloatAsState(
         targetValue = if (visible) 1f else 0.92f,
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        animationSpec = furSpec(Motion.NORMAL_MS),
         label = "dialogEnterScale"
     )
     val alpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        animationSpec = furSpec(Motion.NORMAL_MS),
         label = "dialogEnterAlpha"
     )
     return Modifier.graphicsLayer {
@@ -768,10 +766,29 @@ fun rememberDialogEnter(): Modifier {
 @Composable
 fun GlassDialog(
     title: String, onDismiss: () -> Unit, width: Dp = 480.dp,
-    dismissOnOutside: Boolean = true,
+    /**
+     * 默认禁止点击遮罩关闭：设置/编辑类弹窗里用户可能已填了数据，误点外部会丢失。
+     * 关闭路径由调用方在 actions 里提供明确的取消按钮。纯展示弹窗可显式传 true。
+     */
+    dismissOnOutside: Boolean = false,
+    /** true = 在主内容区打开一个常规编辑页（侧栏保留、Esc/返回可退出）。 */
+    fullScreen: Boolean = false,
     content: @Composable ColumnScope.() -> Unit, actions: @Composable RowScope.() -> Unit
 ) {
     val enter = rememberDialogEnter()
+
+    if (fullScreen) {
+        // 编辑页现在是真实页面分支：底层页面会被替换掉，不能靠 dispose 清注册，
+        // 否则页面一换就把刚打开的编辑页清掉。关闭统一走 bus.close() → 包装后的 onClose。
+        val currentDismiss by rememberUpdatedState(onDismiss)
+        val close: () -> Unit = remember {
+            { EditorPageBus.closeWith { currentDismiss() } }
+        }
+        LaunchedEffect(Unit) {
+            EditorPageBus.open(EditorPageBus.Page(title, close, content, actions))
+        }
+        return
+    }
 
     AlertDialog(
         onDismissRequest = { if (dismissOnOutside) onDismiss() },
@@ -787,14 +804,17 @@ fun GlassDialog(
             // 桌面端 Compose 没有 LocalConfiguration（那是 Android 专属 API），
             // 用固定 600dp 上限：1080p / 1440p 都能容纳，不会溢出；
             // AlertDialog 自身还有平台最大宽度限制，双保险。
-            Box(
+            ScrollableColumn(
                 Modifier
                     .width(width)
                     .heightIn(max = 600.dp)
-                    .verticalScroll(rememberScrollState())
                     .then(enter)
             ) {
-                Column(content = content)
+                // 弹窗是独立 DialogWindow，采样不到主窗口的 hazeSource。
+                // 覆盖为 null 让内部 GlassCard 降级为纯色卡片，避免截图里那种半透明漏底/模糊斑块。
+                androidx.compose.runtime.CompositionLocalProvider(LocalHazeState provides null) {
+                    Column(content = content)
+                }
             }
         },
         confirmButton = {
@@ -805,8 +825,8 @@ fun GlassDialog(
 
 @Composable
 fun ConfirmDialog(
-    title: String, message: String, confirmText: String = net.xinkong.furagent.shared.i18n.Localization.t("ui.ok"),
-    dismissText: String = net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), danger: Boolean = false,
+    title: String, message: String, confirmText: String = net.xinkong.furagent.shared.i18n.Localization.t("common.confirm"),
+    dismissText: String = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"), danger: Boolean = false,
     extraContent: @Composable ColumnScope.() -> Unit = {},
     onConfirm: () -> Unit, onDismiss: () -> Unit
 ) {
@@ -837,32 +857,6 @@ fun ConfirmDialog(
 }
 
 @Composable
-fun InfoDialog(title: String, message: String, onDismiss: () -> Unit) {
-    val enter = rememberDialogEnter()
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = CardColor(), titleContentColor = TextPrimary(), textContentColor = TextSecondary(),
-        shape = RoundedCornerShape(Radius.MD),
-        title = {
-            Box(enter) {
-                Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            }
-        },
-        text = {
-            Box(enter) {
-                Text(message, fontSize = 13.sp, lineHeight = 20.sp, fontFamily = FontFamily.Monospace)
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.got_it_2"), color = AccentColor(), fontWeight = FontWeight.SemiBold)
-            }
-        }
-    )
-}
-
-@Composable
 fun LoadingBox(modifier: Modifier = Modifier, text: String = "") {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = AccentColor())
@@ -879,7 +873,7 @@ fun MarkdownText(
     text: String, color: Color, modifier: Modifier = Modifier,
     fontSize: androidx.compose.ui.unit.TextUnit = 14.sp,
     lineHeight: androidx.compose.ui.unit.TextUnit = 15.sp * 1.4f,
-    onLinkClick: ((String) -> Unit)? = null,
+    onLinkClick: ((String) -> Unit)? = { openExternalUrl(it) },
     maxLines: Int = Int.MAX_VALUE,
     plainText: Boolean = false,
     onCopyCode: ((String) -> Unit)? = null
@@ -902,7 +896,8 @@ fun MarkdownText(
             text = text,
             colors = streamColors,
             modifier = modifier,
-            maxLines = maxLines
+            maxLines = maxLines,
+            onLinkClick = onLinkClick
         )
     } else {
         // 富文本：组件化渲染

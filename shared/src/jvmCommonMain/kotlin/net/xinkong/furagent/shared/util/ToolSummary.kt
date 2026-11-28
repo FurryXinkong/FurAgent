@@ -37,6 +37,18 @@ private fun pickArgSummary(obj: JSONObject): String {
 
 private fun clipSummary(s: String) = if (s.length > 80) s.take(79) + "…" else s
 
+/**
+ * 解析参数 JSON，返回给人看的主参数摘要（例如 {"name":"document"} → document）。
+ * 不暴露裸 JSON；与 [toolCallLabel] 共用同一套 key 优先级。
+ */
+fun toolArgsSummary(argsJson: String): String {
+    if (argsJson.isBlank()) return ""
+    return runCatching { JSONObject(argsJson) }
+        .getOrNull()
+        ?.let { pickArgSummary(it) }
+        ?: ""
+}
+
 /** tool_result 输出行数，用于「输出 N 行」摘要。 */
 fun toolResultLineCount(content: String): Int =
     content.lineSequence().count { it.isNotBlank() }.coerceAtLeast(

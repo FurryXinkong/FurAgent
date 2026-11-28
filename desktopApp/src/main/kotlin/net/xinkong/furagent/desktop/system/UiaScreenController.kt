@@ -65,6 +65,9 @@ object UiaScreenController : ScreenController {
     @Volatile private var psStderrJob: Job? = null
     @Volatile private var psWatchdogJob: Job? = null
 
+    /** 当前目标窗口。null = 跟随前台窗口（默认行为）。 */
+    @Volatile private var activeTarget: WindowTarget? = null
+
     /** 每行响应入队；每发一条命令，等一个响应 */
     private val psResponseQueue = LinkedBlockingQueue<String>(32)
 
@@ -99,7 +102,7 @@ object UiaScreenController : ScreenController {
                 DesktopLogger.info("UIA", "脚本已就绪：${target.absolutePath}")
                 return target
             } catch (e: Exception) {
-                initError = "准备脚本异常：${e.javaClass.simpleName}: ${e.message}"
+                initError = "准备脚本异常：${e.describe}"
                 DesktopLogger.error("UIA", initError!!)
                 return null
             }
@@ -107,7 +110,7 @@ object UiaScreenController : ScreenController {
     }
 
     private fun isWindows(): Boolean =
-        System.getProperty("os.name").lowercase().contains("win")
+        DesktopPlatform.isWindows
 
     // 常驻进程生命周期
 
@@ -148,7 +151,7 @@ object UiaScreenController : ScreenController {
             } catch (e: Exception) {
                 DesktopLogger.error(
                     "UIA",
-                    "启动常驻 PowerShell 失败：${e.javaClass.simpleName}: ${e.message}"
+                    "启动常驻 PowerShell 失败：${e.describe}"
                 )
                 psProcess = null
                 psWriter = null
@@ -167,7 +170,9 @@ object UiaScreenController : ScreenController {
             try {
                 val reader: BufferedReader = p.inputStream.bufferedReader(Charsets.UTF_8)
                 while (true) {
-                    val line = reader.readLine() ?: break
+                    val line = withContext(Dispatchers.IO) {
+                        reader.readLine()
+                    } ?: break
                     if (line.isBlank()) continue
                     // 队列满时丢弃最旧一条（极端情况），保证新响应能进来
                     if (!psResponseQueue.offer(line)) {
@@ -176,7 +181,7 @@ object UiaScreenController : ScreenController {
                     }
                 }
             } catch (e: Exception) {
-                DesktopLogger.warn("UIA", "读 stdout 异常：${e.javaClass.simpleName}: ${e.message}")
+                DesktopLogger.warn("UIA", "读 stdout 异常：${e.describe}")
             }
             onProcessGone(p)
         }
@@ -199,7 +204,9 @@ object UiaScreenController : ScreenController {
         psWatchdogJob?.cancel()
         psWatchdogJob = psScope.launch {
             try {
-                val code = p.waitFor()
+                val code = withContext(Dispatchers.IO) {
+                    p.waitFor()
+                }
                 DesktopLogger.info("UIA", "常驻 PowerShell 退出，code=$code")
             } catch (_: Exception) { }
             onProcessGone(p)
@@ -233,6 +240,19 @@ object UiaScreenController : ScreenController {
                 val writer = psWriter ?: return@withLock null
                 val p = psProcess ?: return@withLock null
 
+                // 把目标窗口条件注入每条命令，脚本侧 Get-TargetRoot 据此定位。
+                activeTarget?.let { t ->
+                    if (!t.isEmpty) {
+                        cmd.put("target", JSONObject().apply {
+                            if (t.hwnd.isNotBlank()) put("hwnd", t.hwnd)
+                            if (t.pid > 0) put("pid", t.pid)
+                            if (t.title.isNotBlank()) put("title", t.title)
+                            if (t.titleExact) put("titleExact", true)
+                            if (t.className.isNotBlank()) put("className", t.className)
+                        })
+                    }
+                }
+
                 // 清空历史残留（极端情况下上一次超时没读完）
                 psResponseQueue.clear()
 
@@ -243,7 +263,7 @@ object UiaScreenController : ScreenController {
                 } catch (e: Exception) {
                     DesktopLogger.error(
                         "UIA",
-                        "写 stdin 失败：${e.javaClass.simpleName}: ${e.message}，重启常驻进程"
+                        "写 stdin 失败：${e.describe}，重启常驻进程"
                     )
                     killProcess(p)
                     return@withLock null
@@ -310,6 +330,55 @@ object UiaScreenController : ScreenController {
 
     // ScreenController 实现
 
+    override suspend fun listWindows(): List<WindowInfo> {
+        val resp = sendCommand(JSONObject().apply { put("op", "windows") }, PROBE_TIMEOUT_SEC)
+            ?: return emptyList()
+        if (!resp.optBoolean("ok", false)) return emptyList()
+        val arr = resp.optJSONArray("windows") ?: return emptyList()
+        val out = ArrayList<WindowInfo>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val b = o.optJSONArray("bounds")
+            out.add(WindowInfo(
+                hwnd = o.optString("hwnd", ""),
+                title = o.optString("title", ""),
+                className = o.optString("className", ""),
+                pid = o.optInt("pid", 0),
+                processName = o.optString("processName", ""),
+                visible = o.optBoolean("visible", true),
+            ))
+            // bounds 暂不进 WindowInfo（保持模型精简），需要时可从脚本再取。
+            @Suppress("UNUSED_VARIABLE") val ignoredBounds = b
+        }
+        return out
+    }
+
+    override suspend fun selectTarget(target: WindowTarget?): ActionResult {
+        val previous = activeTarget
+        val cmd = JSONObject().apply { put("op", "target") }
+        if (target == null || target.isEmpty) {
+            activeTarget = null
+        } else {
+            activeTarget = target
+            cmd.put("target", JSONObject().apply {
+                if (target.hwnd.isNotBlank()) put("hwnd", target.hwnd)
+                if (target.pid > 0) put("pid", target.pid)
+                if (target.title.isNotBlank()) put("title", target.title)
+                if (target.titleExact) put("titleExact", true)
+                if (target.className.isNotBlank()) put("className", target.className)
+            })
+        }
+        // 脚本侧校验窗口是否存在；失败则回滚本地状态。
+        val resp = sendCommand(cmd, COMMAND_TIMEOUT_SEC)
+            ?: return ActionResult.fail("PowerShell call failed while selecting target")
+        return if (resp.optBoolean("ok", false)) {
+            ActionResult.ok(resp.optString("message", "target set"))
+        } else {
+            activeTarget = previous
+            ActionResult.fail(resp.optString("error", "target not found"))
+        }
+    }
+
     override fun isAvailable(): Boolean {
         if (!isWindows()) return false
         availabilityCache?.let { return it }
@@ -348,7 +417,7 @@ object UiaScreenController : ScreenController {
                 if (e is CancellationException) {
                     ensureActive()
                 }
-                lastAvailabilityError = "${e.javaClass.simpleName}: ${e.message}"
+                lastAvailabilityError = "${e.describe}"
                 false
             }
         }

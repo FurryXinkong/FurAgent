@@ -24,6 +24,26 @@ import java.util.*
 object SessionCodec {
 
     /**
+     * 单会话导入的格式判定（双端唯一真相源）。
+     *
+     * 优先看内容：以 { 或 [ 开头视为 JSON；否则视为 Markdown。
+     * 扩展名只作参考——桌面文件对话框给的 .md 内容可能是 JSON，
+     * content:// URI 的 lastPathSegment 更是常无后缀。以前桌面只看扩展名、
+     * 手机看内容，同一文件两端结果不同，故统一到这里。
+     */
+    fun detectImportFormat(text: String, extension: String = ""): ImportFormat {
+        val looksJson = text.trimStart().let { it.startsWith("{") || it.startsWith("[") }
+        // 显式 .md 且内容不像 JSON → Markdown；否则按内容判断。
+        return when {
+            looksJson -> ImportFormat.JSON
+            extension.equals("md", ignoreCase = true) -> ImportFormat.MARKDOWN
+            else -> ImportFormat.MARKDOWN
+        }
+    }
+
+    enum class ImportFormat { JSON, MARKDOWN }
+
+    /**
      * 从消息列表生成会话标题。
      * 取第一条 user 的 text 消息，最多 20 字。
      */
@@ -58,7 +78,9 @@ object SessionCodec {
             // titleLocked（否则 persist 自动标题会覆盖「（副本）」后缀）。
             parentId = null,
             systemPrompt = src.systemPrompt,
-            titleLocked = if (src.titleLocked == true) true else null
+            titleLocked = if (src.titleLocked == true) true else null,
+            // 副本留在同一分组：上下文环境与原件一致
+            groupId = src.groupId
         )
     }
 
@@ -124,7 +146,9 @@ object SessionCodec {
                 imagePaths = imagePaths,
                 durationMs = m.optLong("durationMs", 0L),
                 reasoning = m.optString("reasoning", ""),
-                parallelGroup = m.optString("parallelGroup", "")
+                parallelGroup = m.optString("parallelGroup", ""),
+                branchKey = m.optString("branchKey", ""),
+                branchIndex = m.optInt("branchIndex", 0)
             )
         } catch (_: Exception) {
             null
@@ -151,6 +175,7 @@ object SessionCodec {
         if (m.durationMs > 0) put("durationMs", m.durationMs)
         if (m.reasoning.isNotBlank()) put("reasoning", m.reasoning)
         if (m.parallelGroup.isNotBlank()) put("parallelGroup", m.parallelGroup)
+        if (m.branchKey.isNotBlank()) { put("branchKey", m.branchKey); put("branchIndex", m.branchIndex) }
         if (m.imagePaths.isNotEmpty()) {
             put("imagePaths", JSONArray().apply {
                 m.imagePaths.forEach { p -> put(p) }
@@ -180,6 +205,7 @@ object SessionCodec {
         if (m.durationMs > 0) put("durationMs", m.durationMs)
         if (m.reasoning.isNotBlank()) put("reasoning", m.reasoning)
         if (m.parallelGroup.isNotBlank()) put("parallelGroup", m.parallelGroup)
+        if (m.branchKey.isNotBlank()) { put("branchKey", m.branchKey); put("branchIndex", m.branchIndex) }
         if (m.imagePaths.isNotEmpty()) {
             put("imagePaths", JSONArray().apply {
                 m.imagePaths.forEach { p -> put(p) }
@@ -229,8 +255,15 @@ object SessionCodec {
         } catch (_: Exception) { null }
     }
 
+    /** 每条消息的时间标记；时间戳缺失时留空，保持旧会话导出的可读性。 */
+    private fun stampOf(ms: Long): String =
+        if (ms > 0) "（${DateFormats.formatDateTime(ms)}）" else ""
+
     /**
      * 会话 → Markdown 文本。
+     *
+     * 每条消息都带自己的发送时间（不是只有文件头的导出时间），这样导出的会话
+     * 才能看出哪句话是什么时候说的；导入时也会把时间还原到消息上。
      *
      * Android 端 tool_result 不显示耗时（showDuration=false），
      * 桌面端显示（showDuration=true）。这是两端既有的行为差异，不做对齐。
@@ -257,7 +290,7 @@ object SessionCodec {
             when (m.type) {
                 "text" -> {
                     val r = if (m.role == "user") "用户" else "AI"
-                    sb.append("**$r：**\n\n${m.content}\n\n")
+                    sb.append("**$r${stampOf(m.timestamp)}：**\n\n${m.content}\n\n")
                     m.imagePaths.forEach { p ->
                         val embedded = tryEmbedImageAsDataUrl(p, maxImageBytes, encodeBase64)
                         if (embedded != null) {
@@ -267,13 +300,13 @@ object SessionCodec {
                         }
                     }
                 }
-                "tool_call" -> sb.append("> 工具调用：\n> ")
+                "tool_call" -> sb.append("> 工具调用${stampOf(m.timestamp)}：\n> ")
                     .append(m.content.replace("\n", "\n> ")).append("\n\n")
                 "tool_result" -> {
                     if (showDuration && m.durationMs > 0) {
-                        sb.append("> 工具返回（耗时 ${m.durationMs}ms）：\n> ")
+                        sb.append("> 工具返回（${DateFormats.formatDateTime(m.timestamp)}，耗时 ${m.durationMs}ms）：\n> ")
                     } else {
-                        sb.append("> 工具返回：\n> ")
+                        sb.append("> 工具返回${stampOf(m.timestamp)}：\n> ")
                     }
                     sb.append(m.content.replace("\n", "\n> ")).append("\n\n")
                 }
@@ -291,17 +324,27 @@ object SessionCodec {
      *   # 标题
      *   导出时间：...
      *   ---
-     *   **用户：** 内容
-     *   **AI：** 内容
-     *   > 工具调用：...
-     *   > 工具返回：...
+     *   **用户（yyyy-MM-dd HH:mm:ss）：**
+     *   内容
+     *   **AI（yyyy-MM-dd HH:mm:ss）：**
+     *   内容
+     *   > 工具调用（yyyy-MM-dd HH:mm:ss）：...
+     *   > 工具返回（yyyy-MM-dd HH:mm:ss，耗时 Nms）：...
      *
-     * 注意：md 是有损格式，id / timestamp / 图片会丢失，导入时重新生成。
+     * 旧格式（表头没有时间）仍然可导入，消息时间退回导入时刻；id 与图片仍是有损的。
      *
      * @param text Markdown 文本
      * @param fallbackTitle 没有 `# 标题` 时的回退标题（一般传文件名）
      * @return (title, messages)；解析失败或消息为空时返回 null
      */
+    private val MD_TEXT_HEADER = Regex("""^\*\*(用户|AI)(?:（([^）]+)）)?：\*\*$""")
+    private val MD_TOOL_CALL_HEADER = Regex(""">\s*工具调用(?:（([^）]+)）)?：""")
+    private val MD_TOOL_RESULT_HEADER = Regex(""">\s*工具返回(?:（([^）]+)）)?：""")
+    private val MD_TIME = Regex("""\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}""")
+
+    private fun timeOf(part: String): Long? =
+        MD_TIME.find(part)?.value?.let { DateFormats.parseDateTime(it) }?.takeIf { it > 0 }
+
     fun parseMarkdownSession(text: String, fallbackTitle: String): Pair<String, List<ChatMessage>>? {
         return try {
             val lines = text.split("\n")
@@ -327,6 +370,7 @@ object SessionCodec {
             val sb = StringBuilder()
             var curRole: String? = null   // user / assistant
             var curType = "text"          // text / tool_call / tool_result
+            var curTimestamp: Long? = null // 表头带时间时还原原值，否则退回导入时刻
 
             fun flush() {
                 val body = sb.toString().trim('\n', ' ', '\t')
@@ -339,7 +383,7 @@ object SessionCodec {
                         role = role,
                         content = body,
                         type = curType,
-                        timestamp = now + msgs.size
+                        timestamp = curTimestamp ?: (now + msgs.size)
                     )
                 )
             }
@@ -347,11 +391,24 @@ object SessionCodec {
             while (i < lines.size) {
                 val raw = lines[i]
                 val t = raw.trim()
+                val textHeader = MD_TEXT_HEADER.matchEntire(t)
+                val callHeader = MD_TOOL_CALL_HEADER.matchEntire(t)
+                val resultHeader = MD_TOOL_RESULT_HEADER.matchEntire(t)
                 when {
-                    t == "**用户：**" -> { flush(); curRole = "user"; curType = "text" }
-                    t == "**AI：**" -> { flush(); curRole = "assistant"; curType = "text" }
-                    t == "> 工具调用：" -> { flush(); curRole = "assistant"; curType = "tool_call" }
-                    t.startsWith("> 工具返回") -> { flush(); curRole = "assistant"; curType = "tool_result" }
+                    textHeader != null -> {
+                        flush()
+                        curRole = if (textHeader.groupValues[1] == "用户") "user" else "assistant"
+                        curType = "text"
+                        curTimestamp = timeOf(textHeader.groupValues[2])
+                    }
+                    callHeader != null -> {
+                        flush(); curRole = "assistant"; curType = "tool_call"
+                        curTimestamp = timeOf(callHeader.groupValues[1])
+                    }
+                    resultHeader != null -> {
+                        flush(); curRole = "assistant"; curType = "tool_result"
+                        curTimestamp = timeOf(resultHeader.groupValues[1])
+                    }
                     t.startsWith("> ") -> sb.append(t.removePrefix("> ")).append('\n')
                     t == ">" -> sb.append('\n')
                     else -> sb.append(raw).append('\n')

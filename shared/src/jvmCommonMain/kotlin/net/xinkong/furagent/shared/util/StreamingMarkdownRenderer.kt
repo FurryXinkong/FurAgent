@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
@@ -29,7 +30,8 @@ fun StreamingMarkdownRenderer(
     colors: MarkdownColors,
     modifier: Modifier = Modifier,
     maxLines: Int = Int.MAX_VALUE,
-    onCopyCode: ((String) -> Unit)? = null
+    onCopyCode: ((String) -> Unit)? = null,
+    onLinkClick: ((String) -> Unit)? = null
 ) {
     val incremental = remember { IncrementalMarkdown() }
     val split = remember(text) { incremental.split(text) }
@@ -40,7 +42,7 @@ fun StreamingMarkdownRenderer(
     Column(modifier = modifier) {
         blocks.forEachIndexed { index, block ->
             androidx.compose.runtime.key(index, block) {
-                RenderBlock(block, colors, maxLines, null, null, null, onCopyCode)
+                RenderBlock(block, colors, maxLines, onLinkClick, null, null, onCopyCode)
             }
             if (index < blocks.size - 1 || split.tail.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
@@ -61,11 +63,14 @@ fun StreamingMarkdownRenderer(
                     styled, colors.textColor
                 )
             }
+            val tailLayout = remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
             Text(
                 text = tailText,
                 style = TextStyle(color = colors.textColor, fontSize = 15.sp, lineHeight = 21.sp),
                 maxLines = maxLines,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.inlineCodeBackground(tailText, { tailLayout.value }, colors.codeBg),
+                onTextLayout = { tailLayout.value = it }
             )
         }
     }

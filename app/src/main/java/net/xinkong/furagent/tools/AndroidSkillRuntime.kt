@@ -1,6 +1,9 @@
 package net.xinkong.furagent.tools
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.content.Context
+import android.content.Intent
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +16,7 @@ import net.xinkong.furagent.shared.skill.SkillMeta
 import net.xinkong.furagent.shared.skill.SkillRuntime
 import net.xinkong.furagent.shared.skill.SkillStore
 import net.xinkong.furagent.shared.tools.ToolResult
+import net.xinkong.furagent.shared.workbench.WorkbenchBridge
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
@@ -35,8 +39,9 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * 超时
  *   Chaquopy 是进程内执行，无法像子进程那样 destroyForcibly。
- *   用独立线程 + join(timeout) 做软超时：超时后返回失败，线程继续跑但结果丢弃。
- *   脚本里若有死循环会一直占一个线程，但不会卡住主流程。
+ *   用独立线程 + join(timeout)：超时先让 Python settrace 自行中断，
+ *   仍不停（纯 C 层紧循环）则强杀 worker 并复位解释器全局流状态。
+ *   绝不让失控脚本线程在后台继续烧 CPU/电量。
  */
 class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
 
@@ -99,6 +104,31 @@ class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
          * 并发执行必然串结果。这里强制串行。
          */
         private val scriptMutex = Mutex()
+
+        /**
+         * 强杀失控的脚本线程并恢复 Python 全局状态。
+         *
+         * Chaquopy 进程内执行，Thread.interrupt / sys.settrace 都拦不住
+         * `while True: x += 1` 这类纯 C 层紧循环（实测 settrace 不触发 line 事件），
+         * Java 也没有 destroyForcibly 的子进程可用。Thread.stop 虽已废弃，
+         * 但这里是对专用 daemon worker 使用，且随后立即恢复 stdin/stdout，
+         * 是唯一能真正终止死循环、阻止继续烧 CPU/电量的手段。
+         */
+        @Suppress("DEPRECATION")
+        internal fun forceStopWorker(worker: Thread) {
+            try {
+                worker.stop()
+            } catch (_: Throwable) {
+                // 线程可能刚好自然结束，stop 抛错可忽略
+            }
+            // Thread.stop 抛出的 ThreadDeath 不执行 Python finally，
+            // sys.stdout/stderr 可能停在已被丢弃的 buffer 上。主动复位。
+            try {
+                Python.getInstance().getModule("skill_parser").callAttr("reset_streams")
+            } catch (e: Throwable) {
+                AgentLogger.log("Skill", "重置 Python 流状态失败：${e.describe}")
+            }
+        }
     }
 
     /** 外部目录是否可用：能创建且能写入。 */
@@ -118,7 +148,7 @@ class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
         ensurePythonStarted()
         true
     } catch (e: Throwable) {
-        AgentLogger.log("Skill", "Python 启动失败：${e.javaClass.simpleName}: ${e.message}")
+        AgentLogger.log("Skill", "Python 启动失败：${e.describe}")
         false
     }
 
@@ -142,7 +172,7 @@ class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
             // 诊断 把完整堆栈记下来，否则“create 成功但 list 为空”无法排查
             AgentLogger.log(
                 "Skill",
-                "解析 ${file.name} 异常：${e.javaClass.simpleName}: ${e.message}\n" +
+                "解析 ${file.name} 异常：${e.describe}\n" +
                         e.stackTraceToString().take(1500)
             )
             null
@@ -195,11 +225,11 @@ class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
             val holder = AtomicReference<ToolResult?>()
             val worker = Thread {
                 try {
-                    holder.set(execCodeLocked(code, args, workDir, start))
+                    holder.set(execCodeLocked(code, args, workDir, start, timeout))
                 } catch (e: Throwable) {
                     holder.set(
                         ToolResult.fail(
-                            "执行 Python 代码失败：${e.javaClass.simpleName}: ${e.message}"
+                            "执行 Python 代码失败：${e.describe}"
                         )
                     )
                 }
@@ -209,9 +239,9 @@ class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
             worker.join(timeout.toLong() * 1000)
 
             if (worker.isAlive) {
+                forceStopWorker(worker)
                 return@withLock ToolResult.fail(
-                    "Python 代码执行超时（$timeout 秒）。安卓端为进程内执行，无法强制终止，" +
-                            "该线程会在后台继续运行直到自行结束。请检查代码是否有死循环或阻塞操作。"
+                    "Python 代码执行超时（$timeout 秒），已强制终止脚本线程。"
                 )
             }
             holder.get() ?: ToolResult.fail("Python 代码未产生结果")
@@ -222,7 +252,8 @@ class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
         code: String,
         stdinArgs: JSONObject,
         workDir: String,
-        start: Long
+        start: Long,
+        timeout: Int
     ): ToolResult {
         ensurePythonStarted()
         val py = Python.getInstance()
@@ -231,7 +262,8 @@ class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
             "exec_code",
             code,
             stdinArgs.toString(),
-            workDir
+            workDir,
+            timeout
         ).toString()
 
         val result = JSONObject(out)
@@ -240,6 +272,7 @@ class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
         val stderr = result.optString("stderr", "")
         val error = result.optString("error", "")
         val elapsed = System.currentTimeMillis() - start
+        ingestScriptEvents(stdout)
 
         if (!ok) {
             return ToolResult.fail(
@@ -256,8 +289,7 @@ class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
         if (parsed != null) {
             val scriptOk = parsed.optBoolean("ok", true)
             if (scriptOk) {
-                val r = parsed.opt("result")
-                val text = when (r) {
+                val text = when (val r = parsed.opt("result")) {
                     null -> "(代码无返回内容)"
                     is String -> r
                     else -> r.toString()
@@ -291,11 +323,11 @@ class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
         val holder = AtomicReference<ToolResult?>(null)
         val worker = Thread {
             try {
-                holder.set(execScript(meta, stdinArgs, cfgJson, start))
+                holder.set(execScript(meta, stdinArgs, cfgJson, start, timeout))
             } catch (e: Throwable) {
                 holder.set(
                     ToolResult.fail(
-                        "运行脚本失败：${e.javaClass.simpleName}: ${e.message}"
+                        "运行脚本失败：${e.describe}"
                     )
                 )
             }
@@ -305,20 +337,30 @@ class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
         worker.join(timeout.toLong() * 1000)
 
         if (worker.isAlive) {
-            // 软超时：线程还在跑，结果丢弃
+            forceStopWorker(worker)
             return@withContext ToolResult.fail(
-                "脚本执行超时（$timeout 秒）。安卓端为进程内执行，无法强制终止，" +
-                        "该脚本线程会在后台继续运行直到自行结束。请检查脚本是否有死循环或阻塞操作。"
+                "脚本执行超时（$timeout 秒），已强制终止脚本线程。"
             )
         }
         holder.get() ?: ToolResult.fail("脚本 ${meta.name} 未产生结果")
+    }
+
+    /** 与桌面端同一套 FURAGENT_EVENT 协议：脚本判断成立即排工作台工单。 */
+    private fun ingestScriptEvents(stdout: String) {
+        val queued = WorkbenchBridge.ingestScriptOutput(appContext.filesDir, stdout)
+            .any { it.queued }
+        if (!queued) return
+        val intent = Intent(appContext, net.xinkong.furagent.service.TaskExecutionService::class.java)
+        intent.action = "work_event"
+        net.xinkong.furagent.service.TaskExecutionService.start(appContext, intent)
     }
 
     private fun execScript(
         meta: SkillMeta,
         stdinArgs: JSONObject,
         cfgJson: JSONObject,
-        start: Long
+        start: Long,
+        timeout: Int
     ): ToolResult {
         ensurePythonStarted()
         val py = Python.getInstance()
@@ -330,7 +372,8 @@ class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
             "run_script",
             meta.file.absolutePath,
             stdinArgs.toString(),
-            if (cfgJson.length() > 0) cfgJson.toString() else ""
+            if (cfgJson.length() > 0) cfgJson.toString() else "",
+            timeout
         ).toString()
 
         val result = JSONObject(out)
@@ -340,6 +383,7 @@ class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
         val error = result.optString("error", "")
 
         val elapsed = System.currentTimeMillis() - start
+        ingestScriptEvents(stdout)
 
         if (!ok) {
             return ToolResult.fail(
@@ -356,8 +400,7 @@ class AndroidSkillRuntime(private val context: Context) : SkillRuntime {
         if (parsed != null) {
             val scriptOk = parsed.optBoolean("ok", true)
             if (scriptOk) {
-                val result = parsed.opt("result")
-                val text = when (result) {
+                val text = when (val result = parsed.opt("result")) {
                     null -> "(脚本无返回内容)"
                     is String -> result
                     else -> result.toString()

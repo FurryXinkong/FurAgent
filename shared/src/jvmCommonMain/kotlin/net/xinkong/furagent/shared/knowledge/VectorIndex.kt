@@ -151,9 +151,9 @@ object VectorIndex {
         }
 
         val wanted = LinkedHashMap<String, Pair<Int, String>>(chunks.size * 2)
-        for (c in chunks) {
-            val body = (c.title + "\n" + c.text)
-            wanted[c.id] = body.hashCode() to body
+        for ((id, _, title, text) in chunks) {
+            val body = (title + "\n" + text)
+            wanted[id] = body.hashCode() to body
         }
         // 剔除源数据已消失的块（资料被删、日记被改短）
         val pruned = store.items.filterKeys { it in wanted }

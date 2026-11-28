@@ -4,9 +4,9 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import net.xinkong.furagent.desktop.data.McpServerConfig
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.shared.tools.ToolResult
+import net.xinkong.furagent.shared.util.McpServerConfig
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -43,7 +43,11 @@ import kotlin.time.Duration.Companion.milliseconds
  *   - Accept 头缺少 text/event-stream
  *   - SSE 解析只取第一个 data: 行，多行 data / 跨 chunk JSON 全部失败
  */
-class McpClient(val config: McpServerConfig) {
+class McpClient(
+    val config: McpServerConfig,
+    /** Per-request timeout. The browser-extension bridge cold-starts Chrome, so it passes a larger value. */
+    private val requestTimeoutMs: Long = 30_000L
+) {
 
     sealed class State {
         object Disconnected : State()
@@ -384,7 +388,7 @@ class McpClient(val config: McpServerConfig) {
     // 调用工具
     suspend fun callTool(toolName: String, args: JSONObject): ToolResult {
         if (_state.value != State.Ready) {
-            return ToolResult.fail("MCP [${config.name}] 未就绪")
+            return ToolResult.fail("MCP [${config.name}] not ready")
         }
         return try {
             val params = JSONObject().apply {
@@ -393,9 +397,9 @@ class McpClient(val config: McpServerConfig) {
             }
             val resp = sendRequest("tools/call", params)
             resp.optJSONObject("error")?.let { err ->
-                return ToolResult.fail("MCP 错误：${err.optString("message", "unknown")}")
+                return ToolResult.fail("MCP error: ${err.optString("message", "unknown")}")
             }
-            val result = resp.optJSONObject("result") ?: return ToolResult.ok("(空结果)")
+            val result = resp.optJSONObject("result") ?: return ToolResult.ok("(empty result)")
             val isError = result.optBoolean("isError", false)
             val contentArr = result.optJSONArray("content") ?: JSONArray()
             val sb = StringBuilder()
@@ -421,12 +425,22 @@ class McpClient(val config: McpServerConfig) {
 
     // JSON-RPC 发送
     private suspend fun sendRequest(method: String, params: JSONObject?): JSONObject {
-        return when (config.transport) {
+        val resp = when (config.transport) {
             "stdio" -> sendStdioRequest(method, params)
             "http" -> sendHttpRequest(method, params)
             "sse" -> sendSseRequest(method, params)
-            else -> throw RuntimeException("不支持的传输类型")
+            else -> throw RuntimeException("Unsupported transport: ${config.transport}")
         }
+        // A JSON-RPC error response is not a tool result. Keep the numeric code so the
+        // agent can distinguish "method not found" from "invalid params", and abort a
+        // failed initialize handshake instead of advertising a broken server as Ready.
+        val err = resp.optJSONObject("error")
+        if (err != null) {
+            val code = err.optInt("code", 0)
+            val message = err.optString("message", "unknown error")
+            throw RuntimeException("MCP JSON-RPC error $code: $message")
+        }
+        return resp
     }
 
     private fun sendNotification(method: String, params: JSONObject?) {
@@ -468,7 +482,9 @@ class McpClient(val config: McpServerConfig) {
                     val resp = call.execute()
                     if (cont.isActive) cont.resume(resp) else resp.close()
                 } catch (e: Exception) {
-                    if (cont.isActive) cont.resumeWithException(e)
+                    // call.cancel() 会让 execute() 抛 IOException；此时 cont 可能已被取消。
+                    // 无条件尝试恢复，避免异常被静默吞掉、排障时看不到根因。
+                    if (cont.isActive) cont.resumeWithException(e) else cont.cancel(e)
                 }
             }
         }
@@ -528,7 +544,7 @@ class McpClient(val config: McpServerConfig) {
         }
 
         return try {
-            withTimeoutOrNull(30_000L.milliseconds) { deferred.await() }
+            withTimeoutOrNull(requestTimeoutMs.milliseconds) { deferred.await() }
                 ?: throw RuntimeException("请求超时：$method")
         } catch (e: CancellationException) {
             notifyCancelled(id, method)

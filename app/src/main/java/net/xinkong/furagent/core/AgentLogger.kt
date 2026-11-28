@@ -32,7 +32,6 @@ object AgentLogger {
 
     private const val MAX_LOG_ENTRIES = 500
     private const val IDLE_KEEP_ENTRIES = 200
-    private const val LOG_DIR_NAME = "logs"
     private const val KEEP_DAYS = 7
     private const val MAX_FILE_SIZE = 10L * 1024 * 1024
 
@@ -47,8 +46,8 @@ object AgentLogger {
 
     private const val FLUSH_THROTTLE_MS = 100L
 
-    private val _logs = mutableStateListOf<LogEntry>()
-    val logs: List<LogEntry> get() = _logs
+    val logs: List<LogEntry>
+        field = mutableStateListOf<LogEntry>()
     private val h = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -125,14 +124,23 @@ object AgentLogger {
         writeQueue.offer(line)
     }
 
-    fun log(type: String, content: String) {
+    /** 兼容旧调用：默认 INFO 级别，type 仍是业务分类标签。 */
+    fun log(type: String, content: String) = log("INFO", type, content)
+
+    fun debug(type: String, content: String) = log("DEBUG", type, content)
+    fun info(type: String, content: String) = log("INFO", type, content)
+    fun warn(type: String, content: String) = log("WARN", type, content)
+    fun error(type: String, content: String) = log("ERROR", type, content)
+
+    /** 写一条带显式级别的日志；文件行格式 "时间 [级别/分类] 内容"。 */
+    fun log(level: String, type: String, content: String) {
         val now = System.currentTimeMillis()
         val full = if (content.length > MAX_CONTENT_LEN) {
             content.take(MAX_CONTENT_LEN) + "\n...(日志单条超过 $MAX_CONTENT_LEN 字符已截断，完整长度 ${content.length})"
         } else content
-        val entry = LogEntry(now, type, full)
+        val entry = LogEntry(now, type, full, level)
 
-        enqueueFile("${fileSdf.format(Date(now))} [$type] $full")
+        enqueueFile("${fileSdf.format(Date(now))} [$level/$type] $full")
 
         if (!panelOpen && entryCount.get() >= IDLE_KEEP_ENTRIES) return
 
@@ -155,16 +163,16 @@ object AgentLogger {
                 batch = pendingQueue.toList()
                 pendingQueue.clear()
             }
-            _logs.addAll(batch)
-            entryCount.set(_logs.size)  // 主线程内一致，安全
+            logs.addAll(batch)
+            entryCount.set(logs.size)  // 主线程内一致，安全
             // 原 `while (_logs.size > MAX) _logs.removeAt(0)` 是 O(n) × excess 次：
             // SnapshotStateList.removeAt(0) 每次搬移全部元素。100 次 × 500 条 = 50000 次操作。
             // 改成一次性重建：O(4n) 一次，远好于 O(n²)。
-            val excess = _logs.size - MAX_LOG_ENTRIES
+            val excess = logs.size - MAX_LOG_ENTRIES
             if (excess > 0) {
-                val keep = _logs.toList().takeLast(MAX_LOG_ENTRIES)
-                _logs.clear()
-                _logs.addAll(keep)
+                val keep = logs.toList().takeLast(MAX_LOG_ENTRIES)
+                logs.clear()
+                logs.addAll(keep)
             }
         }, FLUSH_THROTTLE_MS)
     }
@@ -172,7 +180,7 @@ object AgentLogger {
     fun clear() {
         synchronized(pendingLock) { pendingQueue.clear() }
         h.post {
-            _logs.clear()
+            logs.clear()
             entryCount.set(0)
         }
     }
@@ -204,16 +212,31 @@ object AgentLogger {
         } catch (_: Exception) { emptyList() }
     }
 
+    /** 旧日志无级别字段，按业务分类推断；规则与日志页原有归类保持一致。 */
+    private fun levelFromLegacyType(type: String): String = when (type) {
+        "ERR", "ERROR", "CRASH" -> "ERROR"
+        "WARN", "WARNING" -> "WARN"
+        "DEBUG" -> "DEBUG"
+        else -> "INFO"
+    }
+
     private fun parseLine(line: String): LogEntry? {
         val open = line.indexOf('[')
         if (open <= 0) return null
         val close = line.indexOf("] ", open)
         if (close < 0) return null
         val tsStr = line.substring(0, open).trim()
-        val type = line.substring(open + 1, close)
+        val rawType = line.substring(open + 1, close)
         val content = line.substring(close + 2)
         val ts = DateFormats.parseFullMs(tsStr) ?: return null
-        return LogEntry(ts, type, content)
+        // 新格式 [LEVEL/TYPE]；旧格式 [TYPE] 按分类推断级别，保证历史日志可读。
+        val slash = rawType.indexOf('/')
+        val (level, type) = if (slash > 0) {
+            rawType.substring(0, slash) to rawType.substring(slash + 1)
+        } else {
+            levelFromLegacyType(rawType) to rawType
+        }
+        return LogEntry(ts, type, content, level)
     }
 
     fun clearFiles() {

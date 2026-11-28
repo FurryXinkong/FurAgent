@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.bridge
 
+import net.xinkong.furagent.shared.util.describe
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.xinkong.furagent.desktop.system.DesktopLogger
@@ -27,12 +29,12 @@ object DesktopSyncTools {
         Tool(
             name = "sync",
             displayName = "双端数据同步",
-            description = "手机与电脑数据双向同步，去中心化 LWW（谁改得晚谁为准）。" +
+            description = "Bidirectional data sync between phone and PC, decentralized LWW (last write wins)." +
                     "不传 client_id 时操作本机：action=status 看本机数据摘要、push 打包本机数据供对端拉取、" +
                     "apply 把已有同步包合并进本机。传 client_id 时直接对那台手机做双向同步：" +
                     "action=both 先推后拉（推荐）、push 电脑→手机、pull 手机→电脑、status 对比两端是否一致。" +
-                    "同步范围：会话/记忆/知识库/脚本/日记/MCP。断网各用本地、重连按时间合并。",
-            paramsSchema = """{"type":"object","properties":{"action":{"type":"string","enum":["status","push","pull","both","apply"],"description":"默认 status"},"client_id":{"type":"string","description":"目标手机 client_id；不填操作本机"},"sections":{"type":"string","description":"逗号分隔，限定同步范围"},"bundle":{"type":"string","description":"action=apply 时的同步包文本"},"confirm":{"type":"boolean","description":"apply/push 是否真正写入，默认 true"}},"required":[]}"""
+                    "同步范围：会话/记忆/知识库/剧本(playbook)/脚本/日记/MCP；参数 sections 传逗号分隔子集：sessions,memory,kb,playbook,mcp,diary,scripts（不传=全部），只同步记忆用 sections=memory。断网各用本地、重连按时间合并。",
+            paramsSchema = """{"type":"object","properties":{"action":{"type":"string","enum":["status","push","pull","both","apply"],"description":"Defaults to status"},"client_id":{"type":"string","description":"Target phone client_id; omit to operate on this machine"},"sections":{"type":"string","description":"Comma-separated subset: sessions,memory,kb,playbook,mcp,diary,scripts; omit = all"},"bundle":{"type":"string","description":"Sync bundle text for action=apply"},"confirm":{"type":"boolean","description":"Whether apply/push actually writes, default true"}},"required":[]}"""
         )
     )
 
@@ -49,7 +51,7 @@ object DesktopSyncTools {
             if (clientId != null) executeRemote(clientId, action, args)
             else executeLocal(action, args)
         } catch (e: Exception) {
-            ToolResult.fail("同步失败：${e.javaClass.simpleName}: ${e.message}")
+            ToolResult.fail("同步失败：${e.describe}")
         }
     }
 
@@ -90,14 +92,20 @@ object DesktopSyncTools {
         val targetLabel = "$targetName [${resolved.take(8)}] @ $host"
         DesktopLogger.info("Sync", "跨端同步请求 | 目标设备=$targetLabel | action=$action")
         val base = "http://$host:${httpInfo.first}"
-        val token = URLEncoder.encode(httpInfo.second, "UTF-8")
+        val token = withContext(Dispatchers.IO) {
+            URLEncoder.encode(httpInfo.second, "UTF-8")
+        }
         val sections = args.optString("sections", "")
-        val sectionsArg = if (sections.isNotBlank()) "&sections=${URLEncoder.encode(sections, "UTF-8")}" else ""
+        val sectionsArg = if (sections.isNotBlank()) "&sections=${
+            withContext(Dispatchers.IO) {
+                URLEncoder.encode(sections, "UTF-8")
+            }
+        }" else ""
 
         return when (action) {
             "status" -> {
                 val localFp = DesktopSyncBridge.fingerprint()
-                val remoteFp = httpGet("$base/sync_fingerprint?token=$token")
+                val remoteFp = httpGet("$base/sync_fingerprint", token)
                     ?: return ToolResult.fail("读取手机指纹失败")
                 ToolResult.ok(if (localFp == remoteFp) {
                     "两端数据已一致。"
@@ -109,17 +117,17 @@ object DesktopSyncTools {
             "push", "both" -> {
                 // 电脑打包 → 推到手机
                 val pushBody = DesktopSyncBridge.export("pc", parseSections(sections))
-                val pushResp = httpPost("$base/sync_push?token=$token&confirm=true$sectionsArg", pushBody)
+                val pushResp = httpPost("$base/sync_push?confirm=true$sectionsArg", pushBody, token)
                     ?: return ToolResult.fail("推送到手机失败")
                 if (action == "push") return ToolResult.ok("电脑→手机同步完成：$pushResp")
                 // 手机打包 → 拉回电脑合并
-                val pullBody = httpGet("$base/sync_pull?token=$token&device=phone$sectionsArg")
+                val pullBody = httpGet("$base/sync_pull?device=phone$sectionsArg", token)
                     ?: return ToolResult.fail("推送成功但拉取手机数据失败：$pushResp")
                 val report = DesktopSyncBridge.apply(pullBody, dryRun = false, origin = "Bridge $targetLabel")
                 ToolResult.ok("双向同步完成。\n推送到手机：$pushResp\n拉取到电脑：${report.render()}")
             }
             "pull" -> {
-                val pullBody = httpGet("$base/sync_pull?token=$token&device=phone$sectionsArg")
+                val pullBody = httpGet("$base/sync_pull?device=phone$sectionsArg", token)
                     ?: return ToolResult.fail("拉取手机数据失败")
                 val confirm = args.optBoolean("confirm", true)
                 val report = DesktopSyncBridge.apply(pullBody, dryRun = !confirm, origin = "Bridge $targetLabel")
@@ -132,15 +140,19 @@ object DesktopSyncTools {
     private fun parseSections(s: String): Set<String> =
         if (s.isBlank()) emptySet() else s.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
 
-    private fun httpGet(url: String): String? = try {
-        http.newCall(Request.Builder().url(url).get().build()).execute().use {
+    private fun httpGet(url: String, token: String): String? = try {
+        http.newCall(Request.Builder().url(url)
+            .header(net.xinkong.furagent.shared.util.HttpTokenAuth.HEADER, token)
+            .get().build()).execute().use {
             if (it.isSuccessful) it.body.string() else null
         }
     } catch (_: Exception) { null }
 
-    private fun httpPost(url: String, body: String): String? = try {
+    private fun httpPost(url: String, body: String, token: String): String? = try {
         val reqBody = body.toRequestBody("application/json; charset=utf-8".toMediaType())
-        http.newCall(Request.Builder().url(url).post(reqBody).build()).execute().use {
+        http.newCall(Request.Builder().url(url)
+            .header(net.xinkong.furagent.shared.util.HttpTokenAuth.HEADER, token)
+            .post(reqBody).build()).execute().use {
             if (it.isSuccessful) it.body.string() else null
         }
     } catch (_: Exception) { null }

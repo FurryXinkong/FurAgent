@@ -1,5 +1,7 @@
 package net.xinkong.furagent.shared.sync
 
+import net.xinkong.furagent.shared.util.describe
+
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -43,6 +45,10 @@ object SyncBundle {
         const val MCP = "mcp"
         const val DIARY = "diary"
         const val SCRIPTS = "scripts"
+        /** 记忆删除墓碑表，随 memory section 一起走，不单列开关。 */
+        const val MEMORY_DELETED = "memory_deleted"
+        /** 会话删除墓碑表，随 sessions section 一起走，不单列开关。 */
+        const val SESSION_DELETED = "session_deleted"
         val ALL = setOf(SESSIONS, MEMORY, KB, PLAYBOOK, MCP, DIARY, SCRIPTS)
     }
 
@@ -117,6 +123,51 @@ object SyncBundle {
 
     private val DIARY_NAME = Regex("""^\d{4}-\d{2}-\d{2}\.md$""")
 
+    /**
+     * 会话语义签名：只比对真正影响会话内容的字段。
+     *
+     * 两端各自 save() 会补齐缺省字段（titleLocked/pinned/groupId/sampling）并重排键顺序，
+     * 图片路径更是各机不同，直接比文本会让内容相同的会话每轮都判为「更新」。
+     * 这里忽略字段顺序、缺省值与图片路径，只取正文关键字段拼签名。
+     */
+    internal fun sessionSemanticSignature(text: String): String? = try {
+        val o = JSONObject(text)
+        val sb = StringBuilder()
+        fun append(s: Any?) { sb.append(s ?: "").append('\u001f') }
+        append(o.optString("id"))
+        append(o.optString("title"))
+        append(o.optLong("createdAt"))
+        append(o.optLong("updatedAt"))
+        append(o.optString("parentId"))
+        append(o.optString("systemPrompt"))
+        append(o.optBoolean("titleLocked"))
+        append(o.optBoolean("pinned"))
+        append(o.optString("groupId"))
+        val sampling = o.optJSONObject("sampling")
+        append(sampling?.optDouble("temperature") ?: Double.NaN)
+        append(sampling?.optDouble("presencePenalty") ?: Double.NaN)
+        append(sampling?.optDouble("frequencyPenalty") ?: Double.NaN)
+        o.optJSONArray("messages")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                append(m.optString("id"))
+                append(m.optString("role"))
+                append(m.optString("content"))
+                append(m.optString("type"))
+                append(m.optLong("timestamp"))
+                append(m.optString("toolCallId"))
+                append(m.optBoolean("interrupted"))
+                append(m.optLong("durationMs"))
+                append(m.optString("reasoning"))
+                append(m.optString("parallelGroup"))
+                append(m.optString("branchKey"))
+                append(m.optInt("branchIndex"))
+                sb.append('\u001e')
+            }
+        }
+        sb.toString()
+    } catch (_: Exception) { null }
+
     // region 打包
 
     /**
@@ -129,7 +180,9 @@ object SyncBundle {
         paths: Paths,
         device: String,
         sections: Set<String> = emptySet(),
-        deviceName: String = ""
+        deviceName: String = "",
+        /** 端到端封装：打包时对每项内容加密；不传则保持明文（兼容旧调用）。 */
+        seal: ((rel: String, text: String) -> String)? = null
     ): Bundle {
         val all = sections.isEmpty() || Section.ALL.all { it in sections }
         fun on(name: String) = all || name in sections
@@ -137,7 +190,15 @@ object SyncBundle {
 
         fun addFile(rel: String, kind: String, f: File) {
             if (!f.isFile) return
-            val text = try { f.readText(Charsets.UTF_8) } catch (_: Exception) { return }
+            val text = try { f.readText(Charsets.UTF_8) } catch (e: Exception) {
+                // 不抛错：同步循环会重试，单个坏文件不能永久卡住双端同步。
+                // 但必须显式记日志——以前静默 return 让同步包缺数据却报成功，用户毫不知情。
+                net.xinkong.furagent.shared.tools.ToolLogger.log(
+                    "Sync",
+                    "打包跳过 $rel：读取失败（${e.describe}）；该文件的变更不会同步到对端"
+                )
+                return
+            }
             if (text.isBlank()) return
             // 会话用内容里的 updatedAt（逻辑时钟，不受落盘时间影响）。
             // 其余数据没有内嵌时间戳，用文件 mtime——但 apply 写入后会把它还原成来源
@@ -147,7 +208,7 @@ object SyncBundle {
                 val contentTs = try { JSONObject(text).optLong("updatedAt", 0L) } catch (_: Exception) { 0L }
                 if (contentTs > 0) contentTs else f.lastModified()
             } else f.lastModified()
-            out.add(Item(rel, kind, text, ts))
+            out.add(Item(rel, kind, seal?.invoke(rel, text) ?: text, ts))
         }
 
         if (on(Section.SESSIONS) && paths.sessionsDir.isDirectory) {
@@ -155,8 +216,21 @@ object SyncBundle {
                 .filter { it.isFile && it.name.endsWith(".json") && it.name != "index.json" }
                 .sortedBy { it.name }
                 .forEach { addFile("sessions/${it.name}", "session", it) }
+            // 会话墓碑随 sessions 一起走：A 端删除才能跨过 B 端旧副本传播。
+            addFile(
+                SessionTombstones.FILE_NAME,
+                Section.SESSION_DELETED,
+                SessionTombstones.file(paths.dataDir)
+            )
         }
-        if (on(Section.MEMORY)) addFile("memory.json", "memory", File(paths.dataDir, "memory.json"))
+        if (on(Section.MEMORY)) {
+            addFile("memory.json", "memory", File(paths.dataDir, "memory.json"))
+            addFile(
+                net.xinkong.furagent.shared.memory.MemoryTombstones.FILE_NAME,
+                Section.MEMORY_DELETED,
+                net.xinkong.furagent.shared.memory.MemoryTombstones.file(paths.dataDir)
+            )
+        }
         if (on(Section.KB)) addFile("kb/docs.json", "kb", File(paths.dataDir, "kb/docs.json"))
         if (on(Section.PLAYBOOK)) addFile("playbook.json", "playbook", File(paths.dataDir, "playbook.json"))
         if (on(Section.MCP)) addFile("mcp.json", "mcp", paths.mcpFile)
@@ -254,6 +328,8 @@ object SyncBundle {
         rel == "mcp.json" -> paths.mcpFile
         rel.startsWith("scripts/") -> File(paths.scriptsDir, rel.removePrefix("scripts/"))
         rel == "memory.json" || rel == "kb/docs.json" || rel == "playbook.json" ||
+                rel == net.xinkong.furagent.shared.memory.MemoryTombstones.FILE_NAME ||
+                rel == SessionTombstones.FILE_NAME ||
                 rel.startsWith("diary/") -> File(paths.dataDir, rel)
         else -> null
     }
@@ -268,7 +344,11 @@ object SyncBundle {
         paths: Paths,
         bundle: Bundle,
         sessionWriter: SessionWriter?,
-        dryRun: Boolean = false
+        dryRun: Boolean = false,
+        /** 按墓碑删除本地会话；各端传入自己的 delete（保证索引同步）。null 时不删本地文件。 */
+        onDeleteSession: ((String) -> Unit)? = null,
+        /** 端到端解封：写入前还原对端封装；不传则按明文处理。 */
+        unseal: ((rel: String, text: String) -> String)? = null
     ): ApplyReport {
         var added = 0
         var updated = 0
@@ -276,26 +356,76 @@ object SyncBundle {
         val details = mutableListOf<String>()
         val backupDir = File(paths.root, "config_backup/sync-${System.currentTimeMillis()}")
 
-        for (item in bundle.items) {
-            when (item.kind) {
+        // 墓碑必须先于 memory.json 处理完：并集合并本身没有删除语义，
+        // 只有先算出「已删 id 全集」，才能在合并 memory.json 时剔除这些条目。
+        val tombstonesLocal = net.xinkong.furagent.shared.memory.MemoryTombstones.read(paths.dataDir)
+        val tombstonesIncoming = bundle.items
+            .filter { it.kind == Section.MEMORY_DELETED }
+            .flatMap { net.xinkong.furagent.shared.memory.MemoryTombstones.parse(
+                unseal?.invoke(it.path, it.content) ?: it.content
+            ) }
+        val tombstonesMerged = net.xinkong.furagent.shared.memory.MemoryTombstones.merge(
+            tombstonesLocal, tombstonesIncoming
+        )
+        val deletedIds = tombstonesMerged.map { it.id }.toHashSet()
+
+        // 会话墓碑：先合并两端，得到「已删除会话 id 全集」。
+        val sessionTombstonesLocal = SessionTombstones.read(paths.dataDir)
+        val sessionTombstonesIncoming = bundle.items
+            .filter { it.kind == Section.SESSION_DELETED }
+            .flatMap { SessionTombstones.parse(
+                unseal?.invoke(it.path, it.content) ?: it.content
+            ) }
+        val sessionTombstonesMerged = SessionTombstones.merge(
+            sessionTombstonesLocal, sessionTombstonesIncoming
+        )
+        // id -> 删除时间，用于与该会话的 updatedAt 比较：墓碑更新才视为已删。
+        val sessionDeletedAt = sessionTombstonesMerged.associate { it.id to it.deletedAt }
+
+        for ((path, kind, content, updatedAt) in bundle.items) {
+            val plain = try {
+                unseal?.invoke(path, content) ?: content
+            } catch (e: Exception) {
+                skipped++
+                details.add("跳过 $path（解封失败：${e.message?.take(80)}）")
+                continue
+            }
+            when (kind) {
                 "session" -> {
                     if (sessionWriter == null) {
                         skipped++; continue
                     }
-                    val fileName = item.path.removePrefix("sessions/")
+                    val fileName = path.removePrefix("sessions/")
                     if (!fileName.endsWith(".json") || fileName.contains('/')) {
                         skipped++; continue
                     }
+                    val sessionId = fileName.removeSuffix(".json")
+                    val deletedAt = sessionDeletedAt[sessionId] ?: 0L
+                    // 墓碑时间 >= 对端会话时间：说明删除发生在该副本之后，不能写回。
+                    if (deletedAt >= updatedAt) {
+                        if (!dryRun) onDeleteSession?.invoke(sessionId)
+                        skipped++
+                        details.add("会话 ${sessionId.take(8)}：已删除（墓碑），跳过同步")
+                        continue
+                    }
                     val localFile = File(paths.sessionsDir, fileName)
                     val existedBefore = localFile.isFile
-                    val wrote = if (dryRun) {
-                        // 预演：本地不存在 或 对端较新 → 算作会写
-                        !existedBefore || item.updatedAt > (try {
-                            JSONObject(localFile.readText(Charsets.UTF_8)).optLong("updatedAt", 0L)
-                        } catch (_: Exception) { 0L })
-                    } else {
-                        sessionWriter.write(item.path, item.content, item.updatedAt)
+                    // 自动同步每 15 秒一轮。内容完全一致时直接跳过，避免反复写盘 +
+                    // 「更新 44 项」刷屏（对端打包时间戳每次刷新会让 LWW 总判为更新）。
+                    if (existedBefore) {
+                        val localText = try { localFile.readText(Charsets.UTF_8) } catch (_: Exception) { null }
+                        // 语义等价就跳过：两端各自 save() 会改字段顺序/补缺省值/改写图片路径，
+                        // 纯文本比较会让内容相同的会话每 15 秒都误判为「更新 44 项」。
+                        val localSig = localText?.let { sessionSemanticSignature(it) }
+                        val plainSig = sessionSemanticSignature(plain)
+                        if (localSig != null && plainSig != null && localSig == plainSig) {
+                            skipped++
+                            continue
+                        }
                     }
+                    // 预演也走 writer：两端 writer 的 lambda 已捕获 dryRun 并做解析校验，
+                    // 这里自行按 updatedAt 判定会漏掉"正文解析失败则跳过"，预览与落盘不一致。
+                    val wrote = sessionWriter.write(path, plain, updatedAt)
                     if (wrote) {
                         if (existedBefore) updated++ else added++
                         details.add("会话 ${fileName.removeSuffix(".json").take(8)}：${if (existedBefore) "按时间合并" else "新增"}")
@@ -304,24 +434,32 @@ object SyncBundle {
                     }
                 }
                 else -> {
-                    val target = targetOf(paths, item.path) ?: run {
-                        skipped++; details.add("跳过 ${item.path}（路径不在允许范围）"); continue
+                    val target = targetOf(paths, path) ?: run {
+                        skipped++; details.add("跳过 ${path}（路径不在允许范围）"); continue
                     }
                     if (!target.isFile) {
                         if (!dryRun) {
                             target.parentFile?.mkdirs()
-                            target.writeText(item.content, Charsets.UTF_8)
-                            restoreMtime(target, item.updatedAt)
+                            target.writeText(plain, Charsets.UTF_8)
+                            restoreMtime(target, updatedAt)
                         }
                         added++
-                        details.add("新增 ${item.path}")
+                        details.add("新增 $path")
                         continue
                     }
                     val localText = try { target.readText(Charsets.UTF_8) } catch (_: Exception) { "" }
-                    val merged = when (item.kind) {
-                        "memory", "kb", "mcp", "playbook" -> ConfigMerge.json(localText, item.content)
-                        "diary" -> ConfigMerge.diary(localText, item.content)
-                        "script" -> if (item.updatedAt > target.lastModified()) item.content else localText
+                    val merged = when (kind) {
+                        // 先并集、再按墓碑剔除：A 端删除才能跨过 B 端旧副本传播。
+                        "memory" -> net.xinkong.furagent.shared.memory.MemoryTombstones.filterMemoryJson(
+                            ConfigMerge.json(localText, plain), deletedIds
+                        )
+                        Section.MEMORY_DELETED -> net.xinkong.furagent.shared.memory.MemoryTombstones.serialize(
+                            tombstonesMerged
+                        )
+                        Section.SESSION_DELETED -> SessionTombstones.serialize(sessionTombstonesMerged)
+                        "kb", "mcp", "playbook" -> ConfigMerge.json(localText, plain)
+                        "diary" -> ConfigMerge.diary(localText, plain)
+                        "script" -> if (updatedAt > target.lastModified()) plain else localText
                         else -> localText
                     }
                     if (merged == localText || merged.isBlank()) {
@@ -329,14 +467,14 @@ object SyncBundle {
                     } else {
                         if (!dryRun) {
                             backupDir.mkdirs()
-                            val backup = File(backupDir, item.path)
+                            val backup = File(backupDir, path)
                             backup.parentFile?.mkdirs()
                             try { target.copyTo(backup, overwrite = true) } catch (_: Exception) { }
                             target.writeText(merged, Charsets.UTF_8)
-                            restoreMtime(target, item.updatedAt)
+                            restoreMtime(target, updatedAt)
                         }
                         updated++
-                        details.add("合并 ${item.path}")
+                        details.add("合并 $path")
                     }
                 }
             }

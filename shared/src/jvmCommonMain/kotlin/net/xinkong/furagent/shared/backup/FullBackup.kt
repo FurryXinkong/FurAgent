@@ -31,8 +31,7 @@ object FullBackup {
         /** 逻辑名 → 原文本 */
         val files: Map<String, String>,
         val sessions: JSONArray?,
-        val memory: JSONArray?,
-        val summary: JSONObject?
+        val memory: JSONArray?
     )
 
     /** 是否为新格式全量包。 */
@@ -63,12 +62,6 @@ object FullBackup {
             })
             if (sessions != null) put("sessions", sessions)
             if (memory != null) put("memory", memory)
-            put("summary", JSONObject().apply {
-                put("settings", if (settings != null) 1 else 0)
-                put("files", files.size)
-                put("sessions", sessions?.length() ?: 0)
-                put("memory", memory?.length() ?: 0)
-            })
         }
         return root.toString(2)
     }
@@ -105,8 +98,7 @@ object FullBackup {
             settings = root.optJSONObject("settings"),
             files = files,
             sessions = root.optJSONArray("sessions"),
-            memory = root.optJSONArray("memory"),
-            summary = root.optJSONObject("summary")
+            memory = root.optJSONArray("memory")
         )
     }
 
@@ -117,20 +109,4 @@ object FullBackup {
         return name.split("/").none { it == ".." }
     }
 
-    /** 给 UI 预览用的可读摘要。 */
-    fun describe(parsed: Parsed): String = buildString {
-        appendLine("全量备份（来自 ${parsed.device.ifBlank { "未知设备" }}）")
-        parsed.summary?.let { s ->
-            appendLine("设置：${s.optInt("settings", 0)} 份 · 配置/数据文件：${s.optInt("files", 0)} 个")
-            appendLine("会话：${s.optInt("sessions", 0)} 条 · 记忆：${s.optInt("memory", 0)} 条")
-        } ?: run {
-            appendLine("配置文件：${parsed.files.size} 个")
-            appendLine("会话：${parsed.sessions?.length() ?: 0} 条 · 记忆：${parsed.memory?.length() ?: 0} 条")
-        }
-        if (parsed.files.isNotEmpty()) {
-            appendLine("文件明细（前 20）：")
-            parsed.files.keys.sorted().take(20).forEach { appendLine("  - $it") }
-            if (parsed.files.size > 20) appendLine("  - …还有 ${parsed.files.size - 20} 个")
-        }
-    }.trim()
 }

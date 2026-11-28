@@ -27,7 +27,7 @@ object DeepResearch {
                 if (e is CancellationException) {
                     ensureActive()
                 }
-                "失败：${e.javaClass.simpleName}: ${e.message}"
+                "失败：${e.describe}"
             }
             out.appendLine()
             out.appendLine("## $aspect")

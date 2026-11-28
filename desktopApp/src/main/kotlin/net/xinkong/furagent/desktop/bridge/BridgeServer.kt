@@ -1,10 +1,13 @@
 package net.xinkong.furagent.desktop.bridge
 
+import net.xinkong.furagent.shared.util.describe
+
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import net.xinkong.furagent.desktop.data.BridgeTrustStore
 import net.xinkong.furagent.desktop.data.DesktopSettingsHolder
 import net.xinkong.furagent.desktop.data.getSystemHostname
 import net.xinkong.furagent.desktop.data.primaryMacAddress
@@ -54,6 +57,7 @@ object BridgeServer {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile private var activePeerPublicKey: String = ""
     @Volatile private var server: ServerImpl? = null
     @Volatile private var restartJob: Job? = null
     @Volatile private var consecutiveFailures: Int = 0
@@ -84,9 +88,15 @@ object BridgeServer {
     private val connTimeMap = ConcurrentHashMap<String, Long>()
     private val connDeviceNameMap = ConcurrentHashMap<String, String>()
     private val connMacMap = ConcurrentHashMap<String, String>()
+    /** 对端 ECDH 公钥（X.509 Base64），用于同步数据的端到端封装。 */
+    private val connPublicKeyMap = ConcurrentHashMap<String, String>()
+    /** 已完成配对握手的连接；未认证连接只能发 HELLO / PING / PONG。 */
+    private val connAuthenticated = ConcurrentHashMap<WebSocket, Boolean>()
 
     /** relayId → relayPath（相对 receiveDir 的路径），用于清理中转文件 */
     private val relayPathMap = ConcurrentHashMap<String, String>()
+
+    fun peerPublicKey(): String = activePeerPublicKey
 
     fun isRunning(): Boolean = _status.value == Status.RUNNING
     fun toolCount(): Int = DesktopTools.TOOLS.size + PhoneTools.TOOLS.size
@@ -102,6 +112,7 @@ object BridgeServer {
         _port.value = port
         _status.value = Status.STARTING
         _lastError.value = ""
+        BridgeTrustStore.load()
         initConfirmBridge()
 
         scope.launch {
@@ -130,6 +141,8 @@ object BridgeServer {
         }
         connIdMap.clear(); connEndpointMap.clear(); connTimeMap.clear()
         connDeviceNameMap.clear(); connMacMap.clear()
+        connAuthenticated.clear(); connPublicKeyMap.clear()
+        activePeerPublicKey = ""
         relayPathMap.clear()
         _clients.value = emptyList()
         _status.value = Status.STOPPED
@@ -156,7 +169,7 @@ object BridgeServer {
 
     fun broadcast(msg: BridgeMessage) {
         val text = msg.encodeToString()
-        connIdMap.keys.forEach { ws ->
+        connIdMap.keys.filter { connAuthenticated[it] == true }.forEach { ws ->
             try { if (ws.isOpen) ws.send(text) } catch (e: Exception) {
                 DesktopLogger.warn("Bridge", "broadcast 单连接失败：${e.message}")
             }
@@ -285,7 +298,7 @@ object BridgeServer {
 
     private fun handleStartFailure(e: Throwable) {
         val type = classifyError(e)
-        DesktopLogger.error("Bridge", "启动失败($type): ${e.javaClass.simpleName}: ${e.message}")
+        DesktopLogger.error("Bridge", "启动失败($type): ${e.describe}")
         _errorType.value = type
         _lastError.value = friendlyMessage(type, e)
         _status.value = Status.ERROR
@@ -389,6 +402,22 @@ object BridgeServer {
     private fun handleMessage(conn: WebSocket, msg: BridgeMessage) {
         when (msg.type) {
             MessageType.HELLO -> {
+                val ht = msg.payload["httpToken"] ?: ""
+                if (ht.isBlank()) {
+                    DesktopLogger.warn("Bridge", "hello 缺少 httpToken，拒绝接入")
+                    try { conn.close(1008, "missing token") } catch (_: Exception) { }
+                    return
+                }
+                val bridgeToken = msg.payload["bridgeToken"] ?: ""
+                val expected = HttpFileServer.getToken()
+                if (expected.isBlank() || bridgeToken != expected) {
+                    DesktopLogger.warn("Bridge", "hello bridgeToken 不匹配，拒绝接入（需重新输入三组数字配对）")
+                    try { conn.close(1008, "invalid bridge token") } catch (_: Exception) { }
+                    return
+                }
+                val tokenHash = BridgeTrustStore.sha256(ht)
+                if (!BridgeTrustStore.isTrusted(tokenHash)) BridgeTrustStore.add(tokenHash)
+                connAuthenticated[conn] = true
                 val clientId = connIdMap[conn]
                 val deviceName = msg.payload["deviceName"] ?: ""
                 val peerMac = msg.payload["mac"] ?: ""
@@ -405,11 +434,15 @@ object BridgeServer {
                 )
 
                 val hp = msg.payload["httpPort"]?.toIntOrNull() ?: 0
-                val ht = msg.payload["httpToken"] ?: ""
                 if (hp > 0 && ht.isNotBlank()) {
                     if (clientId != null) {
                         PhoneTools.registerClientHttp(clientId, hp, ht, deviceName)
                     }
+                }
+                val peerPublicKey = msg.payload["publicKey"] ?: ""
+                if (clientId != null && peerPublicKey.isNotBlank()) {
+                    connPublicKeyMap[clientId] = peerPublicKey
+                    activePeerPublicKey = peerPublicKey
                 }
 
                 try {
@@ -419,11 +452,12 @@ object BridgeServer {
                         httpPort = HttpFileServer.ensureStarted(),
                         httpToken = HttpFileServer.getToken(),
                         deviceName = getSystemHostname(),
-                        mac = primaryMacAddress()
+                        mac = primaryMacAddress(),
+                        publicKey = net.xinkong.furagent.shared.security.DeviceKeyExchange.localPublicKeyBase64()
                     )
                     conn.send(welcomeMsg.encodeToString())
                 } catch (e: Exception) {
-                    DesktopLogger.error("Bridge", "发送 welcome 失败：${e.javaClass.simpleName}: ${e.message}")
+                    DesktopLogger.error("Bridge", "发送 welcome 失败：${e.describe}")
                 }
             }
             MessageType.PING -> try {
@@ -584,7 +618,7 @@ object BridgeServer {
             ).encodeToString())
             DesktopLogger.info("Bridge", "已发送 peers 列表：${arr.length()} 个")
         } catch (e: Exception) {
-            DesktopLogger.error("Bridge", "发送 peers 列表失败：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.error("Bridge", "发送 peers 列表失败：${e.describe}")
         }
     }
 
@@ -600,7 +634,7 @@ object BridgeServer {
             ).encodeToString())
             DesktopLogger.info("Bridge", "已发送工具列表：${tools.size} 个")
         } catch (e: Exception) {
-            DesktopLogger.error("Bridge", "发送工具列表失败：${e.javaClass.simpleName}: ${e.message}")
+            DesktopLogger.error("Bridge", "发送工具列表失败：${e.describe}")
         }
     }
 
@@ -626,10 +660,10 @@ object BridgeServer {
                 }
                 DesktopLogger.error(
                     "Bridge",
-                    "桥接执行工具 $tool 异常：${e.javaClass.simpleName}: ${e.message} | 来源设备=$peer"
+                    "桥接执行工具 $tool 异常：${e.describe} | 来源设备=$peer"
                 )
                 net.xinkong.furagent.shared.tools.ToolResult.fail(
-                    "执行异常：${e.javaClass.simpleName}: ${e.message}"
+                    "执行异常：${e.describe}"
                 )
             }
             _toolCallCount.update { it + 1 }
@@ -642,7 +676,7 @@ object BridgeServer {
                     "工具 $tool 完成，success=${result.success} | 来源设备=$peer"
                 )
             } catch (e: Exception) {
-                DesktopLogger.error("Bridge", "返回工具结果失败：${e.javaClass.simpleName}: ${e.message}")
+                DesktopLogger.error("Bridge", "返回工具结果失败：${e.describe}")
             }
         }
     }
@@ -752,7 +786,7 @@ object BridgeServer {
                 } catch (e: Exception) {
                     DesktopLogger.warn(
                         "Bridge",
-                        "踢旧连接 close 失败：${e.javaClass.simpleName}: ${e.message}"
+                        "踢旧连接 close 失败：${e.describe}"
                     )
                 }
             }
@@ -769,6 +803,8 @@ object BridgeServer {
 
         override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
             val id = connIdMap.remove(conn)
+            connAuthenticated.remove(conn)
+            if (id != null) connPublicKeyMap.remove(id)
             var aliveMs = 0L
             if (id != null) {
                 aliveMs = connTimeMap[id]?.let {
@@ -781,7 +817,7 @@ object BridgeServer {
                 PhoneTools.removeClientHttp(id)
             }
             // 详细日志：close code + reason + 存活时长 + 剩余在线数
-            DesktopLogger.info(
+            DesktopLogger.debug(
                 "Bridge",
                 "客户端断开：id=$id code=$code reason=${reason.ifBlank { "(empty)" }} " +
                         "remoteInitiated=$remote 已存活=${aliveMs}ms " +
@@ -797,12 +833,20 @@ object BridgeServer {
                 sendError(conn, "", "无法解析消息")
                 return
             }
+            if (msg.type !in setOf(MessageType.HELLO, MessageType.PING, MessageType.PONG) &&
+                connAuthenticated[conn] != true
+            ) {
+                DesktopLogger.warn("Bridge", "未授权连接尝试 ${msg.type}，已拒绝并断开")
+                sendError(conn, msg.id, "未授权：请先完成设备配对握手")
+                try { conn.close(1008, "unauthorized") } catch (_: Exception) { }
+                return
+            }
             try {
                 handleMessage(conn, msg)
             } catch (e: Exception) {
                 DesktopLogger.error(
                     "Bridge",
-                    "handleMessage 异常：${e.javaClass.simpleName}: ${e.message}"
+                    "handleMessage 异常：${e.describe}"
                 )
                 sendError(conn, msg.id, "处理消息异常：${e.message}")
             }
@@ -815,7 +859,7 @@ object BridgeServer {
             DesktopLogger.error(
                 "Bridge",
                 "连接错误：id=$id remote=$remote " +
-                        "${ex.javaClass.simpleName}: ${ex.message}"
+                        "${ex.describe}"
             )
 
             // 单连接级的 onError（conn != null）不应该触发服务器重启流程。

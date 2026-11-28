@@ -1,5 +1,8 @@
 package net.xinkong.furagent.tools
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
 import android.content.Context
 import net.xinkong.furagent.core.ConfirmationBroker
 import net.xinkong.furagent.data.HistoryStore
@@ -31,13 +34,13 @@ object HistoryTools {
         ToolDef(
             name = "history",
             displayName = "修改历史",
-            description = "查看/回档文件修改历史（内置 git）。每次 AI 写入或编辑文件都会留下一条带 patch 的记录。" +
+            description = "View/restore file modification history (built-in git). Every AI write or edit leaves a record with a patch." +
                     "op=list 列出时间线（可选 path 过滤、limit 限制条数）；" +
                     "op=diff 查看某条记录的 unified patch（用 index 或 path 指定）；" +
                     "op=restore 把文件回档到某条记录之前的状态（会弹确认，index 必填）。" +
                     "index 是 list 返回的序号（0 = 最近一次）。" +
                     "scope 控制范围：session（默认）= 只看当前会话；all = 所有会话。",
-            paramsSchema = """{"type":"object","properties":{"op":{"type":"string","enum":["list","diff","restore"]},"scope":{"type":"string","enum":["session","all"],"description":"session（默认）= 只看当前会话；all = 所有会话"},"path":{"type":"string"},"index":{"type":"integer"},"limit":{"type":"integer"}},"required":["op"]}"""
+            paramsSchema = """{"type":"object","properties":{"op":{"type":"string","enum":["list","diff","restore"]},"scope":{"type":"string","enum":["session","all"],"description":"session (default) = current session only; all = all sessions"},"path":{"type":"string"},"index":{"type":"integer"},"limit":{"type":"integer"}},"required":["op"]}"""
         )
     )
 
@@ -139,6 +142,11 @@ object HistoryTools {
                                 "（覆盖了之后的 $laterCount 次修改；本次回档已记入历史，可再回档撤销）"
                             else "（本次回档已记入历史，可再回档撤销）"
                 } catch (e: Exception) {
+                    // 与桌面端对齐：用户取消不是失败，必须重新抛出让协程正确终止，
+                    // 否则会被误报成"回档失败"并继续后续流程。
+                    if (e is kotlinx.coroutines.CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                    }
                     "失败：回档失败：${e.message}"
                 }
             }

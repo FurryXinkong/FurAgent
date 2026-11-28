@@ -171,17 +171,7 @@ object HistoryStore {
     ): BackupHelper.BackupEntry? {
         return try {
             val ts = System.currentTimeMillis()
-            val isBinary = (oldBytes?.any { it == 0.toByte() } == true) ||
-                    (newBytes?.any { it == 0.toByte() } == true)
-            val d = if (isBinary) {
-                LineDiff.Result("", 0, 0)
-            } else {
-                LineDiff.diff(
-                    oldBytes?.toString(Charsets.UTF_8) ?: "",
-                    newBytes?.toString(Charsets.UTF_8) ?: "",
-                    originalPath
-                )
-            }
+            val d = LineDiff.compute(oldBytes, newBytes, originalPath)
             val c = connection()
             val updated = synchronized(lock) {
                 c.prepareStatement(

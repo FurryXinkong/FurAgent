@@ -1,5 +1,9 @@
 package net.xinkong.furagent.ui.pages
 
+import net.xinkong.furagent.shared.ui.FurDivider
+import net.xinkong.furagent.ui.Button
+import net.xinkong.furagent.ui.OutlinedButton
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -32,7 +36,8 @@ import net.xinkong.furagent.ui.ApplyBackgroundBlur
 import net.xinkong.furagent.ui.PocoCard
 import net.xinkong.furagent.ui.PocoEmptyState
 import net.xinkong.furagent.ui.PocoPageTopBar
-import net.xinkong.furagent.ui.theme.AppRadius
+import net.xinkong.furagent.shared.ui.FeatureTab
+import net.xinkong.furagent.shared.ui.Radius
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
@@ -78,9 +83,9 @@ fun HistoryPage(onBack: () -> Unit) {
         else entries.filter { it.sessionId == currentSessionId }
     }
     val filtered = remember(scoped, searchText, dateFrom, dateTo) {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd")
         var list = if (searchText.isBlank()) scoped
         else scoped.filter { it.path.contains(searchText, ignoreCase = true) }
-        val sdf = SimpleDateFormat("yyyy-MM-dd")
         val fromTs = if (dateFrom.isBlank()) null
         else try { sdf.parse(dateFrom)?.time } catch (_: Exception) { null }
         val toTs = if (dateTo.isBlank()) null
@@ -114,7 +119,7 @@ fun HistoryPage(onBack: () -> Unit) {
             topBar = {
                 PocoPageTopBar(
                     title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_history"),
-                    subtitle = if (filtered.isEmpty()) net.xinkong.furagent.shared.i18n.Localization.t("ui.no_records_yet_2")
+                    subtitle = if (filtered.isEmpty()) net.xinkong.furagent.shared.i18n.Localization.t("ui.no_records_yet")
                     else "${filtered.size} 次 · $fileCount 文件",
                     onBack = onBack,
                     actions = {
@@ -148,19 +153,21 @@ fun HistoryPage(onBack: () -> Unit) {
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilterChip(
+                    FeatureTab(
+                        label = net.xinkong.furagent.shared.i18n.Localization.t("ui.this_session"),
                         selected = !scopeAll,
-                        onClick = { scopeAll = false },
-                        label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.this_session"), fontSize = 12.sp) },
-                        shape = RoundedCornerShape(AppRadius.MD)
-                    )
+                        accent = MaterialTheme.colorScheme.primary,
+                        unselectedBorder = MaterialTheme.colorScheme.outline,
+                        unselectedText = MaterialTheme.colorScheme.onSurfaceVariant
+                    ) { scopeAll = false }
                     Spacer(Modifier.width(6.dp))
-                    FilterChip(
+                    FeatureTab(
+                        label = net.xinkong.furagent.shared.i18n.Localization.t("common.all"),
                         selected = scopeAll,
-                        onClick = { scopeAll = true },
-                        label = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.all"), fontSize = 12.sp) },
-                        shape = RoundedCornerShape(AppRadius.MD)
-                    )
+                        accent = MaterialTheme.colorScheme.primary,
+                        unselectedBorder = MaterialTheme.colorScheme.outline,
+                        unselectedText = MaterialTheme.colorScheme.onSurfaceVariant
+                    ) { scopeAll = true }
                     Spacer(Modifier.width(8.dp))
                     OutlinedTextField(
                         value = searchText,
@@ -169,7 +176,7 @@ fun HistoryPage(onBack: () -> Unit) {
                         singleLine = true,
                         modifier = Modifier.weight(1f).height(40.dp),
                         textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),
-                        shape = RoundedCornerShape(AppRadius.SM)
+                        shape = RoundedCornerShape(Radius.SM)
                     )
                 }
                 Spacer(Modifier.height(6.dp))
@@ -184,7 +191,7 @@ fun HistoryPage(onBack: () -> Unit) {
                         singleLine = true,
                         modifier = Modifier.weight(1f).height(40.dp),
                         textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.sp),
-                        shape = RoundedCornerShape(AppRadius.SM)
+                        shape = RoundedCornerShape(Radius.SM)
                     )
                     Spacer(Modifier.width(6.dp))
                     OutlinedTextField(
@@ -194,16 +201,15 @@ fun HistoryPage(onBack: () -> Unit) {
                         singleLine = true,
                         modifier = Modifier.weight(1f).height(40.dp),
                         textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.sp),
-                        shape = RoundedCornerShape(AppRadius.SM)
+                        shape = RoundedCornerShape(Radius.SM)
                     )
                     Spacer(Modifier.width(4.dp))
-                    val sdf = remember { SimpleDateFormat("yyyy-MM-dd") }
                     TextButton(onClick = {
-                        dateFrom = sdf.format(Date())
+                        dateFrom = net.xinkong.furagent.shared.util.DateFormats.formatDate()
                         dateTo = ""
                     }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.today"), fontSize = 11.sp) }
                     TextButton(onClick = {
-                        dateFrom = sdf.format(Date(System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000))
+                        dateFrom = net.xinkong.furagent.shared.util.DateFormats.formatDate(System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000)
                         dateTo = ""
                     }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.7_days"), fontSize = 11.sp) }
                 }
@@ -244,7 +250,6 @@ fun HistoryPage(onBack: () -> Unit) {
     if (showRestoreConfirm && detailEntry != null) {
         val target = detailEntry!!
         val laterCount = entries.count { it.path == target.path && it.ts > target.ts }
-        val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm")
         AlertDialog(
             onDismissRequest = { showRestoreConfirm = false },
             properties = androidx.compose.ui.window.DialogProperties(
@@ -254,7 +259,7 @@ fun HistoryPage(onBack: () -> Unit) {
             text = {
                 Text(
                     "将把「${target.path.substringAfterLast('/')}」恢复到「${
-                        timeFmt.format(Date(target.ts))
+                        net.xinkong.furagent.shared.util.DateFormats.formatDateTime(target.ts)
                     }」这条修改发生之前的内容。\n" +
                     if (laterCount > 0)
                         "该文件在此之后还有 $laterCount 次修改，本次回档会覆盖它们（历史保留，可再回档）。\n\n回档前自动备份当前版本，可随时撤销。"
@@ -298,7 +303,7 @@ fun HistoryPage(onBack: () -> Unit) {
             dismissButton = {
                 TextButton(onClick = { showRestoreConfirm = false }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             },
-            shape = RoundedCornerShape(AppRadius.DIALOG)
+            shape = RoundedCornerShape(Radius.DIALOG)
         )
     }
 
@@ -308,7 +313,6 @@ fun HistoryPage(onBack: () -> Unit) {
         val restoreFileCount = remember(target, entries) {
             entries.filter { it.ts > target.ts }.map { it.path }.distinct().size
         }
-        val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm")
         AlertDialog(
             onDismissRequest = { showRestoreAllConfirm = false },
             properties = androidx.compose.ui.window.DialogProperties(
@@ -318,7 +322,7 @@ fun HistoryPage(onBack: () -> Unit) {
             text = {
                 Text(
                     "将把 $restoreFileCount 个文件回档到 ${
-                        timeFmt.format(Date(target.ts))
+                        net.xinkong.furagent.shared.util.DateFormats.formatDateTime(target.ts)
                     } 之前的状态。\n\n该条之后的所有修改记录保留不变（可再回档）。\n回档前自动备份当前版本。"
                 )
             },
@@ -366,7 +370,7 @@ fun HistoryPage(onBack: () -> Unit) {
             dismissButton = {
                 TextButton(onClick = { showRestoreAllConfirm = false }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
             },
-            shape = RoundedCornerShape(AppRadius.DIALOG)
+            shape = RoundedCornerShape(Radius.DIALOG)
         )
     }
 }
@@ -549,7 +553,7 @@ private fun HistoryDetailView(
                 ) {
                     OutlinedButton(
                         onClick = onRestoreAllRequest,
-                        shape = RoundedCornerShape(AppRadius.MD),
+                        shape = RoundedCornerShape(Radius.MD),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -558,7 +562,7 @@ private fun HistoryDetailView(
                     }
                     Button(
                         onClick = onRestoreRequest,
-                        shape = RoundedCornerShape(AppRadius.MD),
+                        shape = RoundedCornerShape(Radius.MD),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -603,7 +607,7 @@ private fun HistoryDetailView(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     when {
-                        !loaded -> net.xinkong.furagent.shared.i18n.Localization.t("ui.loading_2")
+                        !loaded -> net.xinkong.furagent.shared.i18n.Localization.t("common.loading")
                         binary -> net.xinkong.furagent.shared.i18n.Localization.t("ui.binary_file")
                         changeBlocks.isEmpty() -> net.xinkong.furagent.shared.i18n.Localization.t("ui.content_identical_2")
                         else -> "${changePos + 1}/${changeBlocks.size} 处变更 · ${rows.size} 行"
@@ -612,7 +616,7 @@ private fun HistoryDetailView(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            FurDivider(Modifier.padding(vertical = 4.dp))
 
             if (!loaded) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -710,7 +714,7 @@ private fun NavButton(
     Box(
         Modifier
             .size(30.dp)
-            .clip(RoundedCornerShape(AppRadius.SM))
+            .clip(RoundedCornerShape(Radius.SM))
             .background(
                 if (enabled) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                 else Color.Transparent

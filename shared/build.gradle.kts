@@ -59,8 +59,7 @@ kotlin {
             api("org.json:json:20260814")
         }
 
-        // 核心单测（#28）：用本地 Gradle 缓存里已有的 JUnit4，
-        // 不引入 kotlin-test，避免离线构建解析不到依赖。
+        // 回归护栏：本地 Gradle 缓存已有 JUnit4，避免离线构建解析不到依赖。
         getByName("jvmTest").dependencies {
             implementation("junit:junit:4.13.2")
         }

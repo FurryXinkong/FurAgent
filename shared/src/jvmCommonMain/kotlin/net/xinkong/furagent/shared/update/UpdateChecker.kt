@@ -106,9 +106,7 @@ object UpdateChecker {
                                 hasUpdate = false,
                                 latestVersion = currentVersion,
                                 currentVersion = currentVersion,
-                                releaseNotes = "",
                                 downloadUrl = null,
-                                htmlUrl = PROJECT_URL,
                                 assets = emptyList()
                             )
                             cached = info
@@ -124,8 +122,6 @@ object UpdateChecker {
                     val json = JSONObject(body)
                     val tag = json.optString("tag_name").trim()
                     val latest = normalizeVersion(tag)
-                    val notes = json.optString("body").trim()
-                    val htmlUrl = json.optString("html_url").ifBlank { RELEASES_URL }
 
                     // 收集所有附件（名称 + 直链），再按平台挑。
                     // 不能边遍历边 break：一个 Release 同时挂 apk 和 exe，
@@ -146,9 +142,7 @@ object UpdateChecker {
                         hasUpdate = compareVersion(latest, currentVersion) > 0,
                         latestVersion = latest,
                         currentVersion = currentVersion,
-                        releaseNotes = notes,
                         downloadUrl = pickAsset(assets, platform),
-                        htmlUrl = htmlUrl,
                         assets = assets
                     )
                     cached = info
@@ -172,12 +166,6 @@ object UpdateChecker {
             val lower = a.name.lowercase()
             platform.extensions.any { lower.endsWith(it) }
         }?.url
-
-    /** 清掉缓存，测试用 */
-    fun clearCache() {
-        cached = null
-        cachedAt = 0L
-    }
 
     /**
      * 去掉 tag 前缀。GitHub 上常见 v1.2.3 / release-1.2.3 这类写法，
@@ -218,18 +206,14 @@ object UpdateChecker {
  * @param hasUpdate 是否有比本地更新的版本
  * @param latestVersion 远端最新版本号（已剥掉 v 前缀）
  * @param currentVersion 本地版本号
- * @param releaseNotes Release 说明正文（Markdown）
  * @param downloadUrl 直链下载地址，没有附件时为 null
- * @param htmlUrl Release 页面地址
  */
 data class UpdateInfo(
     val hasUpdate: Boolean,
     val latestVersion: String,
     val currentVersion: String,
-    val releaseNotes: String,
     /** 当前平台对应的安装包直链，没有则为 null */
     val downloadUrl: String?,
-    val htmlUrl: String,
     /** Release 的全部附件，缓存命中时用它重新按平台挑 */
     val assets: List<Asset> = emptyList()
 )

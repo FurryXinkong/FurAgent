@@ -84,7 +84,7 @@ fun LineNumberedTextViewer(
                         lineHeight = 18.sp,
                         fontFamily = FontFamily.Monospace,
                         color = bodyColor,
-                        softWrap = false,
+                        softWrap = true,
                         modifier = Modifier.padding(vertical = 1.dp)
                     )
                 }
@@ -113,24 +113,3 @@ fun LineNumberedTextViewer(
     }
 }
 
-/**
- * 把文本切成行，保留结尾的空行。
- *
- * Kotlin 自带 String.lines() 会吞掉末尾空行，阅读器里用户看到的
- * 「第 4 行是空行」就没了，所以这里手写切分（纯函数，commonMain 可用）。
- */
-fun splitTextToLines(text: String): List<String> {
-    if (text.isEmpty()) return listOf("")
-    val out = ArrayList<String>()
-    var start = 0
-    for (i in text.indices) {
-        if (text[i] == '\n') {
-            var end = i
-            if (end > start && text[end - 1] == '\r') end--
-            out.add(text.substring(start, end))
-            start = i + 1
-        }
-    }
-    if (start <= text.length) out.add(text.substring(start))
-    return out
-}

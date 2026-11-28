@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.tools
 
+import net.xinkong.furagent.shared.util.str
+import net.xinkong.furagent.shared.util.strOr
 import net.xinkong.furagent.desktop.data.DesktopPaths
 import net.xinkong.furagent.shared.tools.ToolResult
 import net.xinkong.furagent.shared.util.DiaryStore
@@ -24,7 +26,7 @@ object DiaryTools {
         ToolDef(
             name = "diary",
             displayName = "工作日记",
-            description = "工作日记（按天归档，一天一篇，多次写入自动追加）。" +
+            description = "Work diary (archived by day, one entry per day; multiple writes append automatically)." +
                     "op=write 写一条日记（需要 title 和 content，可选 tags 数组）：一个任务真正做完后调用一次，" +
                     "内容写清「用户要什么 → 怎么做的 → 改了哪些文件/命令 → 结果 → 坑与结论 → 下次接着做什么」，不要写空话。" +
                     "op=read 读日记（date=yyyy-MM-dd 指定某天，省略则读最近 days 天，默认 1 天；可选 keyword 只取含该词的条目）。" +
@@ -41,13 +43,13 @@ object DiaryTools {
 
     fun execute(name: String, args: JSONObject): ToolResult? {
         if (name != "diary") return null
-        val op = args.optString("op", "").trim().lowercase()
+        val op = args.str("op").lowercase()
         val root = DesktopPaths.dataDir()
         return when (op) {
             "write" -> {
-                val content = args.optString("content", "").trim()
+                val content = args.str("content")
                 if (content.isBlank()) return ToolResult.fail("未提供 content（日记正文不能为空）")
-                val title = args.optString("title", "").trim().ifBlank { "工作记录" }
+                val title = args.str("title").ifBlank { "工作记录" }
                 val tags = mutableListOf<String>()
                 args.optJSONArray("tags")?.let { arr ->
                     for (i in 0 until arr.length()) {
@@ -63,8 +65,8 @@ object DiaryTools {
                 }
             }
             "read" -> {
-                val date = args.optString("date", "").trim()
-                val keyword = args.optString("keyword", "").trim()
+                val date = args.str("date")
+                val keyword = args.str("keyword")
                 val days = args.optInt("days", 1)
                 val text = DiaryStore.read(
                     root = root,

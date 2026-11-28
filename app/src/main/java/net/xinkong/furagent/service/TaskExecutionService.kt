@@ -1,5 +1,11 @@
 package net.xinkong.furagent.service
 
+import net.xinkong.furagent.data.appPrefs
+
+import net.xinkong.furagent.shared.util.describe
+import net.xinkong.furagent.shared.data.Session
+import net.xinkong.furagent.shared.data.ChatMessage
+
 import android.app.*
 import android.content.Context
 import android.content.Intent
@@ -9,11 +15,19 @@ import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
 import net.xinkong.furagent.core.AgentLogger
+import net.xinkong.furagent.core.AgentRunner
 import net.xinkong.furagent.core.runAgentTurn
 import net.xinkong.furagent.data.*
 import net.xinkong.furagent.shared.util.DateFormats
+import net.xinkong.furagent.shared.rules.TaskCheckpoint
+import net.xinkong.furagent.shared.wake.WakeNext
+import net.xinkong.furagent.shared.wake.WakeStore
+import net.xinkong.furagent.shared.workbench.AgentWorkBoard
+import net.xinkong.furagent.shared.workbench.WorkbenchBridge
+import net.xinkong.furagent.superagent.AndroidSuperagent
 import net.xinkong.furagent.system.NotificationHelper
 import net.xinkong.furagent.system.ShizukuHelper
+import net.xinkong.furagent.wake.AndroidWake
 import net.xinkong.furagent.system.SpeechHelper
 import net.xinkong.furagent.tools.ToolRegistry
 import org.json.JSONObject
@@ -58,9 +72,6 @@ class TaskExecutionService : Service() {
             "net.xinkong.furagent.ACTION_SCHEDULED_AGENT_RESULT"
 
         // 朗读前的文本清洗（与 AgentRunner 保持一致）
-        private val RE_STRIP_URL = Regex("""https?://\S+""")
-        private val RE_STRIP_PATH = Regex("""/\S+""")
-        private val RE_STRIP_MARKDOWN = Regex("""[*_`#>\[\]()!]+""")
 
         fun start(context: Context, originalIntent: Intent) {
             val intent = Intent(context, TaskExecutionService::class.java).apply {
@@ -71,7 +82,7 @@ class TaskExecutionService : Service() {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "ERR",
-                    "[定时任务] startForegroundService 失败：${e.javaClass.simpleName}: ${e.message}"
+                    "[定时任务] startForegroundService 失败：${e.describe}"
                 )
             }
         }
@@ -93,7 +104,7 @@ class TaskExecutionService : Service() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "[定时任务] startForeground 失败：${e.javaClass.simpleName}: ${e.message}"
+                "[定时任务] startForeground 失败：${e.describe}"
             )
         }
         acquireWakeLock()
@@ -119,7 +130,7 @@ class TaskExecutionService : Service() {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "ERR",
-                    "[定时任务] 未捕获异常：${e.javaClass.simpleName}: ${e.message}"
+                    "[定时任务] 未捕获异常：${e.describe}"
                 )
             } finally {
                 // 让通知至少显示 1 秒，避免秒级任务的通知疯狂闪烁
@@ -205,7 +216,11 @@ class TaskExecutionService : Service() {
             "run_command" -> executeCron(intent, storedTask, appName)
             "notify" -> executeNotification(intent, storedTask)
             "run_workflow" -> executeWorkflow(intent, storedTask)
-            "run_agent" -> executeAgent(intent, storedTask)
+            // run_agent 与 wake 一样进工作台：闹钟只排队，统一循环负责跑 agent。
+            "run_agent" -> { enqueueScheduleAgent(intent, storedTask); drainWorkbench() }
+            // 事件工作台优先：事件本身就是工作理由，先干完再判断是否开口。
+            "wake" -> { enqueueWakeTrigger(); AndroidSuperagent.evaluateOnce(this); drainWorkbench() }
+            "work_event" -> { AndroidSuperagent.evaluateOnce(this); drainWorkbench() }
             "run_tool" -> executeTool(intent, storedTask)
             else -> executeOpenApp(intent, storedTask, appName)
         }
@@ -214,6 +229,286 @@ class TaskExecutionService : Service() {
         if (storedTask != null) {
             rescheduleNext(storedTask)
         }
+    }
+
+    /** 定时 run_agent 排成普通工作台工单，会话绑定写进工单本身。 */
+    private fun enqueueScheduleAgent(intent: Intent, task: ScheduledTask?) {
+        val prompt = task?.prompt?.ifBlank { null }
+            ?: intent.getStringExtra("prompt").orEmpty().ifBlank { null }
+        if (prompt == null) {
+            NotificationHelper.showGeneric(this, "AI 任务未执行", "未提供 prompt")
+            return
+        }
+        val stamp = System.currentTimeMillis() / 1000L
+        WorkbenchBridge.submit(filesDir, WorkbenchBridge.Submit(
+            source = AgentWorkBoard.SOURCE_TIMER,
+            kind = "run_agent",
+            title = task?.description?.ifBlank { "Scheduled agent task" } ?: "Scheduled agent task",
+            detail = "Scheduled run_agent task",
+            prompt = prompt,
+            fingerprint = AgentWorkBoard.fingerprint(
+                AgentWorkBoard.SOURCE_TIMER, "run_agent", "${task?.id ?: intent.hashCode()}|$stamp"
+            ),
+            priority = 5,
+            action = AgentWorkBoard.ACTION_AGENT,
+            sessionId = task?.sessionId.orEmpty()
+        ))
+    }
+
+    /** 闹钟到点先排一张 wake 工单，剩下的交给统一工作循环。 */
+    private fun enqueueWakeTrigger() {
+        val stamp = System.currentTimeMillis() / 1000L
+        WorkbenchBridge.submit(filesDir, WorkbenchBridge.Submit(
+            source = AgentWorkBoard.SOURCE_TIMER,
+            kind = "wake",
+            title = "Scheduled wake pass",
+            detail = "wake",
+            prompt = "Run the passive wake pass for the bound session.",
+            fingerprint = AgentWorkBoard.fingerprint(
+                AgentWorkBoard.SOURCE_TIMER, "wake", "alarm|$stamp"
+            ),
+            priority = 10,
+            action = AgentWorkBoard.ACTION_WAKE
+        ))
+    }
+
+    /**
+     * 事件工作台（移动端）：处理排队的环境事件。
+     *
+     * 桌面端由 AgentWorkLoop 常驻轮询；手机没有可靠的后台常驻权限，
+     * 所以在 wake 服务被闹钟拉起时顺带 drain 一次队列——这就是移动端能做到的
+     * 「醒来先看有没有活，有活先干活」。事件本身就是理由，不看作息时段、
+     * 不判断值不值得打扰用户。执行深度与前台会话相同。
+     */
+    private suspend fun drainWorkbench() {
+        val base = filesDir
+        repeat(3) { // 一次服务启动最多处理 3 条，避免闹钟窗口被吃光
+            if (AgentRunner.isRunning()) return
+            val event = AgentWorkBoard.takeNext(base) ?: return
+            AgentLogger.log("SYS", "[工作台] 处理事件 ${event.id}（${event.source}/${event.kind}）")
+
+            if (event.action == AgentWorkBoard.ACTION_WAKE) {
+                try {
+                    executeWake()
+                    AgentWorkBoard.complete(base, event.id, "wake pass finished")
+                } catch (e: Exception) {
+                    AgentWorkBoard.fail(base, event.id, e.describe, retry = true)
+                }
+                return@repeat
+            }
+
+            val settings = withContext(Dispatchers.IO) { SettingsStore.load(appPrefs()) }
+            val profile = settings.currentProfile()
+            if (profile == null || profile.apiKey.isBlank()) {
+                AgentWorkBoard.fail(base, event.id, "no model configured")
+                return
+            }
+            val schedule = withContext(Dispatchers.IO) { WakeStore.load(base) }
+            val sessionId = event.sessionId.ifBlank { schedule.primarySessionId }
+                .ifBlank { "workbench" }
+            val session = withContext(Dispatchers.IO) { SessionStore.load(this@TaskExecutionService, sessionId) }
+            val prompt = buildString {
+                appendLine("[Work event ${event.id}] ${event.title}")
+                if (event.detail.isNotBlank()) appendLine("[Detail] ${event.detail}")
+                if (event.prompt.isNotBlank()) appendLine("[Task from rule] ${event.prompt}")
+                TaskCheckpoint.load(base)?.let { cp ->
+                    if (TaskCheckpoint.isFresh(cp)) appendLine(TaskCheckpoint.renderForPrompt(cp))
+                }
+                appendLine("Work quietly. Write SKIP on the last line if nothing is worth reporting.")
+            }
+
+            var finalHistory: List<ChatMessage> = emptyList()
+            var errorText = ""
+            try {
+                runAgentTurn(
+                    profile = profile,
+                    history = session?.messages.orEmpty() + ChatMessage(role = "user", content = prompt),
+                    maxTurns = settings.maxToolCallLoops.coerceAtLeast(1),
+                    context = this@TaskExecutionService,
+                    settings = settings,
+                    cancelGen = 0L,
+                    onHistoryChanged = { h -> finalHistory = h },
+                    onThinking = { },
+                    onError = { err -> errorText = err },
+                    onReasoning = { },
+                    onStreamChunk = { },
+                    onStreamCommit = { },
+                    onFinish = { },
+                    sessionPrompt = session?.systemPrompt.orEmpty(),
+                    sampling = session?.sampling
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AgentWorkBoard.fail(base, event.id, e.describe, retry = true)
+                return
+            }
+            if (errorText.isNotBlank()) {
+                AgentWorkBoard.fail(base, event.id, errorText, retry = true)
+                return
+            }
+
+            val reply = finalHistory.lastOrNull {
+                it.role == "assistant" && it.type == "text" && it.content.isNotBlank()
+            }?.content?.trim().orEmpty()
+            val parsed = WakeNext.parse(reply)
+            TaskCheckpoint.updateFromOutput(base, sessionId, reply, note = "from mobile work event: ${event.title}")
+            AgentWorkBoard.complete(base, event.id, parsed.text)
+            withContext(Dispatchers.IO) { writeAgentResultToSession(sessionId, finalHistory) }
+            AgentLogger.log("SYS", "[工作台] 事件 ${event.id} 已处理")
+        }
+    }
+
+    /**
+     * 作息唤醒：闹钟到点后跑一次。
+     *
+     * 与 run_agent 的差别只在开头和收尾：
+     *  - 说什么由 [AndroidWake] 按同一份作息配置拼（环境 + 人格 + 最近说过的话）
+     *  - 模型只回 SKIP 就什么都不做，也不记开口次数（钱花在判断上，不花在打扰上）
+     *  - 说完立刻排下一次睡眠：手机没有"醒着窗口"，也不需要挂着连接等
+     */
+    private suspend fun executeWake() {
+        val s = AndroidWake.schedule(this)
+        if (!s.isAmbient()) {
+            AndroidWake.cancel(this)
+            return
+        }
+        val now = System.currentTimeMillis()
+
+        if (!s.hasPrimary()) {
+            AgentLogger.log("SYS", "[作息] 醒来但未绑定主对话，跳过")
+            AndroidWake.reschedule(this)
+            return
+        }
+        if (!AndroidWake.canSpeak(this, now)) {
+            AgentLogger.log("SYS", "[作息] 醒来但没开口：${AndroidWake.skipReason(this, now)}")
+            AndroidWake.reschedule(this)
+            return
+        }
+
+        // AI 正在说话时冻结被动唤醒：开口会和正在生成的回复抢位置，
+        // 且任务结束落盘会把唤醒消息覆盖掉。冻结后重置下次醒来，
+        // 让 AI 说完话后下一轮再主动开口（applyNext 会重新设闹钟）。
+        if (AgentRunner.isRunning()) {
+            AndroidWake.applyNext(this, null, false, now)
+            AgentLogger.log("SYS", "[作息] AI 正在说话，被动唤醒冻结并重置到下次醒来")
+            return
+        }
+
+        val prefs = appPrefs()
+        val settings = SettingsStore.load(prefs)
+        val profile = settings.currentProfile()
+        if (profile == null || profile.apiKey.isBlank()) {
+            AgentLogger.log("ERR", "[作息] 未配置模型或 API Key，跳过本次唤醒")
+            AndroidWake.reschedule(this)
+            return
+        }
+
+        val sessionId = s.primarySessionId
+        // 刚醒先缓一会儿再开口（配置里的 reply_delay_seconds）
+        if (s.rhythm.replyDelaySeconds > 0) delay(s.rhythm.replyDelaySeconds * 1000L)
+        val prompt = AndroidWake.buildPrompt(this, "睡够了", now)
+        AgentLogger.log("SYS", "[作息] 醒来，准备开口（会话=$sessionId）")
+
+        val baseHistory = withContext(Dispatchers.IO) {
+            SessionStore.load(this@TaskExecutionService, sessionId)
+        }?.messages.orEmpty()
+        val history = baseHistory + ChatMessage(role = "user", content = prompt)
+        var finalHistory: List<ChatMessage> = history
+        var errorText = ""
+        val session = withContext(Dispatchers.IO) {
+            SessionStore.load(this@TaskExecutionService, sessionId)
+        }
+        val sessionPrompt = session?.systemPrompt ?: ""
+
+        try {
+            runAgentTurn(
+                profile = profile,
+                history = history,
+                maxTurns = minOf(settings.maxToolCallLoops, 2).coerceAtLeast(1),
+                context = this@TaskExecutionService,
+                settings = settings,
+                cancelGen = 0L,
+                onHistoryChanged = { h -> finalHistory = h },
+                onThinking = { },
+                onError = { err -> errorText = err },
+                onReasoning = { },
+                onStreamChunk = { },
+                onStreamCommit = { },
+                onFinish = { },
+                sessionPrompt = sessionPrompt,
+                sampling = session?.sampling
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AgentLogger.log("ERR", "[作息] 异常：${e.describe}")
+            AndroidWake.reschedule(this)
+            return
+        }
+
+        if (errorText.isNotBlank()) {
+            AgentLogger.log("ERR", "[作息] 失败：$errorText")
+            AndroidWake.reschedule(this)
+            return
+        }
+
+        val reply = finalHistory.lastOrNull {
+            it.role == "assistant" && it.type == "text" && it.content.isNotBlank()
+        }?.content?.trim().orEmpty()
+
+        // NEXT_WAKE 是调度指令，不是发给对方的话。
+        val parsed = net.xinkong.furagent.shared.wake.WakeNext.parse(reply)
+        val textReply = parsed.text
+        if (textReply.isBlank() || parsed.skip) {
+            AgentLogger.log("SYS", "[作息] 醒来后决定不打扰，继续睡")
+            if (parsed.hasDirective) AndroidWake.applyNext(this, parsed.seconds, parsed.never, now)
+            else AndroidWake.reschedule(this)
+            return
+        }
+
+        // 连发：像真人那样把话拆成几条，每条一个气泡。
+        val lines = textReply.split('\n').map { it.trim() }.filter { it.isNotBlank() }
+        val messages = if (s.rhythm.burst <= 1) {
+            listOf(lines.joinToString(" ").take(s.report.maxChars))
+        } else {
+            lines.take(s.rhythm.burst).map { it.take(s.report.maxChars) }.filter { it.isNotBlank() }
+        }.ifEmpty { listOf(textReply.take(s.report.maxChars)) }
+        val text = messages.joinToString(" ")
+
+        // 结构性去重：同一个场景里模型容易给出同一句话，这里比对实际文本。
+        val recent = AndroidWake.recentSpoken(this, now).map { it.first }
+        if (net.xinkong.furagent.shared.wake.WakeRepeat.isRepeat(text, recent) ||
+            net.xinkong.furagent.shared.wake.WakeTopic.isTopicRepeat(text, recent)
+        ) {
+            AgentLogger.log("SYS", "[作息] 和上次说的是同一件事，这次跳过")
+            AndroidWake.reschedule(this)
+            return
+        }
+
+        // 写回主对话强制开启，保留上下文链。
+        withContext(Dispatchers.IO) { writeAgentResultToSession(sessionId, finalHistory) }
+        // 永远走一次：burst=1 时也要把最后一条里的 NEXT_WAKE 指令换成干净的消息，
+        // 否则调度指令会残留在主对话历史里，既误导模型又让上下文变大。
+        withContext(Dispatchers.IO) { appendBurstMessages(sessionId, messages) }
+        sendBroadcast(
+            Intent(ACTION_SCHEDULED_AGENT_RESULT).apply {
+                setPackage(packageName)
+                putExtra("session_id", sessionId)
+            }
+        )
+
+        AndroidWake.markSpoke(this, now)
+        AndroidWake.rememberSpoken(this, text, now)
+        speakIfEnabled(s.report.tts, text)
+        // 主动唤醒也走统一的「最终回复弹窗」开关，避免只有主动消息才弹窗。
+        if (settings.notifyFinalReply) {
+            NotificationHelper.showGeneric(this, "AI 已回复", text.take(200))
+        }
+
+        AgentLogger.log("SYS", "[作息] 已开口：${text.take(120)}")
+        if (parsed.hasDirective) AndroidWake.applyNext(this, parsed.seconds, parsed.never, now)
+        else AndroidWake.reschedule(this)
     }
 
     private suspend fun executeCron(intent: Intent, task: ScheduledTask?, appName: String) {
@@ -254,7 +549,7 @@ class TaskExecutionService : Service() {
         AgentLogger.log("SYS", "[定时任务] 开始执行工作流：$name")
 
         try {
-            val prefs = getSharedPreferences("FurAgentPrefs", MODE_PRIVATE)
+            val prefs = appPrefs()
             val settings = SettingsStore.load(prefs)
             val args = JSONObject().apply {
                 put("op", "run")
@@ -272,7 +567,7 @@ class TaskExecutionService : Service() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "[定时任务] 工作流执行异常：${e.javaClass.simpleName}: ${e.message}"
+                "[定时任务] 工作流执行异常：${e.describe}"
             )
             NotificationHelper.showGeneric(
                 this,
@@ -304,7 +599,7 @@ class TaskExecutionService : Service() {
 
         AgentLogger.log("SYS", "[定时任务] run_tool 开始：$toolName")
         try {
-            val prefs = getSharedPreferences("FurAgentPrefs", MODE_PRIVATE)
+            val prefs = appPrefs()
             val settings = SettingsStore.load(prefs)
             val result = withContext(Dispatchers.IO) {
                 ToolRegistry.execute(toolName, args, this@TaskExecutionService, settings)
@@ -318,7 +613,7 @@ class TaskExecutionService : Service() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "[定时任务] 工具执行异常：${e.javaClass.simpleName}: ${e.message}"
+                "[定时任务] 工具执行异常：${e.describe}"
             )
             NotificationHelper.showGeneric(
                 this,
@@ -328,136 +623,6 @@ class TaskExecutionService : Service() {
         }
     }
 
-    /**
-     * AI 主动说话 run_agent 动作执行。
-     *
-     * 调用 LLM API 获取回复，如果任务绑定了 sessionId，
-     * 将结果作为 assistant 消息写回该会话（结果回流）。
-     */
-    /**
-     * AI 主动说话 run_agent 动作执行。
-     *
-     * 与桌面端对齐 旧实现是手写的非流式 HTTP 单轮问答，导致三个问题：
-     *   1. 没有工具能力（AI 只能空口说话，不能查天气/读文件/发消息）
-     *   2. 没有记忆、没有系统提示词、没有会话上下文
-     *   3. 结果只发通知，不朗读 —— 用户问的「为什么只能通知不能说话」就是这个
-     *
-     * 现在改为复用 runAgentTurn（与聊天页完全同一条链路）：
-     *   - 完整 Agent 循环：工具调用、记忆、系统提示词、多轮
-     *   - 绑定了 sessionId 时，把该会话历史作为上下文，结果追加回该会话
-     *   - 执行完按 autoSpeakReplies 用 TTS 朗读（这就是「让 AI 说话」）
-     *   - 广播通知 UI 实时刷新
-     */
-    private suspend fun executeAgent(intent: Intent, task: ScheduledTask?) {
-        val prompt = task?.prompt?.ifBlank { null }
-            ?: intent.getStringExtra("prompt").orEmpty().ifBlank { null }
-        if (prompt == null) {
-            NotificationHelper.showGeneric(this, "AI 任务未执行", "未提供 prompt")
-            return
-        }
-
-        val prefs = getSharedPreferences("FurAgentPrefs", MODE_PRIVATE)
-        val settings = SettingsStore.load(prefs)
-        val profile = settings.currentProfile()
-        if (profile == null || profile.apiKey.isBlank()) {
-            NotificationHelper.showGeneric(this, "AI 任务未执行", "未配置模型或 API Key")
-            return
-        }
-
-        val sessionId = task?.sessionId.orEmpty()
-        AgentLogger.log(
-            "SYS",
-            "[定时任务] run_agent 开始（${profile.name}，会话=${sessionId.ifBlank { "无" }}）：${prompt.take(100)}"
-        )
-
-        // 绑定会话时以该会话历史为上下文；未绑定则空历史（纯问答）
-        val baseHistory: List<ChatMessage> = if (sessionId.isNotBlank()) {
-            withContext(Dispatchers.IO) { SessionStore.load(this@TaskExecutionService, sessionId) }
-                ?.messages.orEmpty()
-        } else emptyList()
-
-        // 把本次 prompt 作为 user 消息追加
-        val history = baseHistory + ChatMessage(role = "user", content = prompt)
-
-        // 定时任务无人值守，不响应主会话的"停止"按钮，取消代际传 0 表示不检查。
-        // 为什么不能传 AgentSession.beginTask() 的返回值：
-        //   generation 是全局单例，定时任务调 beginTask() 会把主 Agent 的代际顶掉，
-        //   主 Agent 下一次工具执行 cancelled() 返回 true，工具被静默跳过。
-        val cancelGen = 0L
-
-        var finalHistory: List<ChatMessage> = history
-        var errorText = ""
-
-        // 会话专用提示词：与聊天页 AgentRunner.start 保持一致
-        val sessionPrompt = if (sessionId.isNotBlank()) {
-            withContext(Dispatchers.IO) { SessionStore.load(this@TaskExecutionService, sessionId) }
-                ?.systemPrompt ?: ""
-        } else ""
-
-        try {
-            runAgentTurn(
-                profile = profile,
-                history = history,
-                maxTurns = settings.maxToolCallLoops.coerceAtLeast(1),
-                context = this@TaskExecutionService,
-                settings = settings,
-                cancelGen = cancelGen,
-                onHistoryChanged = { h -> finalHistory = h },
-                onThinking = { },
-                onError = { err -> errorText = err },
-                onReasoning = { },
-                onStreamChunk = { },
-                onStreamCommit = { },
-                onFinish = { },
-                sessionPrompt = sessionPrompt
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AgentLogger.log("ERR", "[定时任务] run_agent 异常：${e.javaClass.simpleName}: ${e.message}")
-            NotificationHelper.showGeneric(this, "AI 任务失败", e.message ?: "未知错误")
-            return
-        }
-
-        if (errorText.isNotBlank()) {
-            AgentLogger.log("ERR", "[定时任务] run_agent 失败：$errorText")
-            NotificationHelper.showGeneric(this, "AI 任务失败", errorText.take(200))
-            return
-        }
-
-        // 取本轮最后一条 AI 正文（跳过工具消息 / 思考消息）
-        val reply = finalHistory.lastOrNull {
-            it.role == "assistant" && it.type == "text" && it.content.isNotBlank()
-        }?.content.orEmpty()
-
-        if (reply.isBlank()) {
-            AgentLogger.log("ERR", "[定时任务] run_agent 未产出正文")
-            NotificationHelper.showGeneric(this, "AI 任务失败", "模型未返回内容")
-            return
-        }
-
-        AgentLogger.log("SYS", "[定时任务] run_agent 完成：${reply.take(200)}")
-
-        // 结果回流：整轮历史写回会话（含工具调用过程，与聊天页一致）
-        if (sessionId.isNotBlank()) {
-            val written = withContext(Dispatchers.IO) {
-                writeAgentResultToSession(sessionId, finalHistory)
-            }
-            if (written) {
-                val refreshIntent = Intent(ACTION_SCHEDULED_AGENT_RESULT).apply {
-                    setPackage(packageName)
-                    putExtra("session_id", sessionId)
-                }
-                sendBroadcast(refreshIntent)
-                AgentLogger.log("SYS", "[定时任务] 结果已写入会话 $sessionId")
-            }
-        }
-
-        // 让 AI 说话 与聊天页 autoSpeakReplies 同一开关、同一实现
-        speakIfEnabled(settings.autoSpeakReplies, reply)
-
-        NotificationHelper.showGeneric(this, "AI 已回复", reply.take(200))
-    }
 
     /**
      * 朗读 AI 回复。
@@ -494,6 +659,28 @@ class TaskExecutionService : Service() {
      *
      * @return true 写入成功，false 会话不存在或写入失败
      */
+    /**
+     * 把连发的第 2..N 条追加成独立消息。
+     *
+     * writeAgentResultToSession 会把整轮历史写回去，其中包含模型那条完整回复；
+     * 这里把它替换成第一条，再把剩下的按顺序补上，界面上看起来就是真人连发。
+     */
+    private fun appendBurstMessages(sessionId: String, messages: List<String>) {
+        val session = SessionStore.load(this, sessionId) ?: return
+        val list = session.messages.toMutableList()
+        val lastIdx = list.indexOfLast { it.role == "assistant" && it.type == "text" && it.content.isNotBlank() }
+        if (lastIdx >= 0) {
+            list[lastIdx] = list[lastIdx].copy(content = messages.first())
+        }
+        for (i in 1 until messages.size) {
+            list.add(ChatMessage(role = "assistant", content = messages[i], type = "text"))
+        }
+        SessionStore.save(
+            this,
+            session.copy(messages = list, updatedAt = System.currentTimeMillis())
+        )
+    }
+
     private fun writeAgentResultToSession(sessionId: String, history: List<ChatMessage>): Boolean {
         return try {
             val session: Session = SessionStore.load(this, sessionId) ?: run {
@@ -509,7 +696,7 @@ class TaskExecutionService : Service() {
             )
             true
         } catch (e: Exception) {
-            AgentLogger.log("ERR", "[定时任务] 写入会话结果失败：${e.javaClass.simpleName}: ${e.message}")
+            AgentLogger.log("ERR", "[定时任务] 写入会话结果失败：${e.describe}")
             false
         }
     }
@@ -602,7 +789,7 @@ class TaskExecutionService : Service() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "[定时任务] 创建渠道失败：${e.javaClass.simpleName}: ${e.message}"
+                "[定时任务] 创建渠道失败：${e.describe}"
             )
         }
     }
@@ -662,7 +849,7 @@ class TaskExecutionService : Service() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "[定时任务] 释放 WakeLock 失败：${e.javaClass.simpleName}: ${e.message}"
+                "[定时任务] 释放 WakeLock 失败：${e.describe}"
             )
         }
         wakeLock = null

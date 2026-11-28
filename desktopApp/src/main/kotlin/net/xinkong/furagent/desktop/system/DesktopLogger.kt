@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.system
 
+import net.xinkong.furagent.shared.util.describe
+
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -184,7 +186,7 @@ object DesktopLogger {
             file.writeText(buildMarkdown(label, entries), Charsets.UTF_8)
             file
         } catch (e: Exception) {
-            error("Logger", "导出日志 Markdown 失败：${e.javaClass.simpleName}: ${e.message}")
+            error("Logger", "导出日志 Markdown 失败：${e.describe}")
             null
         }
     }
@@ -210,6 +212,8 @@ object DesktopLogger {
         if (!dir.exists()) return emptyList()
         return dir.listFiles { f -> f.extension == "log" }
             ?.map { it.name.removeSuffix(".log") }
+            // 看门狗会把线程栈写成 stuck-<毫秒>.log；那不是日志日期，不能混进筛选栏。
+            ?.filter { it.length == 10 && DateFormats.normalizeObservedAt(it) == it }
             ?.sortedDescending()
             ?: emptyList()
     }

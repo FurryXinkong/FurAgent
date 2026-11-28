@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.ui
 
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -7,8 +9,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,9 +24,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import net.xinkong.furagent.desktop.core.TaskRuntime
-import net.xinkong.furagent.desktop.ui.theme.Radius
-import net.xinkong.furagent.desktop.ui.theme.Shadow
 import net.xinkong.furagent.shared.icons.Icons
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.Shadow
 import net.xinkong.furagent.shared.util.formatDuration
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -53,34 +53,29 @@ fun TaskFloatingBar(modifier: Modifier = Modifier) {
 
     AnimatedVisibility(
         visible = hasTasks,
-        enter = fadeIn(tween(180)) + scaleIn(
-            animationSpec = tween(220, easing = FastOutSlowInEasing),
+        enter = fadeIn(furSpec(Motion.NORMAL_MS)) + scaleIn(
+            animationSpec = furSpec(Motion.NORMAL_MS),
             initialScale = 0.94f,
             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f)
         ),
-        exit = fadeOut(tween(140)) + scaleOut(
-            animationSpec = tween(180, easing = FastOutSlowInEasing),
+        exit = fadeOut(furSpec(Motion.QUICK_MS)) + scaleOut(
+            animationSpec = furSpec(Motion.NORMAL_MS),
             targetScale = 0.94f,
             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f)
         ),
         modifier = modifier
     ) {
         val visible = tasks.takeLast(3)
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.widthIn(max = 620.dp)
+        // 用普通 Column，不用 ScrollableLazyColumn：
+        // 后者内部是 LazyColumn(Modifier.fillMaxSize())，放在这个 wrap-content 浮层里
+        // 会撑到父容器（主窗口全屏 Box）的整个高度，形成一块从浮层延伸到屏幕底部的
+        // 透明可滚动命中区，吞掉下方所有点击；浮层一消失就恢复——正是用户报的现象。
+        // 最多 3 条卡片，本就不需要滚动；整体淡入淡出仍由外层 AnimatedVisibility 提供。
+        Column(
+            modifier = Modifier.widthIn(max = 620.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(visible, key = { it.id }) { task ->
-                Box(
-                    Modifier.animateItem(
-                        fadeInSpec = tween(220, easing = FastOutSlowInEasing),
-                        placementSpec = tween(260, easing = FastOutSlowInEasing),
-                        fadeOutSpec = tween(160, easing = FastOutSlowInEasing)
-                    )
-                ) {
-                    TaskFloatItem(task)
-                }
-            }
+            visible.forEach { task -> TaskFloatItem(task) }
         }
     }
 }
@@ -90,17 +85,10 @@ private fun TaskFloatItem(task: TaskRuntime.RunningTask) {
     var expanded by remember(task.id) { mutableStateOf(false) }
     var showFullDialog by remember(task.id) { mutableStateOf(false) }
 
-    var elapsedMs by remember(task.id) { mutableLongStateOf(task.elapsedMs) }
-    LaunchedEffect(task.id, task.running) {
-        if (!task.running) {
-            elapsedMs = task.elapsedMs
-            return@LaunchedEffect
-        }
-        while (true) {
-            elapsedMs = task.elapsedMs
-            delay(1000.milliseconds)
-        }
-    }
+    // 时长直接读 TaskRuntime 的计算属性，不再各自维护本地秒表快照。
+    // TaskFloatingBar 顶层每秒 tickCleanup() → refresh() 发新列表驱动重组，
+    // 这里的数字与悬浮状态窗、工具结果共用同一口径（now - startedAt）。
+    val elapsedMs = task.elapsedMs
 
     val (icon, tint, title) = when {
         task.running -> Triple(Icons.Default.PlayArrow, AccentColor(), "正在执行：${task.displayName}")
@@ -147,14 +135,14 @@ private fun TaskFloatItem(task: TaskRuntime.RunningTask) {
                     Icons.Default.OpenInFull,
                     onClick = { showFullDialog = true },
                     tint = TextSecondary(),
-                    size = 24.dp
+                    size = 30.dp
                 )
                 if (hasOutput) {
                     IconActionButton(
                         if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                         onClick = { expanded = !expanded },
                         tint = TextSecondary(),
-                        size = 24.dp
+                        size = 30.dp
                     )
                 }
                 IconActionButton(
@@ -164,7 +152,7 @@ private fun TaskFloatItem(task: TaskRuntime.RunningTask) {
                         else TaskRuntime.remove(task.id)
                     },
                     tint = if (task.running) ErrorColor() else TextSecondary(),
-                    size = 24.dp
+                    size = 30.dp
                 )
             }
 
@@ -203,14 +191,14 @@ private fun TaskFloatItem(task: TaskRuntime.RunningTask) {
 
             AnimatedVisibility(
                 visible = expanded && hasOutput,
-                enter = fadeIn(tween(180)) +
+                enter = fadeIn(furSpec(Motion.NORMAL_MS)) +
                         expandVertically(
-                            animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            animationSpec = furSpec(Motion.EXPAND_MS),
                             expandFrom = Alignment.Top
                         ),
-                exit = fadeOut(tween(140)) +
+                exit = fadeOut(furSpec(Motion.QUICK_MS)) +
                         shrinkVertically(
-                            animationSpec = tween(200, easing = FastOutSlowInEasing),
+                            animationSpec = furSpec(Motion.NORMAL_MS),
                             shrinkTowards = Alignment.Top
                         )
             ) {
@@ -248,8 +236,8 @@ private fun TaskFloatItem(task: TaskRuntime.RunningTask) {
 
             AnimatedVisibility(
                 visible = !expanded && hasOutput && task.progress == null && task.detail.isNotBlank(),
-                enter = fadeIn(tween(160)) + expandVertically(tween(200)),
-                exit = fadeOut(tween(120)) + shrinkVertically(tween(160))
+                enter = fadeIn(furSpec(Motion.QUICK_MS)) + expandVertically(furSpec(Motion.NORMAL_MS)),
+                exit = fadeOut(furSpec(Motion.QUICK_MS)) + shrinkVertically(furSpec(Motion.QUICK_MS))
             ) {
                 Column {
                     Spacer(Modifier.height(6.dp))
@@ -266,8 +254,8 @@ private fun TaskFloatItem(task: TaskRuntime.RunningTask) {
 
             AnimatedVisibility(
                 visible = task.running && !hasOutput && task.progress == null,
-                enter = fadeIn(tween(160)) + expandVertically(tween(200)),
-                exit = fadeOut(tween(120)) + shrinkVertically(tween(160))
+                enter = fadeIn(furSpec(Motion.QUICK_MS)) + expandVertically(furSpec(Motion.NORMAL_MS)),
+                exit = fadeOut(furSpec(Motion.QUICK_MS)) + shrinkVertically(furSpec(Motion.QUICK_MS))
             ) {
                 Column {
                     Spacer(Modifier.height(6.dp))
@@ -298,37 +286,31 @@ private fun TaskFullDialog(
 
     val scale by animateFloatAsState(
         targetValue = if (visible) 1f else 0.92f,
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        animationSpec = furSpec(Motion.NORMAL_MS),
         label = "fullDialogScale"
     )
     val alpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        animationSpec = furSpec(Motion.NORMAL_MS),
         label = "fullDialogAlpha"
     )
     val scrimAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        animationSpec = furSpec(Motion.NORMAL_MS),
         label = "fullDialogScrim"
     )
 
-    var elapsedMs by remember(task.id) { mutableLongStateOf(task.elapsedMs) }
-    LaunchedEffect(task.id, task.running) {
-        if (!task.running) {
-            elapsedMs = task.elapsedMs
-            return@LaunchedEffect
-        }
-        while (true) {
-            elapsedMs = System.currentTimeMillis() - task.startedAt
-            delay(1000.milliseconds)
-        }
-    }
+    // 全屏对话框与浮条共用 TaskRuntime 的实时时长；外层浮条的每秒 refresh
+    // 会持续重组这里，无需第二个独立的秒表协程。
+    val elapsedMs = task.elapsedMs
 
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(
             usePlatformDefaultWidth = false,
-            dismissOnClickOutside = true
+            // P2 #5：任务面板是可操作配置界面，误触遮罩不应关闭。
+            dismissOnClickOutside = false,
+            dismissOnBackPress = false
         )
     ) {
         Box(
@@ -339,7 +321,7 @@ private fun TaskFullDialog(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onDismiss
+                    onClick = {}
                 ),
             contentAlignment = Alignment.Center
         ) {

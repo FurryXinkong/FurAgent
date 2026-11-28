@@ -1,11 +1,13 @@
 package net.xinkong.furagent.data
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.content.Context
 import androidx.core.content.edit
 import net.xinkong.furagent.core.AgentLogger
 
 object CrashStore {
-    private const val PREFS = "FurAgentPrefs"
+    private const val PREFS = AppPrefs.FILE_NAME
     private const val KEY_CRASH = "last_crash"
     private const val KEY_CRASH_TIME = "last_crash_time"
 
@@ -19,7 +21,7 @@ object CrashStore {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "保存崩溃信息失败：${e.javaClass.simpleName}: ${e.message}"
+                "保存崩溃信息失败：${e.describe}"
             )
         }
     }
@@ -42,7 +44,7 @@ object CrashStore {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "清除崩溃信息失败：${e.javaClass.simpleName}: ${e.message}"
+                "清除崩溃信息失败：${e.describe}"
             )
         }
     }

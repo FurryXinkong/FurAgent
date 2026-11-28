@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.ui
 
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -48,17 +50,17 @@ fun ImageViewerDialog(
 
     val scrimAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        animationSpec = furSpec(Motion.NORMAL_MS),
         label = "imgViewerScrim"
     )
     val contentScale by animateFloatAsState(
         targetValue = if (visible) 1f else 0.92f,
-        animationSpec = tween(240, easing = FastOutSlowInEasing),
+        animationSpec = furSpec(Motion.EXPAND_MS),
         label = "imgViewerScale"
     )
     val contentAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        animationSpec = furSpec(Motion.NORMAL_MS),
         label = "imgViewerAlpha"
     )
 
@@ -180,7 +182,7 @@ fun ImageViewerDialog(
                         )
                     }
                 }
-                HoverTip(net.xinkong.furagent.shared.i18n.Localization.t("ui.close")) {
+                HoverTip(net.xinkong.furagent.shared.i18n.Localization.t("common.close")) {
                     IconActionButton(
                         icon = Icons.Default.Close,
                         onClick = onDismiss,

@@ -3,6 +3,7 @@ package net.xinkong.furagent.desktop.system
 import net.xinkong.furagent.desktop.data.DesktopPaths
 import net.xinkong.furagent.desktop.data.DesktopSessionStore
 import net.xinkong.furagent.desktop.system.TempCleaner.PROTECTED_NAMES
+import net.xinkong.furagent.shared.data.SessionMeta
 import net.xinkong.furagent.shared.util.ImagePathExtractor
 import java.io.File
 import java.util.*
@@ -130,11 +131,21 @@ object TempCleaner {
         }
     }
 
+    // 会话正文扫描很贵（逐个 load 全部会话解析消息），而设置页打开/刷新都会调。
+    // 用会话 id+updatedAt 拼签名：不变就复用上次的统计，只有会话变动才重扫。
+    private var cachedUsageSig: String? = null
+    private var cachedUsage: Pair<Int, Long> = 0 to 0L
+
     /** 统计 temp 目录中「会被清理的」文件占用（用于设置页展示）。 */
     fun generatedUsage(): Pair<Int, Long> {
         val dir = DesktopPaths.tempDir()
         if (!dir.exists()) return 0 to 0L
-        val referenced = collectReferencedImagePaths()
+        val metas = try { DesktopSessionStore.list() } catch (_: Exception) { emptyList() }
+        // 目录内文件数/大小也纳入签名：清完 temp 后即使会话没动也要重新统计。
+        val filesSig = (dir.listFiles()?.sumOf { f -> if (f.isFile) f.length() else 0L } ?: 0L)
+        val sig = metas.joinToString("|") { "${it.id}:${it.updatedAt}" } + "#$filesSig"
+        if (sig == cachedUsageSig) return cachedUsage
+        val referenced = collectReferencedImagePaths(metas)
         var count = 0
         var bytes = 0L
         fun walk(d: File) {
@@ -149,7 +160,10 @@ object TempCleaner {
             }
         }
         walk(dir)
-        return count to bytes
+        val out = count to bytes
+        cachedUsageSig = sig
+        cachedUsage = out
+        return out
     }
 
     // 内部实现
@@ -160,7 +174,7 @@ object TempCleaner {
      * 复用双端共用的 ImagePathExtractor，覆盖各种写法。
      * 任何异常都返回空集——保守起见：扫不出来时按默认时间规则清理（不会导致 temp 无限膨胀）。
      */
-    private fun collectReferencedImagePaths(): Set<String> {
+    private fun collectReferencedImagePaths(metas: List<SessionMeta> = DesktopSessionStore.list()): Set<String> {
         val out = HashSet<String>()
         // 目录规范化前，旧消息里的截图路径指向 ~/.furagent/screenshots/；
         // 迁移后文件已复制到 temp/screenshots/，但消息文本不会自动改。
@@ -168,7 +182,7 @@ object TempCleaner {
         val oldShots = File(DesktopPaths.rootDir(), "screenshots").absolutePath.replace('\\', '/')
         val newShots = DesktopPaths.screenshotsDir().absolutePath.replace('\\', '/')
         try {
-            for (meta in DesktopSessionStore.list()) {
+            for (meta in metas) {
                 val s = DesktopSessionStore.load(meta.id) ?: continue
                 for (m in s.messages) {
                     if (m.content.isBlank()) continue

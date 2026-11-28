@@ -1,10 +1,13 @@
 package net.xinkong.furagent.desktop.data
 
+import net.xinkong.furagent.desktop.system.DesktopPlatform
+
+import net.xinkong.furagent.shared.util.describe
+
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.shared.ExpertPreset
 import net.xinkong.furagent.shared.SecretCodec
 import net.xinkong.furagent.shared.ThinkingLevel
-import net.xinkong.furagent.shared.WorkMode
 import net.xinkong.furagent.shared.util.FileRecovery
 import org.json.JSONArray
 import org.json.JSONObject
@@ -36,9 +39,9 @@ data class DesktopModelProfile(
      * 写作/创意场景可调高。
      */
     val temperature: Double = 0.1,
-    /** 存在惩罚（-2.0 ~ 2.0）。默认 0.0（不干预）。 */
+    /** 存在惩罚（-1.0 ~ 1.0）。默认 0.0（不干预）。 */
     val presencePenalty: Double = 0.0,
-    /** 频率惩罚（-2.0 ~ 2.0）。默认 0.0（不干预）。 */
+    /** 频率惩罚（-1.0 ~ 1.0）。默认 0.0（不干预）。 */
     val frequencyPenalty: Double = 0.0,
     /**
      * API 协议："openai"（默认，Chat Completions 兼容）/ "anthropic"（Messages 兼容）。
@@ -46,7 +49,9 @@ data class DesktopModelProfile(
      * 同一个服务商可能同时提供两种协议（如小米 MiMo），
      * 请求体、响应体、鉴权头完全不同，必须显式区分。
      */
-    val protocol: String = "openai"
+    val protocol: String = "openai",
+    /** 余额接口地址：非空则在每轮对话结束后查询并显示余额，留空则完全不查、不显示。 */
+    val balanceUrl: String = ""
 )
 
 data class ModelPreset(
@@ -118,11 +123,16 @@ data class DesktopSettings(
      */
     val contextTokenBudgetK: Int = 100,
 
+    /** 压缩触发比例（百分比 50~95），默认 85。用量占预算达到该比例时压缩旧对话。 */
+    val compactRatioPercent: Int = 85,
+
     val systemPromptMode: String = "append",
     val systemPromptAddon: String = "",
     val systemPromptFull: String = "",
 
     val autoSpeak: Boolean = false,
+    /** AI 每轮最终回复完成后弹系统通知（工作过程不弹）。 */
+    val notifyFinalReply: Boolean = false,
     val port: Int = 8425,
 
     /**
@@ -130,8 +140,6 @@ data class DesktopSettings(
      * 四档：关闭 / 快速 / 标准 / 深度。默认关闭。
      */
     val thinkingLevel: ThinkingLevel = ThinkingLevel.DEFAULT,
-    /** 工作模式：auto / agent / plan / ask，见 shared.WorkMode。 */
-    val workMode: String = WorkMode.AUTO.id,
     /** 专家预设，见 shared.ExpertPreset。 */
     val expertPreset: String = ExpertPreset.GENERAL.id,
 
@@ -142,13 +150,6 @@ data class DesktopSettings(
     /* 运行自定义脚本（Skill）前是否弹确认框 */
     val requireConfirmSkill: Boolean = true,
 
-    /**
-     * 导出会话时默认是否包含工具调用与工具返回。
-     * 旧版每次弹「包含/不包含」二选一，零风险操作不该打断用户；
-     * 改为在设置里记住偏好，导出时直接用它，不再弹窗。
-     */
-    val exportIncludeToolCalls: Boolean = true,
-
     val customToolPaths: Map<String, String> = emptyMap(),
 
     val receiveDir: String = defaultReceiveDir(),
@@ -158,8 +159,6 @@ data class DesktopSettings(
     val imageCompress: Boolean = true,
     val imageCompressQuality: Int = 70,
     val imageCompressMaxDim: Int = 1280,
-
-    val notificationsEnabled: Boolean = false,
 
     /**
      * 常驻后台 关闭窗口时收进系统托盘，而不是退出进程。
@@ -188,7 +187,12 @@ data class DesktopSettings(
     /** 智能体可建议开启新对话（对话里出现「新对话」按钮） */
     val enableNewSessionSuggest: Boolean = false,
     /** 写前备份 + 修改历史记录 + 一键回档 */
-    val fileBackupEnabled: Boolean = true
+    val fileBackupEnabled: Boolean = true,
+
+    /** 日志页筛选状态：切换页面后保持不变。 */
+    val logLevels: Set<String> = setOf("INFO", "WARN", "ERROR"),
+    val logDate: String? = null,
+    val logAutoScroll: Boolean = true
 ) {
     fun currentProfile(): DesktopModelProfile? =
         profiles.firstOrNull { it.id == currentProfileId } ?: profiles.firstOrNull()
@@ -242,6 +246,7 @@ data class DesktopSettings(
                             put("frequencyPenalty", p.frequencyPenalty)
                             put("kind", p.kind)
                             put("protocol", p.protocol)
+                            put("balanceUrl", p.balanceUrl)
                         })
                     }
                 })
@@ -254,12 +259,13 @@ data class DesktopSettings(
                 put("maxToolCallLoops", maxToolCallLoops)
                 put("maxTurns", maxTurns)
         put("contextTokenBudgetK", contextTokenBudgetK)
+                put("compactRatioPercent", compactRatioPercent)
                 put("systemPromptMode", systemPromptMode)
                 put("systemPromptAddon", systemPromptAddon)
                 put("systemPromptFull", systemPromptFull)
                 put("autoSpeak", autoSpeak)
+                put("notifyFinalReply", notifyFinalReply)
                 put("thinkingLevel", thinkingLevel.id)
-                put("workMode", workMode)
                 put("expertPreset", expertPreset)
                 put("port", port)
                 put("requireConfirmWrite", requireConfirmWrite)
@@ -267,7 +273,6 @@ data class DesktopSettings(
                 put("requireConfirmShell", requireConfirmShell)
                 put("requireConfirmPython", requireConfirmPython)
                 put("requireConfirmSkill", requireConfirmSkill)
-                put("exportIncludeToolCalls", exportIncludeToolCalls)
                 put("languageMode", languageMode)
                 put("showTokenBar", showTokenBar)
                 put("showModifiedFiles", showModifiedFiles)
@@ -281,7 +286,6 @@ data class DesktopSettings(
                 put("imageCompress", imageCompress)
                 put("imageCompressQuality", imageCompressQuality)
                 put("imageCompressMaxDim", imageCompressMaxDim)
-                put("notificationsEnabled", notificationsEnabled)
         put("closeToTray", closeToTray)
                 put("disabledTools", JSONArray().apply { disabledTools.forEach { put(it) } })
                 put("hiddenSettings", JSONArray().apply { hiddenSettings.forEach { put(it) } })
@@ -289,6 +293,9 @@ data class DesktopSettings(
                 put("launchOnBoot", launchOnBoot)
                 put("floatingWindowEnabled", floatingWindowEnabled)
                 put("tempCleanupDays", tempCleanupDays)
+                put("logLevels", JSONArray().apply { logLevels.forEach { put(it) } })
+                put("logDate", logDate ?: "")
+                put("logAutoScroll", logAutoScroll)
             }
             val tmp = File(dir, "settings.json.tmp")
             tmp.writeText(o.toString(2), Charsets.UTF_8)
@@ -315,18 +322,24 @@ data class DesktopSettings(
         } catch (e: Exception) {
             DesktopLogger.error(
                 "Settings",
-                "保存设置失败：${e.javaClass.simpleName}: ${e.message}"
+                "保存设置失败：${e.describe}"
             )
         }
     }
 
     companion object {
         private fun safeDeobfuscate(raw: String): String = try {
-            if (raw.isBlank()) "" else SecretCodec.deobfuscate(raw)
+            SecretCodec.decryptOrNull(raw) ?: run {
+                DesktopLogger.warn(
+                    "Settings",
+                    "API Key 密文无法用当前设备密钥解开，已置空；请在模型设置中重新输入"
+                )
+                ""
+            }
         } catch (e: Exception) {
             DesktopLogger.warn(
                 "Settings",
-                "API Key 解密失败，已置空：${e.javaClass.simpleName}: ${e.message}"
+                "API Key 解密失败，已置空：${e.describe}"
             )
             ""
         }
@@ -361,12 +374,13 @@ data class DesktopSettings(
                                 presencePenalty = p.optDouble("presencePenalty", 0.0),
                                 frequencyPenalty = p.optDouble("frequencyPenalty", 0.0),
                                 kind = p.optString("kind", "chat").ifBlank { "chat" },
-                                protocol = p.optString("protocol", "openai").ifBlank { "openai" }
+                                protocol = p.optString("protocol", "openai").ifBlank { "openai" },
+                                balanceUrl = p.optString("balanceUrl", "")
                             ))
                         } catch (e: Exception) {
                             DesktopLogger.warn(
                                 "Settings",
-                                "profiles[$i] 解析失败，已跳过：${e.javaClass.simpleName}: ${e.message}"
+                                "profiles[$i] 解析失败，已跳过：${e.describe}"
                             )
                         }
                     }
@@ -419,6 +433,13 @@ data class DesktopSettings(
                 val receiveDirRaw = o.optString("receiveDir", "").trim()
                 val receiveDir = receiveDirRaw.ifBlank { defaultReceiveDir() }
 
+                val logLevelsArr = o.optJSONArray("logLevels")
+                val logLevels = if (logLevelsArr != null) {
+                    (0 until logLevelsArr.length()).map { logLevelsArr.optString(it) }
+                        .filter { it.isNotBlank() }.toSet()
+                        .ifEmpty { setOf("INFO", "WARN", "ERROR") }
+                } else setOf("INFO", "WARN", "ERROR")
+
                 DesktopSettings(
                     profiles = profiles,
                     currentProfileId = currentId,
@@ -431,16 +452,16 @@ data class DesktopSettings(
                     maxToolCallLoops = o.optInt("maxToolCallLoops", 20).coerceAtLeast(1),
                     maxTurns = o.optInt("maxTurns", 20).coerceAtLeast(1),
         contextTokenBudgetK = o.optInt("contextTokenBudgetK", 100).coerceIn(0, 2000),
+                    compactRatioPercent = o.optInt("compactRatioPercent", 85).coerceIn(50, 95),
                     systemPromptMode = o.optString("systemPromptMode", "append")
                         .takeIf { it in listOf("append", "replace") } ?: "append",
                     systemPromptAddon = o.optString("systemPromptAddon", ""),
                     systemPromptFull = o.optString("systemPromptFull", ""),
                     autoSpeak = o.optBoolean("autoSpeak", false),
+                    notifyFinalReply = o.optBoolean("notifyFinalReply", false),
                     thinkingLevel = if (o.has("thinkingLevel"))
                         ThinkingLevel.fromId(o.optString("thinkingLevel", null))
                     else ThinkingLevel.fromLegacyBoolean(o.optBoolean("enableThinking", false)),
-                    workMode = o.optString("workMode", "auto")
-                        .takeIf { it in listOf("auto", "agent", "plan", "ask") } ?: "auto",
                     expertPreset = o.optString("expertPreset", "general"),
                     port = o.optInt("port", 8425).coerceIn(1, 65535),
                     requireConfirmWrite = o.optBoolean("requireConfirmWrite", true),
@@ -448,7 +469,6 @@ data class DesktopSettings(
                     requireConfirmShell = o.optBoolean("requireConfirmShell", true),
                     requireConfirmPython = o.optBoolean("requireConfirmPython", true),
                     requireConfirmSkill = o.optBoolean("requireConfirmSkill", true),
-                    exportIncludeToolCalls = o.optBoolean("exportIncludeToolCalls", true),
                     languageMode = o.optString("languageMode", "system"),
                     showTokenBar = o.optBoolean("showTokenBar", false),
                     showModifiedFiles = o.optBoolean("showModifiedFiles", false),
@@ -460,19 +480,21 @@ data class DesktopSettings(
                     imageCompress = o.optBoolean("imageCompress", true),
                     imageCompressQuality = o.optInt("imageCompressQuality", 70).coerceIn(30, 100),
                     imageCompressMaxDim = o.optInt("imageCompressMaxDim", 1280).coerceIn(320, 4096),
-                    notificationsEnabled = o.optBoolean("notificationsEnabled", false),
             closeToTray = o.optBoolean("closeToTray", true),
                     disabledTools = disabled,
                     hiddenSettings = hidden,
                     collapsedGroups = collapsed,
                     launchOnBoot = o.optBoolean("launchOnBoot", false),
                     floatingWindowEnabled = o.optBoolean("floatingWindowEnabled", true),
-                    tempCleanupDays = o.optInt("tempCleanupDays", 7).coerceIn(0, 3650)
+                    tempCleanupDays = o.optInt("tempCleanupDays", 7).coerceIn(0, 3650),
+                    logLevels = logLevels,
+                    logDate = o.optString("logDate", "").ifBlank { null },
+                    logAutoScroll = o.optBoolean("logAutoScroll", true)
                 )
             } catch (e: Exception) {
                 DesktopLogger.error(
                     "Settings",
-                    "读取设置失败，已备份损坏文件：${e.javaClass.simpleName}: ${e.message}"
+                    "读取设置失败，已备份损坏文件：${e.describe}"
                 )
                 FileRecovery.backupCorrupted(f)
                 DesktopSettings()
@@ -618,7 +640,7 @@ fun defaultReceiveDir(): String = DesktopPaths.receivedDir().absolutePath
 
 private fun computeKnownFolders(): Map<String, String> {
     val home = System.getProperty("user.home") ?: return emptyMap()
-    val os = System.getProperty("os.name").lowercase(Locale.ROOT)
+    val os = DesktopPlatform.nameLower
     val out = mutableMapOf<String, String>()
     out["home"] = home
 
@@ -802,7 +824,7 @@ private const val AUTOSTART_REG_KEY =
 private const val AUTOSTART_VALUE_NAME = "FurAgent"
 
 fun isAutoStartSupported(): Boolean =
-    System.getProperty("os.name").lowercase(Locale.ROOT).contains("win")
+    DesktopPlatform.isWindows
 
 fun isAutoStartEnabled(): Boolean {
     return isAutoStartSupported() && try {

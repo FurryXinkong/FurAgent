@@ -14,6 +14,22 @@ package net.xinkong.furagent.shared.util
  * 工具返回可能同时出现中文标记（「失败：」「用户已拒绝」）与英文标记
  * （"Failed to...", "User rejected"）。这里两套都认，保证过渡期行为不退化。
  */
+/**
+ * Authoritative tool-call failure check.
+ *
+ * Desktop tools return ToolResult(success, output) where `success` is the authoritative flag;
+ * string heuristics alone miss failures such as ToolResult.fail("未提供 path") that carry no
+ * failure keyword, which used to break failure counting, is_error marking and user-rejection
+ * handling. Pass `success` whenever a ToolResult is available.
+ *
+ * Android tools return a plain String with no success flag; pass null (or omit) to fall back
+ * to the text heuristics via isToolFailure.
+ */
+fun isToolCallFailure(output: String, success: Boolean?): Boolean {
+    if (success != null) return !success
+    return isToolFailure(output)
+}
+
 fun isToolFailure(result: String): Boolean {
     if (result.startsWith("失败")) return true
     if (result == "已取消") return true
@@ -38,6 +54,11 @@ fun isToolFailure(result: String): Boolean {
     // 里也会出现「异常：」「权限不足」等字样，全文 contains 会把成功误判为失败，
     // 触发「连续失败 3 次中断」。
     val firstLine = result.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    // 超时原先漏判：模型会把「请求超时」当成功，既不重试也不报告用户。
+    // 只看首行，避免读日志类工具正文里的 timeout 字样造成误判。
+    if (firstLine.contains("超时")) return true
+    if (firstLine.contains("timed out", ignoreCase = true)) return true
+    if (firstLine.contains("timeout", ignoreCase = true)) return true
     if (firstLine.startsWith("异常：")) return true
     if (firstLine.startsWith("权限不足")) return true
     if (firstLine.startsWith("操作取消")) return true
@@ -48,12 +69,12 @@ fun isToolFailure(result: String): Boolean {
     // 统一「动词+失败/异常/错误：」前缀（如「删除失败：」「截图异常：」「生图失败：」）。
     // 只匹配首行、且失败词出现在开头 10 字内——正文里（读日志/读代码）即便有
     // 「失败：」也不在首行开头，不会误判。修复此前这类返回被当成成功的 BUG。
-    val xxFailure = Regex("^[^\\n：:]{0,10}?(失败|异常|错误)[：:]")
+    // 冒号不是唯一分隔符：「操作失败，文件未改动」同样是失败。
+    val xxFailure = Regex("^[^\\n：:]{0,10}?(失败|异常|错误)[：:，,]")
     if (xxFailure.containsMatchIn(firstLine)) return true
     // 英文 "Action failed:" / "xxx error:" 形式：首行前 30 字符内的 failed/error/exception + 冒号
-    val enFailure = Regex("^.{0,30}?\\b(failed|error|exception|denied)\\b\\s*[:!]", RegexOption.IGNORE_CASE)
-    if (enFailure.containsMatchIn(firstLine)) return true
-    return false
+    val enFailure = Regex("^.{0,30}?\\b(failed|error|exception|denied)\\b\\s*[:!.,]", RegexOption.IGNORE_CASE)
+    return enFailure.containsMatchIn(firstLine)
 }
 
 /**
@@ -76,4 +97,7 @@ fun extractFailureReason(result: String): String {
  * 双语兼容：中文「用户已拒绝」/ 英文 "User rejected"。
  */
 fun isUserRejected(result: String): Boolean =
-    result.contains("用户已拒绝") || result.contains("User rejected", ignoreCase = true)
+    result.contains("用户已拒绝") || result.contains("用户拒绝") ||
+        result.contains("User rejected", ignoreCase = true) ||
+        result.contains("user cancelled", ignoreCase = true) ||
+        result.contains("user declined", ignoreCase = true)

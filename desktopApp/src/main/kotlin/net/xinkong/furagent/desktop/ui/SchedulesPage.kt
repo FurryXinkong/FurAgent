@@ -1,14 +1,14 @@
 package net.xinkong.furagent.desktop.ui
 
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -24,9 +24,9 @@ import androidx.compose.ui.unit.sp
 import net.xinkong.furagent.desktop.data.ScheduleStore
 import net.xinkong.furagent.desktop.data.ScheduledTask
 import net.xinkong.furagent.desktop.tools.DesktopTools
-import net.xinkong.furagent.desktop.ui.theme.Radius
-import net.xinkong.furagent.desktop.ui.theme.Spacing
 import net.xinkong.furagent.shared.icons.Icons
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.Spacing
 import net.xinkong.furagent.shared.util.DateFormats
 
 /**
@@ -36,15 +36,14 @@ import net.xinkong.furagent.shared.util.DateFormats
  */
 
 @Composable
-fun SchedulesPage() {
+fun SchedulesPage(embedded: Boolean = false) {
     var refreshKey by remember { mutableIntStateOf(0) }
-    var pendingDeleteId by remember { mutableStateOf<String?>(null) }
     var editingTask by remember { mutableStateOf<ScheduledTask?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     val tasks = remember(refreshKey) { ScheduleStore.list() }
 
     Column(Modifier.fillMaxSize()) {
-        PageTitleBar(
+        if (!embedded) PageTitleBar(
             title = net.xinkong.furagent.shared.i18n.Localization.t("ui.scheduled_tasks"),
             subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.p_tasks_supports_second_level_polling_p1", tasks.size),
             actions = {
@@ -58,9 +57,8 @@ fun SchedulesPage() {
             if (tasks.isEmpty()) {
                 EmptyScheduleState(onCreate = { editingTask = null; showEditor = true })
             } else {
-                Column(
+                ScrollableColumn(
                     Modifier.widthIn(max = 1400.dp).fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
                         .padding(
                             horizontal = Spacing.PAGE_H,
                             vertical = Spacing.PAGE_V,
@@ -70,10 +68,10 @@ fun SchedulesPage() {
                     tasks.forEach { t ->
                         AnimatedVisibility(
                             visible = true,
-                            enter = fadeIn(tween(200)) +
-                                    expandVertically(tween(240, easing = FastOutSlowInEasing)),
-                            exit = fadeOut(tween(140)) +
-                                    shrinkVertically(tween(180))
+                            enter = fadeIn(furSpec(Motion.NORMAL_MS)) +
+                                    expandVertically(furSpec(Motion.EXPAND_MS)),
+                            exit = fadeOut(furSpec(Motion.QUICK_MS)) +
+                                    shrinkVertically(furSpec(Motion.NORMAL_MS))
                         ) {
                             key(t.id) {
                                 ScheduleCard(
@@ -83,7 +81,14 @@ fun SchedulesPage() {
                                         refreshKey++
                                     },
                                     onEdit = { editingTask = t; showEditor = true },
-                                    onDelete = { pendingDeleteId = t.id }
+                                    onDelete = {
+                                        ScheduleStore.delete(t.id)
+                                        refreshKey++
+                                        ToastBus.undo(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancelled") + "「${t.description}」") {
+                                            ScheduleStore.add(t)
+                                            refreshKey++
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -91,17 +96,6 @@ fun SchedulesPage() {
                 }
             }
         }
-    }
-
-    pendingDeleteId?.let { id ->
-        val t = ScheduleStore.list().firstOrNull { it.id == id }
-        ConfirmDialog(
-            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel_scheduled_task"),
-            message = "确定取消「${t?.description ?: id}」？",
-            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel_task"), danger = true,
-            onConfirm = { ScheduleStore.delete(id); refreshKey++; pendingDeleteId = null },
-            onDismiss = { pendingDeleteId = null }
-        )
     }
 
     if (showEditor) {
@@ -115,30 +109,14 @@ fun SchedulesPage() {
 
 @Composable
 private fun EmptyScheduleState(onCreate: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Icon(
-            Icons.Default.Schedule,
-            contentDescription = null,
-            tint = TextMuted(),
-            modifier = Modifier.size(56.dp)
-        )
-        Spacer(Modifier.height(16.dp))
-        Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.no_scheduled_tasks"), fontSize = 15.sp, color = TextSecondary())
-        Spacer(Modifier.height(8.dp))
-        Text(
-            net.xinkong.furagent.shared.i18n.Localization.t("ui.schedule_empty_hint"),
-            fontSize = 12.sp,
-            color = TextMuted(),
-            lineHeight = 20.sp,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-        )
-        Spacer(Modifier.height(20.dp))
-        PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.new_task"), icon = Icons.Default.Add) { onCreate() }
-    }
+    net.xinkong.furagent.shared.ui.FurEmptyState(
+        icon = Icons.Default.Schedule,
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.no_scheduled_tasks"),
+        subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.schedule_empty_hint"),
+        action = {
+            PrimaryButton(text = net.xinkong.furagent.shared.i18n.Localization.t("ui.new_task"), icon = Icons.Default.Add) { onCreate() }
+        }
+    )
 }
 
 @Composable
@@ -224,7 +202,6 @@ private fun ScheduleCard(
                 Text(
                     "下次：${DateFormats.formatDateTime(task.triggerTime)}",
                     fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
                     color = TextMuted()
                 )
                 if (task.conditions.isNotEmpty()) {
@@ -242,13 +219,7 @@ private fun ScheduleCard(
             Switch(
                 checked = task.enabled,
                 onCheckedChange = onToggleEnabled,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = OnAccent(),
-                    checkedTrackColor = AccentColor(),
-                    uncheckedThumbColor = TextSecondary(),
-                    uncheckedTrackColor = CardStrongColor(),
-                    uncheckedBorderColor = BorderColor()
-                )
+                colors = glassSwitchColors()
             )
 
             Spacer(Modifier.width(4.dp))

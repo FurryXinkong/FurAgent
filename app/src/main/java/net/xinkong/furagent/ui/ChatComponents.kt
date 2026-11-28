@@ -1,5 +1,7 @@
 package net.xinkong.furagent.ui
 
+import net.xinkong.furagent.shared.util.describe
+
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -29,13 +31,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import net.xinkong.furagent.AppPage
-import net.xinkong.furagent.data.ChatMessage
+import net.xinkong.furagent.shared.data.ChatMessage
 import net.xinkong.furagent.data.TokenStats
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.util.SessionAnalytics
 import net.xinkong.furagent.shared.util.fmtTok
 import net.xinkong.furagent.system.notifyToast
-import net.xinkong.furagent.ui.theme.AppRadius
+import net.xinkong.furagent.shared.ui.Radius
 
 /**
  * 聊天页的独立 UI 组件。
@@ -68,7 +70,7 @@ fun MoreActionItem(
 
     Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(AppRadius.MD))
+            .clip(RoundedCornerShape(Radius.MD))
             .scale(scale)
             .clickable(
                 interactionSource = interaction,
@@ -85,7 +87,7 @@ fun MoreActionItem(
                 highlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
                 else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
             },
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(net.xinkong.furagent.shared.ui.Radius.SM),
             modifier = Modifier.size(52.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -117,16 +119,12 @@ fun MoreActionItem(
 @Composable
 fun SideDrawerContent(
     progress: Float,
-    currentProfileName: String,
     /** 当前所在页：用于抽屉项高亮，聊天页传 null */
     currentPage: AppPage? = null,
     floatingOn: Boolean,
     onNewChat: () -> Unit,
     onOpenPcHub: () -> Unit,
-    onOpenSchedules: () -> Unit,
-    onOpenMemory: () -> Unit,
-    onOpenDiary: () -> Unit = {},
-    onOpenKnowledge: () -> Unit = {},
+    onOpenKnowledge: () -> Unit,
     onOpenAdvancedSettings: () -> Unit,
     onToggleFloating: () -> Unit,
     // 手机端排版 从顶栏挪进来的入口
@@ -134,8 +132,9 @@ fun SideDrawerContent(
     onOpenHistory: () -> Unit = {},
     onOpenLog: () -> Unit = {},
     onOpenFeatures: () -> Unit = {},
-    onOpenSessions: () -> Unit = {},
-    // 会话专用提示词入口
+    /** 云端能力（ASR/TTS/OCR）配置入口：从顶栏挪来，保持单一入口 */
+    onOpenCloudMedia: () -> Unit = {},
+    /** 会话专用提示词入口 */
     onOpenSessionPrompt: () -> Unit = {}
 ) {
     val density = LocalDensity.current
@@ -163,7 +162,7 @@ fun SideDrawerContent(
         Spacer(Modifier.height(20.dp))
         Surface(
             color = MaterialTheme.colorScheme.primary,
-            shape = RoundedCornerShape(AppRadius.MD_MINUS),
+            shape = RoundedCornerShape(Radius.SM),
             modifier = Modifier.fillMaxWidth().clickable { onNewChat() }
         ) {
             Row(
@@ -190,51 +189,40 @@ fun SideDrawerContent(
                 .verticalScroll(rememberScrollState())
         ) {
             Spacer(Modifier.height(4.dp))
-            DrawerSectionLabel(net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation"))
+            // 与桌面端侧边栏一致：平铺导航、不分组、一屏看得完。
+            // 旧的三个分组标签（会话/能力/系统）把 10 个入口切成三段，
+            // 矮屏要滚动才能看全，和桌面的「清净」观感差很远。
             DrawerItem(
-                Icons.Default.History, net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_history_2"), onOpenHistory,
+                Icons.Default.History, net.xinkong.furagent.shared.i18n.Localization.t("ui.backup_history"), onOpenHistory,
                 selected = currentPage == AppPage.HISTORY
             )
-            // 会话专用提示词：只作用于当前会话的额外指令
-            DrawerItem(
-                Icons.Default.Edit, net.xinkong.furagent.shared.i18n.Localization.t("ui.session_prompt_2"), onOpenSessionPrompt
-            )
-            DrawerItem(
-                Icons.Default.Schedule, net.xinkong.furagent.shared.i18n.Localization.t("ui.scheduled_tasks"), onOpenSchedules,
-                selected = currentPage == AppPage.SCHEDULES
-            )
-
-            DrawerSectionLabel(net.xinkong.furagent.shared.i18n.Localization.t("drawer.capabilities"))
             DrawerItem(
                 Icons.Default.Dashboard, net.xinkong.furagent.shared.i18n.Localization.t("nav.features"), onOpenFeatures,
                 selected = currentPage == AppPage.FEATURES
             )
             DrawerItem(
-                Icons.Default.Devices, net.xinkong.furagent.shared.i18n.Localization.t("nav.pc_hub"), onOpenPcHub,
-                selected = currentPage == AppPage.PC_HUB
-            )
-            DrawerItem(
-                Icons.Default.Psychology, net.xinkong.furagent.shared.i18n.Localization.t("nav.memory"), onOpenMemory,
-                selected = currentPage == AppPage.MEMORY
-            )
-            DrawerItem(
-                Icons.Default.Description, net.xinkong.furagent.shared.i18n.Localization.t("ui.work_diary"), onOpenDiary,
-                selected = currentPage == AppPage.DIARY
-            )
-            DrawerItem(
                 Icons.Default.Search, net.xinkong.furagent.shared.i18n.Localization.t("nav.knowledge"), onOpenKnowledge,
                 selected = currentPage == AppPage.KNOWLEDGE
             )
-            DrawerItem(Icons.Default.Share, net.xinkong.furagent.shared.i18n.Localization.t("nav.team"), onOpenSubList)
-
-            DrawerSectionLabel(net.xinkong.furagent.shared.i18n.Localization.t("drawer.system"))
             DrawerItem(
-                Icons.Default.Tune, net.xinkong.furagent.shared.i18n.Localization.t("ui.advanced_settings"), onOpenAdvancedSettings,
-                selected = currentPage == AppPage.ADVANCED_SETTINGS
+                Icons.Default.Devices, net.xinkong.furagent.shared.i18n.Localization.t("nav.pc_hub"), onOpenPcHub,
+                selected = currentPage == AppPage.PC_HUB
             )
+            DrawerItem(Icons.Default.Share, net.xinkong.furagent.shared.i18n.Localization.t("nav.team"), onOpenSubList)
+            // 定时任务已收进「功能」页（与桌面端一致），抽屉不再单列入口。
             DrawerItem(
                 Icons.Default.Terminal, net.xinkong.furagent.shared.i18n.Localization.t("ui.logs"), onOpenLog,
                 selected = currentPage == AppPage.LOG
+            )
+            DrawerItem(
+                Icons.Default.Tune, net.xinkong.furagent.shared.i18n.Localization.t("ui.cloud_media_short"), onOpenCloudMedia
+            )
+            DrawerItem(
+                Icons.Default.Edit, net.xinkong.furagent.shared.i18n.Localization.t("ui.session_settings"), onOpenSessionPrompt
+            )
+            DrawerItem(
+                Icons.Default.Settings, net.xinkong.furagent.shared.i18n.Localization.t("ui.advanced_settings"), onOpenAdvancedSettings,
+                selected = currentPage == AppPage.ADVANCED_SETTINGS
             )
             DrawerItem(
                 Icons.Default.BubbleChart,
@@ -248,18 +236,11 @@ fun SideDrawerContent(
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 16.dp)
         ) {
-            // 精简 原来堆了 6 行（当前模型 / Token / 版本），收成 2 行
+            // 抽屉底部只留一行 Token/版本：模型名在聊天页顶栏已有，
+          // 这里重复显示且与桌面端侧边栏不一致，已移除。
+            val appVersion = LocalContext.current.packageManager.getPackageInfo(LocalContext.current.packageName, 0).versionName ?: ""
             Text(
-                currentProfileName,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                "Token ≈ ${TokenStats.total}  ·  v1.0",
+                "Token ≈ ${TokenStats.total}  ·  v${appVersion}",
                 fontSize = 10.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
             )
@@ -306,7 +287,7 @@ fun DrawerItem(
     else MaterialTheme.colorScheme.onSurface
     Surface(
         color = bg,
-        shape = RoundedCornerShape(AppRadius.SM),
+        shape = RoundedCornerShape(Radius.SM),
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
@@ -349,13 +330,13 @@ fun AndroidModifiedFilesCard(
     val context = LocalContext.current
     val totalSize = remember(files) { SessionAnalytics.totalSizeBytes(files) }
     val sizeStr = when {
-        totalSize >= 1024L * 1024 -> "%.1f MB".format(totalSize / 1024.0 / 1024)
+        totalSize >= 1024L * 1024 -> net.xinkong.furagent.shared.util.formatFileSize(totalSize)
         totalSize >= 1024 -> "%.1f KB".format(totalSize / 1024.0)
         else -> "$totalSize B"
     }
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(AppRadius.SM),
+        shape = RoundedCornerShape(Radius.SM),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -393,7 +374,7 @@ fun AndroidModifiedFilesCard(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(AppRadius.MICRO))
+                                .clip(RoundedCornerShape(Radius.MICRO))
                                 .clickable {
                                     if (onOpenPath != null) onOpenPath(f.path)
                                     else openLocalFileOnAndroid(context, f.path)
@@ -412,8 +393,8 @@ fun AndroidModifiedFilesCard(
                             Spacer(Modifier.width(8.dp))
                             val actionLabel = when (f.lastAction) {
                                 "write" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.write")
-                                "edit" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.edit")
-                                "delete" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.delete")
+                                "edit" -> net.xinkong.furagent.shared.i18n.Localization.t("common.edit")
+                                "delete" -> net.xinkong.furagent.shared.i18n.Localization.t("common.delete")
                                 "move" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.move")
                                 "download" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.download")
                                 "other" -> net.xinkong.furagent.shared.i18n.Localization.t("ui.action")
@@ -461,7 +442,7 @@ fun openLocalFileOnAndroid(context: android.content.Context, path: String) {
     } catch (e: Exception) {
         net.xinkong.furagent.core.AgentLogger.log(
             "UI",
-            "打开文件失败（$path）：${e.javaClass.simpleName}: ${e.message}"
+            "打开文件失败（$path）：${e.describe}"
         )
         notifyToast(context, "无法打开：${e.message}")
     }
@@ -474,17 +455,11 @@ fun AndroidTokenStatusBar(messages: List<ChatMessage>) {
     val stats = remember(messages) { SessionAnalytics.sessionStats(messages) }
     // 真实开销：按 Agent 每轮实际请求重放（输入 = 每轮整段历史之和）
     val cost = remember(messages) { SessionAnalytics.costStats(messages) }
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            "${stats.rounds} 轮 · ${stats.toolSteps} 步 · ${cost.requests} 次请求 · 开销 ~${fmtTok(cost.totalTokens)} tok（输入 ${fmtTok(cost.promptTokens)} / 输出 ${fmtTok(cost.completionTokens)}）",
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-        )
-    }
+    net.xinkong.furagent.shared.ui.SessionStatusBar(
+        text = "${stats.rounds} 轮 · ${stats.toolSteps} 步 · ${cost.requests} 次请求 · 开销 ~${fmtTok(cost.totalTokens)} tok（输入 ${fmtTok(cost.promptTokens)} / 输出 ${fmtTok(cost.completionTokens)}）",
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
+    )
 }
 
 

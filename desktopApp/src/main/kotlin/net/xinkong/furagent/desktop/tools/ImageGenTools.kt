@@ -1,5 +1,9 @@
 package net.xinkong.furagent.desktop.tools
 
+import net.xinkong.furagent.shared.util.str
+import net.xinkong.furagent.shared.util.strOr
+import net.xinkong.furagent.shared.util.describe
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -32,15 +36,15 @@ object ImageGenTools {
         ToolDef(
             name = "generate_image",
             displayName = "AI 生图",
-            description = "用 AI 生成图片并保存到本地。需要先在「设置 → 智能体 → 文生图模型」里选中一个生图模型。" +
+            description = "Generate an image with AI and save it locally. Requires selecting an image-generation model first in Settings -> Agent -> Image Model." +
                     "生成后返回图片路径，可用 view_image 查看。" +
                     "【保存位置】建议存到专属图片文件夹 ~/.furagent/images/（如 ~/.furagent/images/xxx.png）。" +
                     "save_path 可省略，省略时自动存到 ~/.furagent/images/ 下（时间戳命名）。",
             paramsSchema = """{"type":"object","properties":{""" +
-                    """"prompt":{"type":"string","description":"图片描述（越具体越好）"},""" +
-                    """"save_path":{"type":"string","description":"保存路径。推荐存到专属图片文件夹 ~/.furagent/images/xxx.png。可省略，省略时自动存到 ~/.furagent/images/。支持 ~ 和中文别名（桌面/图片/下载）"},""" +
-                    """"size":{"type":"string","description":"尺寸，如 1024x1024 / 1024x1536 / 1792x1024，默认 1024x1024"},""" +
-                    """"model":{"type":"string","description":"可选，覆盖配置里的生图模型名"}""" +
+                    """"prompt":{"type":"string","description":"Image description (the more specific, the better)"},""" +
+                    """"save_path":{"type":"string","description":"Save path. Recommended: ~/.furagent/images/xxx.png. Optional; defaults to ~/.furagent/images/. Supports ~ and Chinese aliases (Desktop/Pictures/Downloads)"},""" +
+                    """"size":{"type":"string","description":"Size, e.g. 1024x1024 / 1024x1536 / 1792x1024, default 1024x1024"},""" +
+                    """"model":{"type":"string","description":"Optional, overrides the configured image-generation model name"}""" +
                     """},"required":["prompt"]}"""
         )
     )
@@ -53,10 +57,10 @@ object ImageGenTools {
     suspend fun execute(name: String, args: JSONObject, host: ToolHost): ToolResult? {
         if (name !in NAMES) return null
 
-        val prompt = args.optString("prompt", "").trim()
+        val prompt = args.str("prompt")
         if (prompt.isBlank()) return ToolResult.fail("generate_image 需要 prompt 参数")
 
-        val savePathRaw = args.optString("save_path", "").trim()
+        val savePathRaw = args.str("save_path")
         val savePath = resolveSavePath(savePathRaw, host)
             ?: return ToolResult.fail("无法解析保存路径：$savePathRaw")
 
@@ -69,7 +73,7 @@ object ImageGenTools {
                         "（如 doubao-seedream-5.0-pro / dall-e-3 / gpt-image-1）。"
             )
 
-        val model = args.optString("model", "").trim()
+        val model = args.str("model")
             .ifBlank { imageProfile.model.trim() }
         if (model.isBlank()) {
             return ToolResult.fail("文生图模型未填「模型名」，请到设置里补上。")
@@ -80,7 +84,7 @@ object ImageGenTools {
             return ToolResult.fail("无法获取 API Key：${(apiKeyResult as ApiKeyResolver.Result.NotFound).message}")
         }
 
-        val size = args.optString("size", "1024x1024").trim().ifBlank { "1024x1024" }
+        val size = args.strOr("size", "1024x1024").ifBlank { "1024x1024" }
 
         return withContext(Dispatchers.IO) {
             try {
@@ -107,9 +111,9 @@ object ImageGenTools {
                 }
                 DesktopLogger.error(
                     "ImageGenTools",
-                    "生图失败：${e.javaClass.simpleName}: ${e.message}"
+                    "生图失败：${e.describe}"
                 )
-                ToolResult.fail("生图失败：${e.javaClass.simpleName}: ${e.message}")
+                ToolResult.fail("生图失败：${e.describe}")
             }
         }
     }

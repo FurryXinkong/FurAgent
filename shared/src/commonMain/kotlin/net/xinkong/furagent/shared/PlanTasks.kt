@@ -3,10 +3,13 @@ package net.xinkong.furagent.shared
 /**
  * AI 自主任务清单协议。
  *
- * 系统不再按关键词猜用户意图：要不要规划、何时开工、何时推进下一项，
- * 全部由 AI 自己判断。AI 在回复末尾输出一个 tasks 代码块作为清单，
- * 系统只负责把「上一轮未完成的清单进度」回注到下一轮 system prompt，
- * 避免长任务跨轮丢失进度。
+ * 系统不替 AI 决定要不要继续：开工、推进、停手、等待用户，全部由 AI 自己判断。
+ * AI 在回复末尾输出一个 tasks 代码块作为进度快照，系统只把它作为**信息**回注到
+ * 下一轮，避免长任务跨轮丢失进度——回注不是命令，AI 可据此继续、改计划或停手。
+ *
+ * 早期版本用「清单未完成就注入续跑指令」硬推进，再用正则猜「AI 是否在等用户」
+ * 来豁免。猜词永远猜不全（等你说话 / 等你说跑 / 等你上机……），且系统本就不该
+ * 替 AI 决定何时结束。现已移除硬推进与全部猜词检测：AI 输出文本即本轮结束。
  */
 object PlanTasks {
 
@@ -41,14 +44,14 @@ object PlanTasks {
         appendLine("  verify: a criterion that decides completion, e.g. python -c '...' returns non-empty, file exists, command exit code 0")
         appendLine("  artifact: output path, e.g. ~/.furagent/temp/verify.log")
         appendLine("Both lines are optional; the system falls back to the old handling. For key steps it is recommended to include them, and you must confirm verify is satisfied before marking [x].")
-        appendLine("2. Start executing as soon as the list is created: mark the current item [-], and you may call tools this very turn — do not stop after only giving a plan.")
-        appendLine("3. Mark each finished item [x], then immediately start the next one; do not stop to ask \"shall I continue?\"; on failure, switch approach and retry first.")
-        appendLine("4. Show the updated full list only while items remain unfinished. Once all items are [x], stop emitting the tasks block; do not re-send a completed list just because another tool call happened. Do not deliver the final conclusion before the mandatory diary write in item 6.")
-        appendLine("5. The system automatically blocks you from ending and continues the run while items remain unfinished, so only mark [x] when truly done; do not mark complete early.")
-        appendLine("6. After all [x] and before the final answer, you must call diary(op=write) to record a work diary (what the user wanted / how you did it / which files changed / result / pitfalls / what to do next); this is a hard system requirement — the turn will not end without it. If you distilled a reusable approach or a pitfall conclusion, also store one entry via kb add for future hits.")
-        appendLine("7. Only stop to ask when you genuinely need a user decision or are missing necessary information; in that case, do not output a list — just state the blocker.")
-        appendLine("8. If the user cancels, interrupts, changes requirements, or raises a new task mid-way, terminate the current task immediately: stop all unfinished items of the old list, do not reuse its numbering or progress; first make a brand-new task list per the user's latest intent, then start executing.")
-        appendLine("Pure Q&A, single-step operations, and chit-chat need no list — answer directly. The list must be the last code block in the reply, with no long prose after it.")
+        appendLine("2. Start executing as soon as the list is created: mark the current item [-] and call tools this very turn; a plan is the start of the work, not the end of it.")
+        appendLine("3. Mark each finished item [x], then proceed to the next item you can act on. If an item genuinely needs the user's decision, input or authorization, stop and ask via ask_user or plain text instead of guessing. On failure, switch approach and retry first.")
+        appendLine("4. Show the updated full list only while items remain unfinished. Once all items are [x], stop emitting the tasks block; a completed list stays complete across later tool calls. Give the user the final answer in text first; the diary write in item 6 comes last and ends the turn.")
+        appendLine("5. Mark [x] only when the item is truly done. You decide when the turn ends — the system does not force you to keep going. If unfinished items genuinely wait on the user, end your reply and let them respond.")
+        appendLine("6. After all [x], first give the user the final answer in text, then call diary(op=write) as the LAST action to record a work diary (what the user wanted / how you did it / which files changed / result / pitfalls / what to do next). The diary call ends the turn. Pure chit-chat, Q&A, read-only lookups, unfinished mid-task work, and turns where the user asked you to stop or wait need no diary; a user's explicit instruction always overrides this. If you distilled a reusable approach or a pitfall conclusion, store one entry via kb add BEFORE the diary call.")
+        appendLine("7. Stop to ask when you genuinely need a user decision or are missing necessary information: call ask_user(question, options) for a user decision (it shows a tappable option card); if information is simply missing, state the blocker in text. In either case answer in text without a task list.")
+        appendLine("8. If the user cancels, interrupts, changes requirements, or raises a new task mid-way, terminate the current task immediately: stop all unfinished items of the old list and give the new work its own numbering and progress; first make a brand-new task list per the user's latest intent, then start executing.")
+        appendLine("Pure Q&A, single-step operations, and chit-chat need no list — answer directly. The list is the last code block in the reply; keep any closing prose short.")
     }
 
     private val BLOCK = Regex("```tasks\\s*\\r?\\n([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
@@ -140,9 +143,9 @@ object PlanTasks {
         scanned = 0
         for (i in historyTexts.indices) {
             if (scanned++ >= 800) break
-            for (t in parse(historyTexts[i])) {
-                latestByTitle[t.title] = t.status
-                if (t.status == Status.DONE) everDone.add(t.title)
+            for ((title, status) in parse(historyTexts[i])) {
+                latestByTitle[title] = status
+                if (status == Status.DONE) everDone.add(title)
             }
         }
         return newest.map { t ->
@@ -153,9 +156,10 @@ object PlanTasks {
         }
     }
 
-    /** 把未完成进度回注到下一轮 system prompt。 */
+    /** 把进度快照回注到下一轮；纯信息，是否继续由 AI 自己判断。 */
     fun toPrompt(tasks: List<Task>): String = buildString {
-        appendLine("[Current Task Progress · auto-injected by system]")
+        appendLine("[Task Progress Snapshot · auto-injected, informational only]")
+        appendLine("This is the latest task-list state from this session, for reference only. It is informational context: you decide whether to continue, pause, wait for the user, or change the plan, based on the user's latest message and your own judgment.")
         tasks.forEachIndexed { i, t ->
             val mark = when (t.status) {
                 Status.DONE -> "done"
@@ -166,18 +170,14 @@ object PlanTasks {
             if (t.verify.isNotBlank()) appendLine("   verify: ${t.verify}")
             if (t.artifact.isNotBlank()) appendLine("   artifact: ${t.artifact}")
         }
-        appendLine("Continue from the first unfinished item; do not repeat completed ones. After finishing, update the list per the rules and move to the next item.")
     }
 
     /**
-     * 本轮该注入什么「清单续跑」指令 —— 系统级判定，不靠关键词猜意图。
+     * 本轮该注入什么「进度快照」——只陈述事实，不命令续跑、不猜用户意图。
      *
-     * 参数按顺序传 (role, content)。判据只有一条：最后一条用户消息之后
-     * 是否已经出现过清单。
-     *  - 出现过 → 本轮正在推进这份清单，正常回注进度；
-     *  - 没出现但历史里还有未完成清单 → 说明用户发了新输入（取消 / 打断 /
-     *    改需求 / 新任务），此时绝不能再无条件说「从第一个未完成项继续执行」，
-     *    而是要求模型终止旧清单、重新规划。
+     * 用户发了新消息后 AI 又输出了清单 → 回注那份最新清单；
+     * 否则历史里还有未完成清单 → 也只回注快照，并说明用户有新消息，
+     * 由 AI 自己判断是继续、改计划还是停手（不再用词表猜「继续 / 变更」）。
      */
     fun resumePrompt(history: List<Pair<String, String>>): String {
         val lastUserIdx = history.indexOfLast { it.first == "user" }
@@ -191,19 +191,9 @@ object PlanTasks {
         }
         val ongoing = latestFrom(history.filter { it.first == "assistant" }.map { it.second })
         if (ongoing.isEmpty()) return ""
-        // 用户明确说「继续 / 按原计划」时不能再走变更检测，否则每轮都要求重新规划。
-        val lastUserText = history.indexOfLast { it.first == "user" }
-            .let { if (it >= 0) history[it].second else "" }
-        val wantsContinue = Regex("继续|接着|按原计划|照旧|不要停|continue|go ahead|as planned|keep going|carry on", RegexOption.IGNORE_CASE).containsMatchIn(lastUserText) &&
-            !Regex("不继续|别继续|停止|取消|换个|改成|重新|cancel|stop|change|instead|restart|different", RegexOption.IGNORE_CASE).containsMatchIn(lastUserText)
-        if (wantsContinue) return toPrompt(ongoing)
         return buildString {
-            appendLine("[Task Change Detection · auto-injected by system]")
-            appendLine("The previous task list is unfinished, but the user gave new input this turn. First decide whether this means cancel, interrupt, changed requirements, or a new task:")
-            appendLine("1. If it means cancel/change/new task (most cases): terminate the old list immediately, never execute any unfinished item of it, and do not reuse old progress; output a brand-new list per the user's latest intent and start right away.")
-            appendLine("2. Only when the user explicitly says \"continue / go on / as planned\" should you continue with the old list below.")
-            appendLine("3. Do not ask the user \"shall I continue\"; act on your judgment. When unsure, treat it as a change.")
-            appendLine("旧清单（仅供判断，不代表必须执行）：")
+            appendLine("[Task Progress Snapshot · auto-injected, informational only]")
+            appendLine("An earlier task list in this session still has unfinished items, and the user has sent a new message since. Judge for yourself whether to continue, revise, or abandon it based on what the user actually said — this is context, not an instruction.")
             ongoing.forEachIndexed { i, t ->
                 val mark = when (t.status) {
                     Status.DONE -> "done"
@@ -232,54 +222,5 @@ object PlanTasks {
         return if (close < 0) text.substring(0, start).trimEnd() else text
     }
 
-    /**
-     * 模型是否正在等待用户决策（请示 / 卡点 / 缺信息）。
-     * 这种回复即使带了未完成清单也不能机械续跑，否则会吞掉请示。
-     */
-    fun isWaitingForUser(text: String): Boolean {
-        val tail = text.takeLast(400)
-        return WAITING.containsMatchIn(tail)
-    }
-
-    private val WAITING = Regex(
-        "[？?]\\s*$|请确认|请你确认|需要你决定|需要你确认|是否继续|要不要继续|请告诉我|请提供|等待你的|请你选择|" +
-            "please confirm|need your decision|need you to decide|should i continue|shall i continue|let me know|please provide|waiting for your|which one do you prefer|choose one",
-        RegexOption.IGNORE_CASE
-    )
-
-    /**
-     * 从 UI 拿到的 assistant 正文列表里判定：AI 是否在等用户答复。
-     * 只看最近一条含正文的 assistant 消息（清单可能在更早的消息里），
-     * 因为请示语气出现在最后一条回复。供清单横幅显示「等待你的答复」用。
-     */
-    fun isWaitingForUserInHistory(historyTexts: List<String>): Boolean {
-        for (i in historyTexts.indices.reversed()) {
-            val t = historyTexts[i].trim()
-            if (t.isBlank()) continue
-            return isWaitingForUser(t)
-        }
-        return false
-    }
-
-    fun hasBlocks(text: String): Boolean = BLOCK.containsMatchIn(text)
-
-    /** 系统级自动续跑的最大次数，防止模型反复输出同一份未完成清单导致死循环。 */
-    const val MAX_AUTO_CONTINUE: Int = 8
-
     fun hasPending(tasks: List<Task>): Boolean = tasks.any { it.status != Status.DONE }
-
-    /**
-     * 清单未完成时由系统注入的续跑指令。
-     * 这是硬约束：不依赖模型自律，Agent 循环检测到未完成项就不允许 return。
-     */
-    fun continuePrompt(tasks: List<Task>): String = buildString {
-        val done = tasks.count { it.status == Status.DONE }
-        appendLine("[Auto-advance · task list unfinished]")
-        appendLine("The list still has unfinished items (${tasks.size} total, $done done); you may not end this turn.")
-        appendLine("Continue with the tool calls needed for the first unfinished item.")
-        // 关键：要求每个执行轮都刷新进度快照，否则 UI 只会在最后一条回复里看到全勾，
-        // 变成「事后诸葛亮」。用紧凑格式避免上下文膨胀。
-        appendLine("Append the updated list snapshot at the end of this turn's reply (compact format, one line per item: - [x]/- [ ] + title), marking just-finished items [x]. Include it even if this turn only has tool calls, so progress stays visible in real time.")
-        appendLine("Do not repeat completed items; do not ask whether to continue.")
-    }
 }

@@ -22,9 +22,9 @@ data class McpServerConfig(
     val headers: Map<String, String> = emptyMap(),
     val enabled: Boolean = true
 ) {
-    /** 通用 summary：http/sse 返回 url，其他返回 transport 名。平台可扩展。 */
+    /** 通用 summary：http/sse 返回遮盖后的 url，其他返回 transport 名。平台可扩展。 */
     fun summary(): String = when (transport) {
-        "http", "sse" -> url
+        "http", "sse" -> McpManageContract.maskUrl(url)
         else -> transport
     }
 }
@@ -50,7 +50,7 @@ object McpConfigCodec {
                     out.add(fromJson(o))
                 } catch (e: Exception) {
                     skipped++
-                    onError("mcp[$i] 解析失败，已跳过：${e.javaClass.simpleName}: ${e.message}")
+                    onError("mcp[$i] 解析失败，已跳过：${e.describe}")
                 }
             }
             if (skipped > 0) {
@@ -58,7 +58,7 @@ object McpConfigCodec {
             }
             out
         } catch (e: Exception) {
-            onError("读取 MCP 配置失败：${e.javaClass.simpleName}: ${e.message}")
+            onError("读取 MCP 配置失败：${e.describe}")
             FileRecovery.backupCorrupted(file)
             emptyList()
         }

@@ -266,7 +266,7 @@ object MemoryDigest {
      * 只列主题名与条数，不展开原文：地图的使命是「让模型知道有什么」，
      * 原文由 kb_search 按需取。展开原文会与检索注入重复，白占几千 token。
      */
-    fun renderForPrompt(root: File): String {
+    fun renderForPrompt(root: File, groupId: String? = null): String {
         // R1 修复（二次）：只从持久化的 topic.ids 取最新时间有个漏洞——节流（<5 条）
         // 期间新增的记忆 id 根本不在 ids 快照里，它的日期渲染不出来。旧测试靠时区巧合
         // （旧记忆的 UTC 时间恰好格式化成同一天）假阳性通过，跨天后就露馅：实际已有
@@ -275,6 +275,7 @@ object MemoryDigest {
         // 按 maybeRebuild 节流不重写（结构稳定性不变），这里只影响渲染口径。
         val liveMems = MemoryRepository.readAll(root)
             .filter { MemoryGovernance.isAllowed(it) }
+            .filter { m -> groupId == null || net.xinkong.furagent.shared.data.GroupScope.isVisible(m.groupId, groupId) }
             .map { Mem(it.id, it.content, it.createdAt) }
             .sortedByDescending { it.createdAt }
         if (liveMems.isEmpty()) return ""

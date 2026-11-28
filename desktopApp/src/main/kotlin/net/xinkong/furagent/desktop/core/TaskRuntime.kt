@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.core
 
+import net.xinkong.furagent.shared.util.describe
+
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -126,7 +128,7 @@ object TaskRuntime {
         } catch (e: Throwable) {
             DesktopLogger.error(
                 "Task",
-                "取消回调 $id 抛出异常：${e.javaClass.simpleName}: ${e.message}"
+                "取消回调 $id 抛出异常：${e.describe}"
             )
         }
         map[id] = old.copy(
@@ -210,6 +212,20 @@ object TaskRuntime {
         cancelCallbacks.remove(id)
         outputBuilders.remove(id)
         refresh()
+    }
+
+    /**
+     * 当前会话最新启动的运行任务；没有则退回全局最新运行任务。
+     * 主窗口浮条与悬浮状态窗都用它挑任务，避免各自选到不同实例，
+     * 出现「同一个 Python 一个显示 3:54、一个显示 2:49」的假矛盾。
+     */
+    fun primaryFor(sessionId: String?): RunningTask? {
+        val running = _tasks.value.filter { it.running }
+        if (running.isEmpty()) return null
+        if (!sessionId.isNullOrBlank()) {
+            running.lastOrNull { it.sessionId == sessionId }?.let { return it }
+        }
+        return running.lastOrNull()
     }
 
     fun clear() {

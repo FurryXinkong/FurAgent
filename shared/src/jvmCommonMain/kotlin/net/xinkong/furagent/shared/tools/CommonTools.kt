@@ -1,11 +1,14 @@
 package net.xinkong.furagent.shared.tools
 
+import net.xinkong.furagent.shared.util.describe
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import net.xinkong.furagent.shared.util.ContentHandleStore
 import net.xinkong.furagent.shared.util.DateFormats
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -42,7 +45,6 @@ object CommonTools {
     private const val MAX_TEXT_FILE_SIZE = 1L * 1024 * 1024
     private const val MAX_SLEEP_MS = 300_000L
 
-    private const val SPILL_THRESHOLD_BYTES = 64 * 1024
     private const val SPILL_PREVIEW_LINES = 200
 
     private val SPILL_TOOLS = setOf(
@@ -56,7 +58,7 @@ object CommonTools {
     )
 
     private fun isSpillTool(name: String): Boolean =
-        name in SPILL_TOOLS || name.startsWith("mcp__") || name.startsWith("pytool_")
+        name in SPILL_TOOLS || ToolPrefixes.isMcp(name) || ToolPrefixes.isPytool(name)
 
     private val SPILL_FILE_MARKER = Regex("[/\\\\]temp[/\\\\]tool_[^/\\\\]+\\.txt$")
 
@@ -109,6 +111,7 @@ object CommonTools {
             "write_file" -> doWriteFile(args, host)
             "http_request" -> doHttpRequest(args)
             "env_store" -> doEnvStore(args, host)
+            "handle" -> doHandle(args)
             "sleep" -> doSleep(args)
             "chat_history_search" -> ToolResult.fail("chat_history_search 需要端侧上下文支持，当前执行环境未接入会话能力")
             "wait_sub_agents" -> ToolResult.fail("wait_sub_agents 需要端侧上下文支持，当前执行环境未接入子会话能力")
@@ -1513,22 +1516,6 @@ object CommonTools {
         return sb.toString().trim()
     }
 
-    private suspend fun doGrep(args: JSONObject, host: ToolHost): ToolResult {
-        val raw = args.optString("path", "").trim()
-        val keyword = args.optString("keyword", "").trim()
-        if (keyword.isBlank()) return ToolResult.fail("未提供 keyword")
-        val maxResults = args.optInt("max_results", 50).coerceIn(1, 2000)
-
-        val root = if (raw.isBlank()) {
-            host.resolvePath("~") ?: return ToolResult.fail("无法确定根目录")
-        } else {
-            host.resolvePath(raw) ?: return ToolResult.fail("路径无效或为空：$raw")
-        }
-        if (!host.exists(root)) return ToolResult.fail("路径不存在：$root" + pathHint(root, false, host))
-
-        return doContentSearch(args, host, root, keyword, maxResults)
-    }
-
     private suspend fun doReadFile(args: JSONObject, host: ToolHost): ToolResult {
         val pathsArr = args.optJSONArray("paths")
         if (pathsArr != null && pathsArr.length() > 0) {
@@ -1741,12 +1728,20 @@ object CommonTools {
             var count = 0
             lines.forEachIndexed { idx, ln ->
                 val s = ln.trim()
-                if (s.isNotEmpty() && !s.startsWith("//") && !s.startsWith("#") &&
-                    !s.startsWith("*") && !s.startsWith("/*") && count < 200
-                ) {
-                    sb.append("L").append(idx + 1).append("  ").append(s.take(100)).append('\n')
-                    count++
+                if (s.isEmpty()) return@forEachIndexed
+                if (s.startsWith("//") || s.startsWith("#") ||
+                    s.startsWith("*") || s.startsWith("/*")
+                ) return@forEachIndexed
+                val indent = ln.length - ln.trimStart().length
+                if (indent > 0) {
+                    val looksLikeDecl = s.contains("=") || s.endsWith(":") || s.endsWith("=>")
+                    if (!looksLikeDecl) return@forEachIndexed
                 }
+                if (count >= 300) return@forEachIndexed
+                val depth = (indent / 2).coerceIn(0, 6)
+                sb.append("  ".repeat(depth))
+                sb.append("L").append(idx + 1).append("  ").append(s.take(110)).append('\n')
+                count++
             }
             if (count == 0) sb.append("（未识别到结构声明）\n")
             else sb.append("\n—— 共 $count 条（未知语言，按非空行抽样）。用 offset/limit 读具体实现")
@@ -1765,13 +1760,12 @@ object CommonTools {
             //   }
             // 改成 > 8 后，类内一级成员能抓到，函数体内部仍然跳过。
             val indent = ln.length - ln.trimStart().length
-            if (indent > 8) return@forEachIndexed
             for ((kind, pat) in patterns) {
                 val m = pat.find(ln)
                 if (m != null) {
+                    val depth = (indent / 2).coerceIn(0, 4)
+                    sb.append("  ".repeat(depth))
                     sb.append("L").append(idx + 1).append("  ")
-                    // 缩进 1-8 空格的是类内成员，加个缩进标记方便看层级
-                    if (indent > 0) sb.append("  ")
                     sb.append(kind).append(' ').append(m.groupValues[1]).append('\n')
                     hits++
                     break
@@ -1796,7 +1790,7 @@ object CommonTools {
         val start = if (offset <= 0) 1 else offset
         // 防 token 炸弹：limit 无上限时，任意正数都会绕过 1MB 检查把整个大文件读进上下文。
         // 单次最多读 4000 行；需要更多用 offset 分页。0 表示调用方未指定，也按上限处理。
-        val take = if (limit <= 0) 4000 else limit.coerceIn(1, 4000)
+        val take = if (limit <= 0) 8000 else limit.coerceIn(1, 8000)
         val total = host.textLineCount(path)
         val lines = host.readTextLines(path, start, take)
             ?: return ToolResult.fail("读取失败（可能不是文本文件）")
@@ -1891,7 +1885,7 @@ object CommonTools {
                         f.appendText(content, Charsets.UTF_8)
                         ToolResult.ok("已追加 ${content.length} 字符到 $path")
                     } catch (e: Exception) {
-                        ToolResult.fail("追加失败：${e.javaClass.simpleName}: ${e.message}")
+                        ToolResult.fail("追加失败：${e.describe}")
                     }
                 } else {
                     val existed = host.exists(path)
@@ -2018,6 +2012,56 @@ object CommonTools {
             if (code >= 400) ToolResult.fail(text) else ToolResult.ok(text)
         } catch (e: Exception) {
             ToolResult.fail("请求失败：${e.message}")
+        }
+    }
+
+    private fun doHandle(args: JSONObject): ToolResult {
+        return when (val op = args.optString("op", "list").lowercase(Locale.ROOT)) {
+            "info" -> {
+                val id = args.optString("id", "").trim()
+                if (id.isBlank()) {
+                    ToolResult.fail("handle(op=info) requires an id, e.g. \$v1")
+                } else {
+                    val desc = ContentHandleStore.describe(id)
+                    if (desc == null) {
+                        ToolResult.fail(
+                            "Handle $id is not available in this session. " +
+                                "It may have expired after a restart; re-read the source with the original tool."
+                        )
+                    } else {
+                        ToolResult.ok(desc)
+                    }
+                }
+            }
+            "read" -> {
+                val id = args.optString("id", "").trim()
+                if (id.isBlank()) {
+                    ToolResult.fail("handle(op=read) requires an id, e.g. \$v1")
+                } else {
+                    val content = ContentHandleStore.resolve(id)
+                    if (content == null) {
+                        ToolResult.fail(
+                            "Handle $id is not available in this session. " +
+                                "It may have expired after a restart; re-read the source with the original tool."
+                        )
+                    } else {
+                        val lines = content.split('\n')
+                        val start = (args.optInt("offset", 1) - 1).coerceIn(0, lines.size)
+                        val limit = args.optInt("limit", 0)
+                        val end = if (limit > 0) (start + limit).coerceAtMost(lines.size) else lines.size
+                        ToolResult.ok(lines.subList(start, end).joinToString("\n"))
+                    }
+                }
+            }
+            "list" -> {
+                val all = ContentHandleStore.list()
+                if (all.isEmpty()) {
+                    ToolResult.ok("No content handles in this session.")
+                } else {
+                    ToolResult.ok(all.joinToString("\n") { ContentHandleStore.annotation(it) })
+                }
+            }
+            else -> ToolResult.fail("op must be info / read / list")
         }
     }
 

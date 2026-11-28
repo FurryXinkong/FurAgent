@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.ui
 
+import net.xinkong.furagent.shared.util.describe
+
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
@@ -58,7 +60,7 @@ object AppIcon {
             } catch (e: Exception) {
                 DesktopLogger.warn(
                     "Icon",
-                    "读取图标失败：${e.javaClass.simpleName}: ${e.message}"
+                    "读取图标失败：${e.describe}"
                 )
                 null
             }
@@ -82,7 +84,7 @@ object AppIcon {
             } catch (e: Exception) {
                 DesktopLogger.warn(
                     "Icon",
-                    "转换窗口图标失败：${e.javaClass.simpleName}: ${e.message}"
+                    "转换窗口图标失败：${e.describe}"
                 )
                 null
             }

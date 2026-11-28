@@ -59,7 +59,7 @@ data class SubSessionInfo(
                     // Never show the protocol token as if it were a result.
                     if (first == "pending" || first == "running") {
                         val rest = raw.substringAfter('\n', "").trim()
-                        if (rest.isBlank()) "" else rest
+                        rest.ifBlank { "" }
                     } else raw
                 }
                 "子会话结果摘要：" in content -> content.substringAfter("子会话结果摘要：", "").trim()

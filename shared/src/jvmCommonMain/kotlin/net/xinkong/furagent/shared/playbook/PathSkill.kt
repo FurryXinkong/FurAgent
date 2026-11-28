@@ -122,12 +122,6 @@ object PathSkill {
         return added
     }
 
-    /** 已经固化过的工作流 id 集合（供管理页标「已固化」）。 */
-    fun promotedIds(root: File): Set<String> =
-        (readWorkflows(File(root, WORKFLOWS_FILE)) ?: emptyList())
-            .mapNotNull { it.optString("id", "").takeIf { s -> s.startsWith("wfp") } }
-            .toSet()
-
     /** 读取工作流数组。文件不存在返回空列表；**解析失败返回 null**，调用方必须区分这两种情况。 */
     private fun readWorkflows(f: File): List<JSONObject>? {
         if (!f.isFile) return emptyList()

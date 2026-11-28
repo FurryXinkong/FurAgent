@@ -101,48 +101,12 @@ object ModelDiscovery {
      * @param makeId 生成唯一 id 的回调（两端 UUID 实现不同）
      * @param providerName 服务商显示名（从域名推断）
      */
-    fun buildProfiles(
-        baseUrl: String,
-        protocol: String,
-        apiKey: String,
-        modelIds: List<String>,
-        makeId: (String) -> String,
-        providerName: String = ""
-    ): List<Map<String, String>> {
-        val chatEndpoint = ApiUrlResolver.toChatEndpoint(baseUrl, protocol)
-        val prefix = providerName.ifBlank { hostOf(baseUrl) }
-        return modelIds.map { mid ->
-            mapOf(
-                "id" to makeId(mid),
-                "name" to if (prefix.isBlank()) mid else "$prefix · $mid",
-                "baseUrl" to chatEndpoint,
-                "model" to mid,
-                "apiKey" to apiKey,
-                "protocol" to ApiProtocol.normalize(protocol)
-            )
-        }
-    }
-
     /** 从 URL 里取域名作为服务商名。 */
     fun hostOf(url: String): String {
         val noScheme = url.trim().substringAfter("://", url.trim())
         val host = noScheme.substringBefore('/').substringBefore('?')
         // api.xiaomimimo.com → xiaomimimo
         return host.removePrefix("api.").substringBefore('.').ifBlank { host }
-    }
-
-    /**
-     * 从模型 id 推断模型能力，用于自动配置开关。
-     *
-     * 保守策略：默认都开，只在明确知道不支持时关掉。
-     *  - 语音模型（asr/tts）不是对话模型，跳过
-     *  - 生图模型（image/dall-e/flux/sd）标记为 kind=image
-     */
-    fun inferKind(modelId: String): String {
-        val id = modelId.lowercase()
-        val imageKeywords = listOf("dall-e", "flux", "stable-diffusion", "sd-", "seedream", "image")
-        if (imageKeywords.any { id.contains(it) }) return "image"
-        return "chat"
     }
 
     /** 判断是不是非对话模型（语音识别/合成等），这类不该加进对话列表。 */

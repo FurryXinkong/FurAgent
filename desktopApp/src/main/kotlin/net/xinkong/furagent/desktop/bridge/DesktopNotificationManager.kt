@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.bridge
 
+import net.xinkong.furagent.shared.util.describe
+
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,18 +48,18 @@ object DesktopNotificationManager {
 
     fun load() {
         if (loaded) return
-        loaded = true
         try {
             val f = configFile()
             if (!f.exists()) return
             val p = Properties()
             f.inputStream().use { p.load(it) }
             _phoneToPc.value = p.getProperty(KEY_PHONE_TO_PC, "false").toBoolean()
+            loaded = true
             DesktopLogger.info("Notify", "通知同步开关：${_phoneToPc.value}")
         } catch (e: Exception) {
             DesktopLogger.warn(
                 "Notify",
-                "读取通知同步配置失败：${e.javaClass.simpleName}: ${e.message}"
+                "读取通知同步配置失败：${e.describe}"
             )
         }
     }
@@ -74,7 +76,7 @@ object DesktopNotificationManager {
         } catch (e: Exception) {
             DesktopLogger.warn(
                 "Notify",
-                "保存通知同步配置失败：${e.javaClass.simpleName}: ${e.message}"
+                "保存通知同步配置失败：${e.describe}"
             )
         }
     }
@@ -102,19 +104,18 @@ object DesktopNotificationManager {
         val dedupKey = notifKey.ifBlank { "$packageName|$title|$text" }
         val now = System.currentTimeMillis()
         synchronized(recentKeys) {
+            // 每次都按时间清理，去掉 size>200 门槛：高频通知下若全是新条目，
+            // 旧逻辑一轮都删不掉，导致无界增长 + O(n) 扫描退化。
+            val it = recentKeys.entries.iterator()
+            while (it.hasNext()) {
+                if (now - it.next().value > DEDUP_WINDOW_MS * 10) it.remove()
+            }
             val last = recentKeys[dedupKey]
             if (last != null && now - last < DEDUP_WINDOW_MS) return
             recentKeys[dedupKey] = now
-            // 清理过期条目，避免无限增长
-            if (recentKeys.size > 200) {
-                val it = recentKeys.entries.iterator()
-                while (it.hasNext()) {
-                    if (now - it.next().value > DEDUP_WINDOW_MS * 10) it.remove()
-                }
-            }
         }
 
-        val caption = if (appName.isNotBlank()) appName else "手机通知"
+        val caption = appName.ifBlank { "手机通知" }
         val body = buildString {
             if (title.isNotBlank()) append(title)
             if (title.isNotBlank() && text.isNotBlank()) append('\n')

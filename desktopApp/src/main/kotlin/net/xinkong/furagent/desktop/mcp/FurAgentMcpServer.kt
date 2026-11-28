@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.mcp
 
+import net.xinkong.furagent.shared.util.describe
+
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
@@ -9,7 +11,6 @@ import kotlinx.coroutines.withTimeout
 import net.xinkong.furagent.desktop.bridge.HttpFileServer
 import net.xinkong.furagent.desktop.data.DesktopPaths
 import net.xinkong.furagent.desktop.data.primaryLanIp
-import net.xinkong.furagent.desktop.mcp.FurAgentMcpServer.callLock
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,12 +28,15 @@ import kotlin.time.Duration.Companion.seconds
  * 直接调用 FurAgent 能力：发消息、读写设置/会话/记忆、执行任意内置工具等。
  *
  * 安全边界：
- *  - 仅绑定 127.0.0.1，外部网络无法访问。
+ *  - 绑定 0.0.0.0（本机 + 局域网），安全边界由 Bearer token 鉴权把守；默认关闭，需用户手动开启。
  *  - 复用 HttpFileServer 的 token（~/.furagent/config/http_token.txt），
  *    请求需带 Authorization: Bearer <token> 或 ?token=<token>。
  *
- * 并发：工具调用（尤其 furagent_chat 走 runTurn）有跨会话全局状态，
- * 用 [callLock] 串行化，避免并发互相踩。
+ * 并发：furagent_chat 走 runTurn，同一会话并发跑两轮会互相踩（历史互相覆盖），
+ * 用 [chatLocks] 按 session_id 串行化；不同会话之间允许并行。
+ * 其余工具调用是无状态读写，不需要全局锁——早期的全局 [Mutex] 会让一条 QQ 消息
+ * 排在桌面端一个十几万 token 的会话后面干等 300 秒，再被 withTimeout 砍掉，
+ * 表现成「完全没反应」。
  */
 object FurAgentMcpServer {
     private const val TAG = "McpServer"
@@ -47,8 +51,11 @@ object FurAgentMcpServer {
     private val executor = Executors.newFixedThreadPool(8) { r ->
         Thread(r, "FurAgentMcpServer-worker").apply { isDaemon = true }
     }
-    // runTurn 等有跨会话全局状态，工具调用必须串行（协程 Mutex，允许临界区内 suspend）
-    private val callLock = Mutex()
+    // 按会话串行：同一 session_id 不能并发跑两轮（历史会互相覆盖），不同会话可以并行。
+    private val chatLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
+    private fun lockFor(sessionId: String): Mutex =
+        chatLocks.computeIfAbsent(sessionId) { Mutex() }
 
     fun isRunning(): Boolean = server != null
     fun getPort(): Int = port
@@ -99,11 +106,11 @@ object FurAgentMcpServer {
                 server = s
                 port = s.address.port
                 enabled = true
-                DesktopLogger.info(TAG, "已启动 MCP Server 于 127.0.0.1:$port（token 短码=${HttpFileServer.getShortCode()}）")
+                DesktopLogger.info(TAG, "已启动 MCP Server 于 0.0.0.0:$port（token 短码=${HttpFileServer.getShortCode()}）")
                 return port
             } catch (e: Exception) {
                 lastError = e
-                DesktopLogger.warn(TAG, "端口 $p 启动失败：${e.javaClass.simpleName}: ${e.message}")
+                DesktopLogger.warn(TAG, "端口 $p 启动失败：${e.describe}")
             }
         }
         DesktopLogger.error(TAG, "MCP Server 启动失败：${lastError?.message}")
@@ -162,12 +169,10 @@ object FurAgentMcpServer {
         if (token.isBlank()) return false
         val auth = ex.requestHeaders.getFirst("Authorization") ?: ""
         val bearer = auth.removePrefix("Bearer ").removePrefix("bearer ").trim()
-        val queryToken = ex.requestURI.query?.let { q ->
-            q.split('&').mapNotNull { part ->
-                val kv = part.split('=', limit = 2)
-                if (kv.size == 2 && kv[0] == "token") kv[1] else null
-            }.firstOrNull()
-        } ?: ""
+        val queryToken = ex.requestURI.query?.split('&')?.mapNotNull { part ->
+            val kv = part.split('=', limit = 2)
+            if (kv.size == 2 && kv[0] == "token") kv[1] else null
+        }?.firstOrNull() ?: ""
         return bearer == token || queryToken == token
     }
 
@@ -218,13 +223,16 @@ object FurAgentMcpServer {
             "tools/call" -> {
                 val name = params?.optString("name", "") ?: ""
                 val args = params?.optJSONObject("arguments") ?: JSONObject()
-                // 工具调用可能慢（发消息走模型），在 IO 协程里跑并限时，阻塞等待结果
+                // 工具调用可能慢（发消息走模型），在 IO 协程里跑并限时，阻塞等待结果。
+                // 只有 furagent_chat 需要按会话加锁；其余工具无状态，直接跑。
+                val chatLock = if (name == "furagent_chat") {
+                    lockFor(args.optString("session_id", "").ifBlank { "__primary__" })
+                } else null
                 val result = try {
                     runBlocking {
                         withTimeout(300.seconds) {
-                            callLock.withLock {
-                                FurAgentMcpTools.call(name, args, port)
-                            }
+                            if (chatLock != null) chatLock.withLock { FurAgentMcpTools.call(name, args, port) }
+                            else FurAgentMcpTools.call(name, args, port)
                         }
                     }
                 } catch (e: Throwable) {

@@ -62,7 +62,9 @@ object KnowledgeIndex {
         val scope: String,
         val title: String,
         val text: String,
-        val updatedAt: Long
+        val updatedAt: Long,
+        /** 分组归属。空串=全局可见；非空=仅该组可见。 */
+        val groupId: String = ""
     )
 
     data class Hit(
@@ -74,7 +76,9 @@ object KnowledgeIndex {
         val score: Double,
         val updatedAt: Long,
         /** 命中来源：lexical（词面）/ vector（语义）/ hybrid（两者都有）。 */
-        val source: String = SOURCE_LEXICAL
+        val source: String = SOURCE_LEXICAL,
+        /** 分组归属，从 Chunk 传播，供 search 返回前按当前组过滤。 */
+        val groupId: String = ""
     )
 
     data class Doc(
@@ -85,7 +89,9 @@ object KnowledgeIndex {
         val createdAt: Long,
         /** 最近一次修改时间。时间衰减用它，而不是创建时间——改过的资料应当重新变「新」。 */
         val updatedAt: Long = createdAt,
-        val origin: String = ""
+        val origin: String = "",
+        /** 分组作用域。空串=全局可见；非空=仅该分组可见。 */
+        val groupId: String = ""
     )
 
     data class Stats(
@@ -105,6 +111,21 @@ object KnowledgeIndex {
 
     @Volatile
     private var cache: Cache? = null
+
+    // 检索分词缓存：BM25 每轮都会对全部 chunk 重新 tokenize，这是检索的 CPU 大头。
+    // chunk 内容不变则分词结果不变，按 (id, text/title hash) 缓存；索引重建后内容变了
+    // 签名自然不同。设上限防止反复重建时旧签名无限累积。
+    private data class Tokens(val all: List<String>, val title: Set<String>)
+    private val tokenCache = java.util.concurrent.ConcurrentHashMap<String, Tokens>()
+
+    private fun tokensOf(c: Chunk): Tokens {
+        val key = c.id + "#" + c.title.hashCode() + "#" + c.text.hashCode()
+        tokenCache[key]?.let { return it }
+        val t = Tokens(tokenize(c.title + " " + c.text), tokenize(c.title).toSet())
+        if (tokenCache.size > 20000) tokenCache.clear()
+        tokenCache[key] = t
+        return t
+    }
 
     // region 分词 / 打分
 
@@ -258,7 +279,7 @@ object KnowledgeIndex {
                         }
                         val ts = if (rec.createdAt > 0L) rec.createdAt else mf.lastModified()
                         splitText(rec.content).forEachIndexed { j, part ->
-                            out.add(Chunk("${rec.id}#$j", SCOPE_MEMORY, title, part, ts))
+                            out.add(Chunk("${rec.id}#$j", SCOPE_MEMORY, title, part, ts, rec.groupId))
                         }
                     }
             } catch (_: Exception) {
@@ -301,7 +322,7 @@ object KnowledgeIndex {
         // 3) 导入的资料
         for (doc in readDocs(root)) {
             splitText(doc.text).forEachIndexed { j, part ->
-                out.add(Chunk("${doc.id}#$j", SCOPE_DOC, doc.title, part, doc.updatedAt))
+                out.add(Chunk("${doc.id}#$j", SCOPE_DOC, doc.title, part, doc.updatedAt, doc.groupId))
             }
         }
 
@@ -326,10 +347,25 @@ object KnowledgeIndex {
         root: File,
         query: String,
         topK: Int = 6,
-        scopes: Set<String> = ALL_SCOPES
+        scopes: Set<String> = ALL_SCOPES,
+        /**
+         * 当前会话所属分组。null=不过滤（向后兼容旧调用，等同全局视图）；
+         * 传值时只返回「全局 + 该组」内容，其他组私有内容在此被挡住。
+         */
+        groupId: String? = null
     ): List<Hit> {
-        hybridCached(root, query, scopes)?.let { return it.take(topK.coerceIn(1, 30)) }
-        return searchLexical(root, query, topK, scopes)
+        if (groupId == null) {
+            hybridCached(root, query, scopes)?.let { return it.take(topK.coerceIn(1, 30)) }
+            return searchLexical(root, query, topK, scopes)
+        }
+        // 按组过滤时放大候选池：别组内容若占满 topK，本组内容会取不到。
+        // 缓存按全量保存，这里只过滤返回值，各组互不污染。
+        val wide = (topK.coerceIn(1, 30) * 6).coerceAtMost(180)
+        val raw = hybridCached(root, query, scopes)?.let { it.take(wide) }
+            ?: searchLexical(root, query, wide, scopes)
+        return raw.filter {
+            net.xinkong.furagent.shared.data.GroupScope.isVisible(it.groupId, groupId)
+        }.take(topK.coerceIn(1, 30))
     }
 
     /**
@@ -351,7 +387,7 @@ object KnowledgeIndex {
         val chunks = allChunks(root).filter { it.scope in scopes }
         if (chunks.isEmpty()) return emptyList()
 
-        val tokenLists = chunks.map { tokenize(it.title + " " + it.text) }
+        val tokenLists = chunks.map { tokensOf(it).all }
         val df = HashMap<String, Int>()
         tokenLists.forEach { tks ->
             tks.toSet().forEach { df[it] = (df[it] ?: 0) + 1 }
@@ -393,7 +429,7 @@ object KnowledgeIndex {
             if (qTokens.any { it.length >= 2 } && strongMatched == 0) continue
             // 覆盖率：只命中一个高频字不该排到前面
             score *= 1.0 + 0.35 * (matched.toDouble() / qTokens.size)
-            val titleTokens = tokenize(c.title).toSet()
+            val titleTokens = tokensOf(c).title
             if (qTokens.any { it in titleTokens }) score *= 1.25
             score *= when (c.scope) {
                 SCOPE_MEMORY -> 1.15   // 用户明确记住的事实优先
@@ -409,7 +445,8 @@ object KnowledgeIndex {
                     text = c.text,
                     snippet = snippet(c.text, qTokens),
                     score = score,
-                    updatedAt = c.updatedAt
+                    updatedAt = c.updatedAt,
+                    groupId = c.groupId
                 ) to strongMatched
             )
         }
@@ -689,7 +726,8 @@ object KnowledgeIndex {
                     snippet = snippet(c.text, qTokens),
                     score = score,
                     updatedAt = c.updatedAt,
-                    source = src
+                    source = src,
+                    groupId = c.groupId
                 ) to score
             )
         }
@@ -757,7 +795,8 @@ object KnowledgeIndex {
                         tags = tags,
                         createdAt = o.optLong("createdAt", f.lastModified()),
                         updatedAt = o.optLong("updatedAt", o.optLong("createdAt", f.lastModified())),
-                        origin = o.optString("origin", "")
+                        origin = o.optString("origin", ""),
+                        groupId = o.optString("groupId", "").trim()
                     )
                 )
             }
@@ -777,6 +816,7 @@ object KnowledgeIndex {
                 put("createdAt", it.createdAt)
                 put("updatedAt", it.updatedAt)
                 put("origin", it.origin)
+                put("groupId", it.groupId)
                 put("tags", JSONArray().apply { it.tags.forEach { t -> put(t) } })
             })
         }
@@ -798,7 +838,8 @@ object KnowledgeIndex {
         title: String,
         text: String,
         tags: List<String> = emptyList(),
-        origin: String = ""
+        origin: String = "",
+        groupId: String = ""
     ): Doc {
         val body = text.trim()
         require(body.isNotBlank()) { "资料正文不能为空" }
@@ -809,7 +850,8 @@ object KnowledgeIndex {
             tags = tags.map { it.trim() }.filter { it.isNotBlank() }.take(20),
             createdAt = System.currentTimeMillis(),
             updatedAt = System.currentTimeMillis(),
-            origin = origin
+            origin = origin,
+            groupId = groupId.trim()
         )
         // 幂等：同标题 + 同正文重复导入不产生第二条，避免 AI 重试把知识库灌爆。
         return synchronized(lock) {
@@ -857,7 +899,10 @@ object KnowledgeIndex {
     }
 
     /** 导入本地纯文本资料。超 2MB 直接拒绝，避免把大日志拖进索引。 */
-    fun addFile(root: File, rawPath: String, title: String = "", tags: List<String> = emptyList()): Doc {
+    fun addFile(
+        root: File, rawPath: String, title: String = "",
+        tags: List<String> = emptyList(), groupId: String = ""
+    ): Doc {
         val expanded = if (rawPath.startsWith("~")) {
             File(System.getProperty("user.home") ?: "", rawPath.removePrefix("~").trimStart('/', '\\'))
         } else File(rawPath)
@@ -873,7 +918,8 @@ object KnowledgeIndex {
             title.ifBlank { expanded.name },
             text,
             tags,
-            origin = expanded.absolutePath
+            origin = expanded.absolutePath,
+            groupId = groupId
         )
     }
 
@@ -890,16 +936,28 @@ object KnowledgeIndex {
         return@synchronized removed.map { it.title }
     }
 
-    /** Remove exact-duplicate docs by id; returns the number removed. */
-    fun removeDocsByIds(root: File, ids: Set<String>): Int = synchronized(lock) {
-        val docs = readDocs(root)
-        val kept = docs.filterNot { it.id in ids }
-        if (kept.size == docs.size) 0
-        else {
-            saveDocs(root, kept)
-            docs.size - kept.size
-        }
+    /**
+     * 批量替换全部资料（供知识库语义整合使用：合并/重写后一次性写回）。
+     * 复用 [saveDocs] 的原子写 + 回读校验，避免整合绕过既有的写入自愈。
+     * @return 写入是否成功；抛错由调用方兜底。
+     */
+    fun replaceDocs(root: File, docs: List<Doc>): Boolean = synchronized(lock) {
+        saveDocs(root, docs)
+        true
     }
+
+    /**
+     * 把一份资料归入指定分组（groupId 空=全局）。供分组知识面板按条目勾选使用。
+     */
+    fun setDocGroup(root: File, id: String, groupId: String): Boolean = synchronized(lock) {
+        val docs = readDocs(root).toMutableList()
+        val idx = docs.indexOfFirst { it.id == id }
+        if (idx < 0) return@synchronized false
+        docs[idx] = docs[idx].copy(groupId = groupId.trim(), updatedAt = System.currentTimeMillis())
+        saveDocs(root, docs)
+        true
+    }
+
 
     // endregion
 }

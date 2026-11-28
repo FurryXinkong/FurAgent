@@ -57,17 +57,17 @@ object EnhancementCatalog {
         summary = net.xinkong.furagent.shared.i18n.Localization.t("ui.lets_furagent_run_shell_commands_read_system"),
         missingImpact = net.xinkong.furagent.shared.i18n.Localization.t("ui.without_it_execute_shell_and_some_system_leve"),
         license = "Apache License 2.0",
-        repoUrl = "https://github.com/RikkaApps/Shizuku",
+        repoUrl = ExternalLinks.SHIZUKU_REPO,
         channels = listOf(
             Channel(
                 label = net.xinkong.furagent.shared.i18n.Localization.t("ui.latest_github_release"),
-                url = "https://github.com/RikkaApps/Shizuku/releases/latest",
+                url = ExternalLinks.SHIZUKU_RELEASES,
                 note = net.xinkong.furagent.shared.i18n.Localization.t("ui.open_to_download_the_latest_release_apk_and_i"),
                 recommended = true,
             ),
             Channel(
                 label = net.xinkong.furagent.shared.i18n.Localization.t("ui.official_website"),
-                url = "https://shizuku.rikka.app/download/",
+                url = ExternalLinks.SHIZUKU_DOWNLOAD,
                 note = net.xinkong.furagent.shared.i18n.Localization.t("ui.includes_install_and_launch_instructions_wire"),
             ),
         ),

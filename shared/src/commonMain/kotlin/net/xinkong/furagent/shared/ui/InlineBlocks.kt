@@ -1,10 +1,10 @@
 package net.xinkong.furagent.shared.ui
 
 import androidx.compose.animation.*
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -12,9 +12,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -90,8 +90,10 @@ fun InlineBlocks(content: String, modifier: Modifier = Modifier) {
  *    tool_call / tool_result，几轮就把带清单的 assistant 消息挤出窗口；
  *  - 某一轮没解析到清单（纯工具调用、流式代码块未闭合、模型漏写）时，
  *    保留上一次的进度继续显示，不再直接隐藏；
- *  - 只有用户手动关闭、或切换会话才清空。全部完成后仍显示「✓ 全部完成」，
- *    由用户决定何时收起，避免被误判为「执行中消失」。
+ *  - 用户可手动关闭（× 暂缓）、或切换会话清空；
+ *  - 全部完成后短暂展示「全部完成」，随后自动淡出——任务已经结束，
+ *    不该让完成态横幅长期占着输入框上方（用户反馈）。自动淡出有过渡动画，
+ *    不是瞬间消失，不会误判为「执行中消失」。
  *
  * 底色用不透明 surfaceContainerHigh + 描边：早期用半透明 surfaceVariant 叠在
  * 玻璃输入卡片上，两层透明叠加导致文字发虚、几乎看不清。
@@ -100,12 +102,9 @@ fun InlineBlocks(content: String, modifier: Modifier = Modifier) {
 fun TaskProgressBanner(
     historyTexts: List<String>,
     sessionKey: String = "",
-    modifier: Modifier = Modifier,
-    /** AI 正在等用户答复（请示/卡点）——横幅要提示用户去回复，否则清单会永远停在「待确认」。 */
-    waitingForUser: Boolean = false
+    modifier: Modifier = Modifier
 ) {
     val parsed = remember(historyTexts) { PlanTasks.latestForUi(historyTexts) }
-    val waiting = remember(historyTexts) { PlanTasks.isWaitingForUserInHistory(historyTexts) } || waitingForUser
 
     // 粘滞：只在解析到新清单时更新；解析不到时保持上一次进度。
     var sticky by remember(sessionKey) { mutableStateOf<List<PlanTasks.Task>>(emptyList()) }
@@ -114,53 +113,98 @@ fun TaskProgressBanner(
     }
     // sessionKey 为空（新会话未落库）时禁用粘滞：两个不同会话都传 "" 会串台。
     val tasks = if (sessionKey.isBlank()) parsed
-        else if (parsed.isNotEmpty()) parsed else sticky
+        else parsed.ifEmpty { sticky }
     if (tasks.isEmpty()) return
-    // 粘滞清单必须能手动收起：取消 / 改需求后旧进度不该一直挂着。
-    // 用内容签名而不是布尔值：AI 输出新清单时签名变化，横幅会重新出现。
+    // 用内容签名区分「同一份清单」：× 暂缓后这份清单不再自动重现，
+    // 直到用户点小角标恢复、或 AI 输出了新清单（签名变化）。
     val signature = tasks.joinToString("|") { "${it.status.name}:${it.title}" }
-    var dismissedSignature by remember(sessionKey) { mutableStateOf<String?>(null) }
-    // 历史提交新消息后重置关闭状态：否则同签名的新任务永远被拦住。
-    LaunchedEffect(historyTexts) { dismissedSignature = null }
-    if (signature == dismissedSignature) return
-
-    // 清单常驻显示，但用户可以点 × 收起；AI 输出新清单（签名变化）时会自动重现。
-    // 任务取消 / 改需求由提示词层的 PlanTasks.resumePrompt 让 AI 重新规划。
+    var snoozedSignature by remember(sessionKey) { mutableStateOf<String?>(null) }
     var expanded by remember(sessionKey) { mutableStateOf(false) }
-
     val total = tasks.size
     val done = tasks.count { it.status == PlanTasks.Status.DONE }
     val allDone = done == total
+
+    // 全部完成：短暂展示成功态后自动淡出，不再长期占用输入框上方空间。
+    // 按 sessionKey+签名记忆，切换清单/会话后重新计时。
+    var autoHidden by remember(sessionKey, signature) { mutableStateOf(false) }
+    LaunchedEffect(allDone, signature) {
+        if (allDone) {
+            kotlinx.coroutines.delay(2400)
+            autoHidden = true
+        }
+    }
+
+    // 暂缓态：留一个极小的角标，点它恢复显示完整横幅。
+    if (signature == snoozedSignature) {
+        // 自绘 hover + 显式 clip：默认矩形 ripple 会溢出圆角（截图反馈的选中越框）。
+        val badgeInteraction = remember { MutableInteractionSource() }
+        val badgeHovered by badgeInteraction.collectIsHoveredAsState()
+        val badgeBg by animateColorAsState(
+            targetValue = if (badgeHovered)
+                MaterialTheme.colorScheme.surfaceContainerHighest
+            else MaterialTheme.colorScheme.surfaceVariant,
+            animationSpec = Motion.timed(Motion.QUICK_MS, LocalReducedMotion.current),
+            label = "taskBadgeHover"
+        )
+        Text(
+            "任务 $done/$total · 已暂缓（点此恢复）",
+            fontSize = 10.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(badgeBg)
+                .clickable(
+                    interactionSource = badgeInteraction,
+                    indication = null
+                ) { snoozedSignature = null; expanded = true }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+        return
+    }
+
     val current = tasks.firstOrNull { it.status == PlanTasks.Status.DOING }
         ?: tasks.firstOrNull { it.status == PlanTasks.Status.PENDING }
     val ratio = if (total > 0) done.toFloat() / total else 0f
     // 进度条平滑推进：每完成一项不再硬跳，300ms 补间。
     val animatedRatio by animateFloatAsState(
         targetValue = ratio,
-        animationSpec = tween(300, easing = FastOutSlowInEasing),
+        animationSpec = Motion.timed(300, LocalReducedMotion.current),
         label = "taskProgress"
     )
 
     val shape = RoundedCornerShape(12.dp)
     val bg = MaterialTheme.colorScheme.surfaceContainerHigh
+    // 自绘 hover 底色：关闭默认 indication（矩形 ripple 会越出圆角），并裁剪整卡（诉求 #2）。
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val hoverBg by animateColorAsState(
+        targetValue = if (hovered) MaterialTheme.colorScheme.surfaceContainerHighest else bg,
+        animationSpec = Motion.timed(Motion.QUICK_MS, LocalReducedMotion.current),
+        label = "taskBannerHover"
+    )
     val borderColor = MaterialTheme.colorScheme.outlineVariant
-    // 等待用户答复时用醒目的橙色，提示『这项卡在你这里』而不是普通进行中。
-    val waitingAmber = Color(0xFFF5A623)
-    val accent = when {
-        waiting -> waitingAmber
-        allDone -> Color(0xFF2E9E5B)
-        else -> MaterialTheme.colorScheme.primary
-    }
+    val accent = MaterialTheme.colorScheme.primary
     val onSurface = MaterialTheme.colorScheme.onSurface
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val track = MaterialTheme.colorScheme.surfaceVariant
 
+    AnimatedVisibility(
+        visible = !autoHidden,
+        enter = fadeIn(Motion.timed(Motion.NORMAL_MS, LocalReducedMotion.current)) +
+            expandVertically(Motion.timed(Motion.EXPAND_MS, LocalReducedMotion.current)),
+        exit = fadeOut(Motion.timed(Motion.NORMAL_MS, LocalReducedMotion.current)) +
+            shrinkVertically(Motion.timed(Motion.EXPAND_MS, LocalReducedMotion.current))
+    ) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(bg, shape)
+            .clip(shape)
+            .background(hoverBg)
             .border(1.dp, borderColor, shape)
-            .clickable { expanded = !expanded }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null
+            ) { expanded = !expanded }
             .padding(horizontal = 12.dp, vertical = 9.dp)
     ) {
         Row(
@@ -169,17 +213,12 @@ fun TaskProgressBanner(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                when {
-                    waiting -> net.xinkong.furagent.shared.i18n.Localization.t("ui.waiting_for_your_reply")
-                    allDone -> net.xinkong.furagent.shared.i18n.Localization.t("ui.all_done")
-                    else -> "任务  $done/$total"
-                },
+                if (allDone) net.xinkong.furagent.shared.i18n.Localization.t("ui.all_done") else "任务  $done/$total",
                 fontSize = 12.sp,
                 color = accent
             )
             Text(
-                text = if (waiting) net.xinkong.furagent.shared.i18n.Localization.t("ui.reply_to_ai_in_the_chat_to_continue_the_task")
-                       else current?.let { "▶ ${it.title}" } ?: net.xinkong.furagent.shared.i18n.Localization.t("ui.all_done_2"),
+                text = current?.let { "▶ ${it.title}" } ?: net.xinkong.furagent.shared.i18n.Localization.t("ui.all_done_2"),
                 fontSize = 11.sp,
                 color = muted,
                 maxLines = 1,
@@ -191,12 +230,16 @@ fun TaskProgressBanner(
                 fontSize = 11.sp,
                 color = accent
             )
-            Text(
-                "×",
-                fontSize = 15.sp,
-                color = muted,
-                modifier = Modifier.clickable { dismissedSignature = signature }
-            )
+            // 独立命中区 ≥48dp（WCAG 2.5.8），与整卡展开点击互不吞事件。
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { snoozedSignature = signature },
+                contentAlignment = Alignment.Center
+            ) {
+                Text("×", fontSize = 18.sp, color = muted)
+            }
         }
         Spacer(Modifier.height(7.dp))
         Canvas(modifier = Modifier.fillMaxWidth().height(4.dp)) {
@@ -209,8 +252,10 @@ fun TaskProgressBanner(
         }
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(animationSpec = tween(220)) + fadeIn(tween(160)),
-            exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(tween(140))
+            enter = expandVertically(Motion.timed(Motion.EXPAND_MS, LocalReducedMotion.current)) +
+                fadeIn(Motion.timed(Motion.NORMAL_MS, LocalReducedMotion.current)),
+            exit = shrinkVertically(Motion.timed(Motion.NORMAL_MS, LocalReducedMotion.current)) +
+                fadeOut(Motion.timed(Motion.QUICK_MS, LocalReducedMotion.current))
         ) {
             Column {
                 Spacer(Modifier.height(8.dp))
@@ -218,11 +263,12 @@ fun TaskProgressBanner(
             }
         }
     }
+    }
 }
 
 @Composable
 private fun TaskLines(tasks: List<PlanTasks.Task>) {
-    val done = Color(0xFF34C759)
+    val done = MaterialTheme.colorScheme.primary
     val doing = MaterialTheme.colorScheme.primary
     val pending = MaterialTheme.colorScheme.onSurfaceVariant
     Column(

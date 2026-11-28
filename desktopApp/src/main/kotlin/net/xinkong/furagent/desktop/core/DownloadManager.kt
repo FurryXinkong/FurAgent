@@ -24,6 +24,7 @@ object DownloadManager {
         val status: Status = Status.PENDING,
         val error: String? = null,
         val speedBps: Long = 0L,
+        val note: String = "",
         val startedAt: Long = System.currentTimeMillis(),
         val finishedAt: Long = 0L
     ) {
@@ -81,17 +82,31 @@ object DownloadManager {
         return id
     }
 
-    fun updateExternal(id: String, downloaded: Long, total: Long, speedBps: Long = 0L) {
+    // 外部任务的测速状态（beginExternal 的任务不在 runDownload 里，这里按上报间隔估算）
+    private val extSpeed = ConcurrentHashMap<String, Pair<Long, Long>>() // id -> (lastBytes, lastAtMs)
+
+    fun updateExternal(id: String, downloaded: Long, total: Long, speedBps: Long = 0L, note: String? = null) {
+        val computed = if (speedBps > 0) speedBps else {
+            val now = System.currentTimeMillis()
+            val prev = extSpeed[id]
+            val bps = if (prev != null && now > prev.second) {
+                ((downloaded - prev.first) * 1000 / (now - prev.second)).coerceAtLeast(0)
+            } else 0L
+            extSpeed[id] = downloaded to now
+            bps
+        }
         updateTask(id) {
             it.copy(
                 downloadedBytes = downloaded,
                 totalBytes = if (total > 0) total else it.totalBytes,
-                speedBps = speedBps
+                speedBps = computed,
+                note = note ?: it.note
             )
         }
     }
 
     fun finishExternal(id: String, success: Boolean, error: String? = null) {
+        extSpeed.remove(id)
         updateTask(id) {
             it.copy(
                 status = if (success) Status.COMPLETED else Status.FAILED,
@@ -134,7 +149,9 @@ object DownloadManager {
             val tmp = File(target.parentFile, target.name + ".part")
 
             val u = java.net.URI(task.url).toURL()
-            conn = u.openConnection() as HttpURLConnection
+            conn = withContext(Dispatchers.IO) {
+                u.openConnection()
+            } as HttpURLConnection
             conn.connectTimeout = 30_000
             // readTimeout 原为 0（无限）。但 TCP 卡住时 input.read() 会永久阻塞，
             // 协程取消里的 ensureActive() 检查不到。保留有限超时让取消生效，
@@ -143,7 +160,9 @@ object DownloadManager {
             conn.instanceFollowRedirects = true
             conn.requestMethod = "GET"
             conn.setRequestProperty("User-Agent", "FurAgent/1.0")
-            conn.connect()
+            withContext(Dispatchers.IO) {
+                conn.connect()
+            }
 
             val code = conn.responseCode
             if (code !in 200..299) throw RuntimeException("HTTP $code")
@@ -175,7 +194,9 @@ object DownloadManager {
                 }
                 updateTask(id) { it.copy(downloadedBytes = downloaded) }
             }
-            input.close()
+            withContext(Dispatchers.IO) {
+                input.close()
+            }
 
             if (!tmp.renameTo(target)) {
                 // 性能 rename 跨盘失败时用流式拷贝，避免 readBytes() 大文件 OOM

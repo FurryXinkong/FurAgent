@@ -80,3 +80,37 @@ FurAgent 可与下列独立开源项目协作，但**不包含、不打包、不
 3. 本项目与上述项目的作者无隶属关系，也不对其作出任何担保。
 4. 若你重新分发 FurAgent，请保持本声明完整，并继续遵守上述项目
    各自的许可证条款。
+
+--------------------------------------------------------------------
+5. 内置 Python 运行时（桌面版随包分发）
+--------------------------------------------------------------------
+
+桌面安装包内置 CPython 3.12.10 运行时，用于运行用户脚本与 AI 生成的 Python 代码。
+
+  来源：https://www.python.org/downloads/
+  许可证：Python Software Foundation License v2（PSF License v2，宽松许可）
+  许可证全文：随包位于 resources/windows-x64/python/LICENSE.txt
+             与 resources/windows-x64/python/LICENSES/
+
+  该运行时通过 pip 额外安装 Playwright 1.65.2，仅用于浏览器自动化，
+  许可证为 Apache License 2.0，声明文件随包位于对应 dist-info 目录。
+  FurAgent 不随包分发浏览器本体，浏览器由用户系统已安装的 Edge/Chrome 提供。
+
+  注：CPython 与 Playwright 均不受本项目 Apache License 2.0 约束。
+
+--------------------------------------------------------------------
+6. scrcpy（桌面版随包分发）
+--------------------------------------------------------------------
+
+桌面安装包内置 scrcpy 5.0.1 官方未修改的 Windows 发行版，用于 Android 屏幕投屏。
+
+  来源：https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1
+  作者：Genymobile / Romain Vimont
+  许可证：Apache License 2.0
+  许可证全文：随包位于 resources/windows-x64/scrcpy/LICENSE.txt
+
+  FurAgent 只是通过独立子进程调用 scrcpy.exe 的公开命令行接口，未修改其源码。
+  构建时校验官方 SHA-256（b12a2c4ee8be317422451fc7dcf8ee20a71b5ea7ef9ad73ddd825a25316227a5）。
+
+  注：scrcpy 不受本项目 Apache License 2.0 约束；"scrcpy" 是其各自权利人的商标，
+  FurAgent 与 scrcpy 项目无隶属或背书关系。

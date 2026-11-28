@@ -1,9 +1,12 @@
 package net.xinkong.furagent.desktop.data
 
+import net.xinkong.furagent.shared.util.describe
+
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.shared.util.DirectDevice
 import net.xinkong.furagent.shared.util.DirectDeviceCodec
 import net.xinkong.furagent.shared.util.DirectDeviceJsonCodec
+import net.xinkong.furagent.shared.util.DirectDeviceListOps
 import java.io.File
 
 /**
@@ -38,38 +41,29 @@ object DirectDeviceStore {
         } catch (e: Exception) {
             DesktopLogger.error(
                 "Direct",
-                "保存直连设备失败（${list.size} 个）：${e.javaClass.simpleName}: ${e.message}"
+                "保存直连设备失败（${list.size} 个）：${e.describe}"
             )
         }
     }
 
     fun add(device: DirectDevice) {
-        val l = list().toMutableList()
-        l.removeAll { it.id == device.id }
-        l.add(0, device)
-        save(l)
+        save(DirectDeviceListOps.add(list(), device))
     }
 
     fun update(device: DirectDevice) {
-        val l = list().toMutableList()
-        val idx = l.indexOfFirst { it.id == device.id }
-        if (idx >= 0) {
-            l[idx] = device
-            save(l)
-        }
+        val current = list()
+        val updated = DirectDeviceListOps.update(current, device)
+        if (updated !== current) save(updated)
     }
 
     fun remove(id: String) {
-        save(list().filterNot { it.id == id })
+        save(DirectDeviceListOps.remove(list(), id))
     }
 
     fun touch(id: String) {
-        val l = list().toMutableList()
-        val idx = l.indexOfFirst { it.id == id }
-        if (idx >= 0) {
-            l[idx] = l[idx].copy(lastSeenAt = System.currentTimeMillis())
-            save(l)
-        }
+        val current = list()
+        val updated = DirectDeviceListOps.touch(current, id, System.currentTimeMillis())
+        if (updated !== current) save(updated)
     }
 
     fun parseConnectionString(raw: String, defaultName: String = ""): DirectDevice? =

@@ -1,5 +1,7 @@
 package net.xinkong.furagent.desktop.ui
 
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -63,12 +65,12 @@ fun DownloadToastBar(modifier: Modifier = Modifier) {
 
     AnimatedVisibility(
         visible = shown.isNotEmpty(),
-        enter = fadeIn(tween(200)) + slideInVertically(
-            animationSpec = tween(280, easing = FastOutSlowInEasing),
+        enter = fadeIn(furSpec(Motion.NORMAL_MS)) + slideInVertically(
+            animationSpec = furSpec(Motion.SLOW_MS),
             initialOffsetY = { it / 2 }
         ),
-        exit = fadeOut(tween(200)) + slideOutVertically(
-            animationSpec = tween(240, easing = FastOutSlowInEasing),
+        exit = fadeOut(furSpec(Motion.NORMAL_MS)) + slideOutVertically(
+            animationSpec = furSpec(Motion.EXPAND_MS),
             targetOffsetY = { it / 2 }
         ),
         modifier = modifier
@@ -80,15 +82,15 @@ fun DownloadToastBar(modifier: Modifier = Modifier) {
                 key(task.id) {
                     AnimatedVisibility(
                         visible = true,
-                        enter = fadeIn(tween(200)) + slideInVertically(
-                            animationSpec = tween(260, easing = FastOutSlowInEasing),
+                        enter = fadeIn(furSpec(Motion.NORMAL_MS)) + slideInVertically(
+                            animationSpec = furSpec(Motion.SLOW_MS),
                             initialOffsetY = { it }
                         ) + expandVertically(
-                            animationSpec = tween(260, easing = FastOutSlowInEasing),
+                            animationSpec = furSpec(Motion.SLOW_MS),
                             expandFrom = Alignment.Bottom
                         ),
-                        exit = fadeOut(tween(180)) + shrinkVertically(
-                            animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        exit = fadeOut(furSpec(Motion.NORMAL_MS)) + shrinkVertically(
+                            animationSpec = furSpec(Motion.NORMAL_MS),
                             shrinkTowards = Alignment.Bottom
                         )
                     ) {
@@ -103,6 +105,16 @@ fun DownloadToastBar(modifier: Modifier = Modifier) {
 @Composable
 private fun DownloadToastItem(task: DownloadManager.Task) {
     val status = task.status
+    // 自走秒表：活跃任务每秒重算已用时长，长下载才看得出「在动」。
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val ticking = status == DownloadManager.Status.DOWNLOADING || status == DownloadManager.Status.PENDING
+    LaunchedEffect(ticking) {
+        while (ticking) {
+            nowMs = System.currentTimeMillis()
+            kotlinx.coroutines.delay(1000.milliseconds)
+        }
+    }
+    val elapsedSec = ((nowMs - task.startedAt) / 1000).coerceAtLeast(0)
     val icon = when (status) {
         DownloadManager.Status.COMPLETED -> Icons.Default.CheckCircle
         DownloadManager.Status.FAILED -> Icons.Default.Error
@@ -114,18 +126,18 @@ private fun DownloadToastItem(task: DownloadManager.Task) {
             DownloadManager.Status.FAILED -> ErrorColor()
             else -> AccentColor()
         },
-        tween(240), label = "downloadIconTint"
+        furSpec(Motion.EXPAND_MS), label = "downloadIconTint"
     )
 
     val animatedProgress by animateFloatAsState(
         targetValue = task.progress.coerceIn(0f, 1f),
-        animationSpec = tween(320, easing = FastOutSlowInEasing),
+        animationSpec = furSpec(Motion.SLOW_MS),
         label = "downloadProgress"
     )
 
     val animatedDownloaded by animateFloatAsState(
         targetValue = task.downloadedBytes.toFloat(),
-        animationSpec = tween(320, easing = FastOutSlowInEasing),
+        animationSpec = furSpec(Motion.SLOW_MS),
         label = "downloadBytes"
     )
 
@@ -166,23 +178,37 @@ private fun DownloadToastItem(task: DownloadManager.Task) {
             Spacer(Modifier.height(6.dp))
             when (status) {
                 DownloadManager.Status.DOWNLOADING -> {
-                    LinearProgressIndicator(
-                        progress = { animatedProgress },
-                        modifier = Modifier.fillMaxWidth().height(4.dp),
-                        color = AccentColor(),
-                        trackColor = BorderSubtle()
-                    )
+                    if (task.totalBytes > 0) {
+                        LinearProgressIndicator(
+                            progress = { animatedProgress },
+                            modifier = Modifier.fillMaxWidth().height(4.dp),
+                            color = AccentColor(),
+                            trackColor = BorderSubtle()
+                        )
+                    } else {
+                        // 总量未知时（pip 阶段、还在探测大小）用不定态进度条：
+                        // 走动的条比死死停在 0% 更能说明「没卡死」。
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(4.dp),
+                            color = AccentColor(),
+                            trackColor = BorderSubtle()
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         buildString {
-                            append(formatFileSize(animatedDownloaded.toLong()))
+                            if (task.note.isNotBlank()) append(task.note).append(" · ")
+                            append(formatFileSize(task.downloadedBytes))
                             if (task.totalBytes > 0) append(" / ").append(formatFileSize(task.totalBytes))
-                            append(" · ").append(formatSpeed(task.speedBps))
+                            if (task.speedBps > 0) append(" · ").append(formatSpeed(task.speedBps))
                             if (task.etaSeconds >= 0) append(" · 剩余 ").append(formatEta(task.etaSeconds))
+                            append(" · 已用 ").append(formatElapsed(elapsedSec))
                         },
                         fontSize = 10.sp,
                         color = TextMuted(),
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 DownloadManager.Status.PENDING -> {
@@ -215,4 +241,12 @@ private fun DownloadToastItem(task: DownloadManager.Task) {
             }
         }
     }
+}
+
+/** 长任务的已用时长：28s / 3m12s / 1h05m。 */
+private fun formatElapsed(seconds: Long): String {
+    if (seconds < 60) return "${seconds}s"
+    val m = seconds / 60
+    val s = seconds % 60
+    return if (m < 60) "${m}m${s}s" else "${m / 60}h${(m % 60).toString().padStart(2, '0')}m"
 }

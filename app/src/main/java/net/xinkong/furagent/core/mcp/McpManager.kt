@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.data.McpConfigStore
-import net.xinkong.furagent.data.McpServerConfig
+import net.xinkong.furagent.shared.util.McpServerConfig
 import net.xinkong.furagent.shared.tools.ToolResult
 import net.xinkong.furagent.shared.util.McpToolNames
 import org.json.JSONObject
@@ -23,7 +23,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object McpManager {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** 可重建：Activity 销毁只 disconnect，不 cancel 单例 scope，否则后台 Agent 永久失去 MCP。 */
+    @Volatile private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val clients = ConcurrentHashMap<String, McpClient>()
 
     @Volatile private var appContext: Context? = null
@@ -70,12 +71,17 @@ object McpManager {
         _clients.value = emptyList()
     }
 
-    /** 释放全部资源（含协程作用域）。 */
+    /**
+     * 释放全部资源（含协程作用域）。仅在进程真正退出时调用。
+     * Activity / 页面销毁请调 [stopAll]，不要 cancel 单例 scope——
+     * 否则后台 Agent 轮次里所有 MCP 工具永久不可用，直到进程重启。
+     */
     fun shutdown() {
         clients.values.forEach { it.shutdown() }
         clients.clear()
         _clients.value = emptyList()
         scope.cancel()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 
     fun startServer(config: McpServerConfig) {
@@ -119,16 +125,15 @@ object McpManager {
 
     /**
      * 调用 MCP 工具。
-     * 工具名格式："mcp__<clientId8>__<toolName>"
-     *
-     * 旧实现用 `id.startsWith(shortId)` 匹配，两个 clientId 前 8 位相同时会串到错误的服务器。
-     * 改为精确匹配 `id.take(8) == shortId`。
+     * 工具名格式："mcp__<clientIdShort>__<toolName>"。
+     * 按解析出来的 shortId 实际长度做精确前缀匹配：新名字用 12 位，
+     * 历史配置里保存的 8 位名字仍然可用。
      */
     suspend fun callTool(prefixedName: String, args: JSONObject): ToolResult {
         val (shortId, toolName) = McpToolNames.parsePrefixedToolName(prefixedName)
-            ?: return ToolResult.fail("不是有效的 MCP 工具名：$prefixedName")
-        val client = clients.values.firstOrNull { it.id.take(8) == shortId }
-            ?: return ToolResult.fail("MCP 服务器不存在：$shortId")
+            ?: return ToolResult.fail("Not a valid MCP tool name: $prefixedName")
+        val client = clients.values.firstOrNull { it.id.take(shortId.length) == shortId }
+            ?: return ToolResult.fail("MCP server not found: $shortId")
         return client.callTool(toolName, args)
     }
 

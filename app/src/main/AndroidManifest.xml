@@ -97,6 +97,18 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- 从文件管理器“分享”文件到 FurAgent：图片走 vision，文本内联，其它给路径 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
         </activity>
 
         <activity
@@ -111,6 +123,11 @@
                 android:name=".TaskReceiver"
                 android:exported="false" />
 
+        <!-- 作息闹钟：到点后转发给 TaskExecutionService 跑一轮 Agent -->
+        <receiver
+                android:name=".WakeReceiver"
+                android:exported="false" />
+
         <receiver
                 android:name=".BootReceiver"
                 android:exported="true"
@@ -121,6 +138,13 @@
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
             </intent-filter>
         </receiver>
+
+        <!-- 互联互通服务：后台服务维持手机↔电脑桥接，START_STICKY 由系统恢复，不依赖开机广播/自启动权限。
+             foregroundServiceType 仅为满足 Android 14+ 启动约束，通知已即时移除。 -->
+        <service
+                android:name=".service.BridgeService"
+                android:exported="false"
+                android:foregroundServiceType="dataSync" />
 
         <service
                 android:name=".service.AgentService"

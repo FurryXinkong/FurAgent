@@ -10,39 +10,29 @@ package net.xinkong.furagent.shared
  * 为什么要单独做日记工具：
  *  - 对话上下文会被压缩、会话会被新建，跨天回溯只能靠落盘的日记；
  *  - 记忆是无序条目，塞进工作流水会污染长期事实，也会无限膨胀；
- *  - 按天分文件后，AI 只要读「昨天 / 今天」两篇就能接上进度。
+ *  - 按天分文件后，AI 按需检索相关条目就能接上进度，不必每轮重读日记正文。
  */
 object DiaryProtocol {
 
     /** 注入 system prompt 的写日记规范。 */
     val RULES: String = buildString {
-        appendLine("【工作日记 · 必须执行】")
-        appendLine("你有一个 diary 工具，用来写按天归档的工作日记（一天一篇，多次写入自动追加，不需要你建文件）。")
-        appendLine("何时写：一个任务真正做完后（任务清单全部 [x]、或用户的一次需求已交付）**立即调用 diary(op=write)** 记一条，然后再给用户最终答复。")
-        appendLine("不必写：纯闲聊、纯问答、只查了一下信息、以及任务还在中途。同一个任务不要写多条，做完一次写一条。")
-        appendLine("写什么（200-600 字，只写事实）：")
-        appendLine("- title：一句话说清这件事（如「修复手机端 8GB 文件导入不识别」）")
-        appendLine("- content：用户要什么 → 你怎么做的 → 改了哪些文件/路径 → 结果（成功/失败/部分完成）→ 踩到的坑与结论 → 下次要接着做什么")
-        appendLine("- tags：2-4 个主题词，便于以后按主题检索")
-        appendLine("写法要求：具体到文件路径、命令、参数、错误信息；不要写「已完成任务」这种没有信息量的话；不要复述对话原文。")
-        appendLine("何时读：用户问「上次做到哪 / 之前那个问题」、或接着一个跨天任务继续做时，先 diary(op=read, days=2) 看最近两天的记录，不要凭空猜。")
+        appendLine("[Work Diary]")
+        appendLine("You have a diary tool for day-archived work notes (one entry per day; repeated writes append automatically, so there is no file to create).")
+        appendLine("Order: finish the work and give the user your final answer in text first, then call diary(op=write) as the LAST action. Once the diary write returns, stop immediately - emit no further text, closing line or restatement (the system ends the turn). Keep the text-first, diary-last order so the user never sees a message flicker.")
+        appendLine("The diary is exempt work: it does not count as task progress or as a 'work step', and you should neither pause nor restart a task for it. It is a factual record for future cross-day continuation, not an answer shown to the user.")
+        appendLine("Skip it for pure chit-chat, pure Q&A, a quick lookup, or a task still in progress. Write one entry per completed task.")
+        appendLine("What to write (200-600 characters, facts only):")
+        appendLine("- title: one sentence naming the item (e.g. 'Fixed 8GB file import not recognized on Android')")
+        appendLine("- content: what the user wanted -> how you did it -> which files/paths changed -> outcome (success/failure/partial) -> pitfalls and conclusions -> what to continue next time")
+        appendLine("- tags: 2-4 topic keywords for later retrieval")
+        appendLine("Be concrete with file paths, commands, parameters and error text. Avoid low-information lines like 'task completed', and do not copy conversation text verbatim.")
+        appendLine("Diary entries stay on disk and are retrieved on demand; their text is not part of every conversation. When resuming a cross-day task or answering 'where did we leave off / that earlier issue', call kb_search(query=<topic>, scope=diary) to find relevant entries, or diary(op=read, days=2) to browse the last two days. Read the matching entry before acting instead of guessing.")
     }
 
     /** 系统级提醒：本轮干了活但没写日记时注入，不依赖模型自律。 */
-    const val NUDGE: String = "【系统提醒 · 还没写工作日记】\n" +
-            "本轮你已经执行了实际工作，但还没有调用 diary(op=write)。\n" +
-            "请先调用 diary 记录这次任务：用户要什么 / 怎么做的 / 改了哪些文件或命令 / 结果 / 踩到的坑与结论 / 下次接着做什么，然后再给用户最终答复。\n" +
-            "这是系统硬性要求：现在直接输出工具调用来写日记，不要用正文说「我会写」；不写日记本轮不会结束。\n" +
-            "只写一条，不要把同一件事拆成多条。若有可复用的做法或踩坑结论，再用 kb 的 add 存一条。"
-
-    /** 把最近的日记注入提示词，让 AI 一上来就知道昨天做到哪。 */
-    fun toPrompt(recent: String): String {
-        if (recent.isBlank()) return ""
-        return buildString {
-            appendLine("【最近的工作日记 · 系统自动注入】")
-            appendLine("以下是最近几天你写过的工作日记，用于接续跨天任务。它是事实记录，不要重复其中已完成的工作；需要细节时用 diary(op=read) 读原文。")
-            appendLine()
-            appendLine(recent)
-        }.trim()
-    }
+    const val NUDGE: String = "[System notice - work diary not written yet]\n" +
+            "You have already given the user your final answer in text this turn but have not called diary(op=write).\n" +
+            "Emit the diary tool call as the only content now: what the user wanted / how you did it / which files or commands changed / outcome / pitfalls and conclusions / what to continue next time.\n" +
+            "This is a system requirement: output the diary call directly. The answer text was already delivered, so extra prose here would cause a message flicker.\n" +
+            "Write a single entry, not several. Stop right after the diary call."
 }

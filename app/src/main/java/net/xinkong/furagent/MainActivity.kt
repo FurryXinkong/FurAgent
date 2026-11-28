@@ -1,5 +1,14 @@
-@file:OptIn(kotlinx.coroutines.FlowPreview::class)
+@file:OptIn(FlowPreview::class)
 package net.xinkong.furagent
+
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.data.appPrefs
+
+import net.xinkong.furagent.shared.util.describe
+import net.xinkong.furagent.shared.data.SessionMeta
+import net.xinkong.furagent.shared.data.Session
+import net.xinkong.furagent.shared.data.ChatMessage
+import net.xinkong.furagent.shared.ui.GlassDragHandle
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -55,6 +64,7 @@ import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.debounce
@@ -75,6 +85,8 @@ import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.ui.ContextUsageChip
 import net.xinkong.furagent.shared.ui.ContextUsagePanelContent
 import net.xinkong.furagent.shared.ui.TaskProgressBanner
+import net.xinkong.furagent.shared.ui.LocalReducedMotion
+import net.xinkong.furagent.shared.ui.Motion
 import net.xinkong.furagent.shared.update.UpdateChecker
 import net.xinkong.furagent.shared.update.UpdateInfo
 import net.xinkong.furagent.shared.util.ChatListItem
@@ -86,7 +98,7 @@ import net.xinkong.furagent.tools.ToolRegistry
 import net.xinkong.furagent.tools.ToolRegistry.SubSessionProgress
 import net.xinkong.furagent.ui.*
 import net.xinkong.furagent.ui.pages.*
-import net.xinkong.furagent.ui.theme.AppRadius
+import net.xinkong.furagent.shared.ui.Radius
 import net.xinkong.furagent.ui.theme.FurAgentTheme
 import org.json.JSONObject
 import java.io.File
@@ -111,9 +123,7 @@ enum class AppPage {
     SESSIONS,
     SCHEDULES,
     PC_HUB,
-    MCP,
     ENV_STORE,
-    SKILL,
     WEBVIEW,
     HISTORY
 }
@@ -128,6 +138,7 @@ private val TEXT_FILE_EXTS = setOf(
 
 class MainActivity : ComponentActivity() {
 
+
     private val themeState = mutableStateOf("system")
 
     private val shizukuReceivedListener = rikka.shizuku.Shizuku.OnBinderReceivedListener {
@@ -140,6 +151,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AgentLogger.init(applicationContext)
+        // 设备根密钥先于任何凭据读写初始化
+        net.xinkong.furagent.security.AndroidDeviceKey.install(applicationContext)
         McpManager.init(applicationContext)
         // 注入 Context 给 shared 模块的 WebView 渲染器（网页抓取用）
         net.xinkong.furagent.shared.util.AndroidContextHolder.init(applicationContext)
@@ -164,16 +177,24 @@ class MainActivity : ComponentActivity() {
                 try {
                     net.xinkong.furagent.shared.skill.SkillStore.ensureExample()
                 } catch (e: Throwable) {
-                    AgentLogger.log("Skill", "创建示例脚本失败：${e.javaClass.simpleName}: ${e.message}")
+                    AgentLogger.log("Skill", "创建示例脚本失败：${e.describe}")
                 }
             }.start()
         } catch (e: Throwable) {
-            AgentLogger.log("Skill", "初始化脚本运行时失败：${e.javaClass.simpleName}: ${e.message}")
+            AgentLogger.log("Skill", "初始化脚本运行时失败：${e.describe}")
+        }
+
+        // 启动项：按用户配置执行内置脚本 / 命令 / 外部脚本（异步，不阻塞 UI）
+        try {
+            net.xinkong.furagent.startup.AndroidStartupRunner.init(applicationContext)
+            net.xinkong.furagent.startup.AndroidStartupRunner.onAppStart()
+        } catch (e: Throwable) {
+            AgentLogger.log("Startup", "启动项执行失败：${e.describe}")
         }
 
         setupGlobalCrashHandler()
         enableEdgeToEdge()
-        val prefs = getSharedPreferences("FurAgentPrefs", MODE_PRIVATE)
+        val prefs = appPrefs()
         themeState.value = prefs.getString("theme_mode", "system") ?: "system"
 
         TokenStats.init(applicationContext)
@@ -187,19 +208,19 @@ class MainActivity : ComponentActivity() {
                 try {
                     val file = File(path)
                     // 带 PendingIntent 打开文件，点击通知直接打开
-                    net.xinkong.furagent.system.NotificationHelper.showFileReceivedNotification(
+                    NotificationHelper.showFileReceivedNotification(
                         applicationContext, file
                     )
                 } catch (e: Exception) {
                     AgentLogger.log(
                         "BRIDGE",
-                        "接收文件通知失败（$path）：${e.javaClass.simpleName}: ${e.message}"
+                        "接收文件通知失败（$path）：${e.describe}"
                     )
                 }
             }
-            // 端口 65535 + 1 = 65536 无效，clamp 到 1..65535
-            val httpPort = (settings.pcBridgePort + 1).coerceIn(1, 65535)
-            val (hp, _) = AndroidHttpFileServer.start(applicationContext, httpPort)
+            // HTTP 文件服务现在随 BridgeService 生命周期；这里只确保已启动（幂等），
+            // 页面退出但服务存活时文件推送不会中断。
+            val hp = AndroidHttpFileServer.ensureStarted()
             AgentLogger.log("BRIDGE", "本地 HTTP 文件服务端口：$hp")
         } catch (e: Exception) {
             AgentLogger.log("ERR", "启动本地 HTTP 服务失败：${e.message}")
@@ -211,7 +232,7 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "注册 Shizuku 监听器失败：${e.javaClass.simpleName}: ${e.message}"
+                "注册 Shizuku 监听器失败：${e.describe}"
             )
         }
 
@@ -224,7 +245,7 @@ class MainActivity : ComponentActivity() {
                 } catch (e: Exception) {
                     AgentLogger.log(
                         "SYS",
-                        "请求通知权限失败：${e.javaClass.simpleName}: ${e.message}"
+                        "请求通知权限失败：${e.describe}"
                     )
                 }
             }
@@ -234,6 +255,16 @@ class MainActivity : ComponentActivity() {
         // 低版本（< 37）恒视为已授权，不会弹窗。
         if (LocalNetworkPermission.isRequired() && !LocalNetworkPermission.isGranted(this)) {
             LocalNetworkPermission.ensure(this)
+        }
+
+        // 冷启动时从文件管理器“分享”文件进来：先接住 intent，Composable 组合后再消费。
+        if (SharedFileBus.isShareIntent(intent)) {
+            val uris = SharedFileBus.urisFrom(intent)
+            if (uris.isNotEmpty()) {
+                lifecycleScope.launch {
+                    SharedFileBus.receive(applicationContext, uris)
+                }
+            }
         }
 
         setContent {
@@ -257,7 +288,7 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "设置悬浮球可见性失败（onResume）：${e.javaClass.simpleName}: ${e.message}"
+                "设置悬浮球可见性失败（onResume）：${e.describe}"
             )
         }
     }
@@ -272,7 +303,7 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "flushPending 失败（onPause）：${e.javaClass.simpleName}: ${e.message}"
+                "flushPending 失败（onPause）：${e.describe}"
             )
         }
         try {
@@ -280,8 +311,21 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "设置悬浮球可见性失败（onPause）：${e.javaClass.simpleName}: ${e.message}"
+                "设置悬浮球可见性失败（onPause）：${e.describe}"
             )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (SharedFileBus.isShareIntent(intent)) {
+            val uris = SharedFileBus.urisFrom(intent)
+            if (uris.isNotEmpty()) {
+                lifecycleScope.launch {
+                    SharedFileBus.receive(applicationContext, uris)
+                }
+            }
         }
     }
 
@@ -292,32 +336,27 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "关闭 TTS 失败：${e.javaClass.simpleName}: ${e.message}"
+                "关闭 TTS 失败：${e.describe}"
             )
         }
         try {
-            AndroidHttpFileServer.stop()
+            SpeechRecognitionHelper.destroy()
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "停止 HTTP 文件服务失败：${e.javaClass.simpleName}: ${e.message}"
+                "关闭语音识别失败：${e.describe}"
             )
         }
+        // 这些是进程级长生命周期资源，不能在 Activity 销毁时关闭：
+        //  - HTTP 文件服务由 BridgeService 生命周期管理，页面退出但服务还在时关闭会导致文件推送失败；
+        //  - MCP 只断开连接，保留单例 scope，后台 Agent 轮次仍需调用 MCP 工具；
+        //  - 会话写盘线程随进程存活，提前 quit 会丢掉队列里 pending 的写入。
         try {
-            McpManager.shutdown()
+            McpManager.stopAll()
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "停止 MCP 服务失败：${e.javaClass.simpleName}: ${e.message}"
-            )
-        }
-        try {
-            // 关闭后台写盘线程（quitSafely 会先处理完队列里 pending 的写盘）
-            SessionStore.shutdownWriter()
-        } catch (e: Exception) {
-            AgentLogger.log(
-                "SYS",
-                "关闭会话写盘线程失败：${e.javaClass.simpleName}: ${e.message}"
+                "停止 MCP 连接失败：${e.describe}"
             )
         }
         try {
@@ -326,7 +365,7 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "移除 Shizuku 监听器失败：${e.javaClass.simpleName}: ${e.message}"
+                "移除 Shizuku 监听器失败：${e.describe}"
             )
         }
     }
@@ -338,6 +377,19 @@ class MainActivity : ComponentActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+
+        // 麦克风权限：授权成功后置标志，由 Composable 侧 LaunchedEffect 感知并重试。
+        // 这里不能直接调 startVoiceInput()——那是 Composable 内的局部函数，作用域不可达。
+        if (requestCode == 3001) {
+            val granted = grantResults.isNotEmpty() &&
+                    grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+            AgentLogger.log("SYS", "RECORD_AUDIO 授权结果：$granted")
+            SpeechRecognitionHelper.permissionGranted = granted
+            if (!granted) {
+                notifyToast(this, net.xinkong.furagent.shared.i18n.Localization.t("voice.permission_needed"))
+            }
+            return
+        }
 
         // POST_NOTIFICATIONS 的请求码是 2001（见 onCreate），
         // 旧实现只处理了本地网络（2002），漏掉通知权限的授权结果。
@@ -358,15 +410,15 @@ class MainActivity : ComponentActivity() {
             if (granted) {
                 // 授权后立即重连桥接，避免等下一次退避重试
                 try {
-                    val prefs = getSharedPreferences("FurAgentPrefs", MODE_PRIVATE)
+                    val prefs = appPrefs()
                     val s = SettingsStore.load(prefs)
                     if (s.pcBridgeEnabled && s.pcBridgeHost.isNotBlank()) {
-                        PcBridgeClient.connect(this, s.pcBridgeHost, s.pcBridgePort, s)
+                        net.xinkong.furagent.service.BridgeService.start(this)
                     }
                 } catch (e: Exception) {
                     AgentLogger.log(
                         "SYS",
-                        "授权后重连桥接失败：${e.javaClass.simpleName}: ${e.message}"
+                        "授权后重连桥接失败：${e.describe}"
                     )
                 }
             } else {
@@ -384,7 +436,7 @@ class MainActivity : ComponentActivity() {
                 AgentLogger.log("CRASH", stackTrace)
             } catch (e: Exception) {
                 try {
-                    Log.e(TAG, "崩溃处理器记录失败：${e.javaClass.simpleName}: ${e.message}")
+                    Log.e(TAG, "崩溃处理器记录失败：${e.describe}")
                 } catch (_: Throwable) { }
             }
             defaultHandler?.uncaughtException(thread, throwable)
@@ -423,7 +475,7 @@ private object ImageCompressor {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "ERR",
-                    "压缩图片失败（${src.absolutePath}）：${e.javaClass.simpleName}: ${e.message}"
+                    "压缩图片失败（${src.absolutePath}）：${e.describe}"
                 )
                 null
             }
@@ -435,7 +487,7 @@ private object ImageCompressor {
 fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val prefs = remember { context.getSharedPreferences("FurAgentPrefs", Context.MODE_PRIVATE) }
+    val prefs = remember { context.appPrefs() }
     val listState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -459,6 +511,8 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
     val dynamicBottomPadding = if (isSubSessionNow) 12.dp else inputBarHeightDp + 8.dp
     var chatHistory by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var sessionList by remember { mutableStateOf<List<SessionMeta>>(emptyList()) }
+    /** 新建会话时暂存的分组归属：空会话不落盘，等首次 persist 时写入。 */
+    var pendingNewGroupId by remember { mutableStateOf("") }
     var userInput by rememberSaveable { mutableStateOf("") }
     // 会话隔离 输入框草稿按会话保存：切走存盘、切回恢复
     val draftPrefs = remember {
@@ -533,30 +587,67 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
     // 临时文件清理：启动时异步跑一次（默认保留 7 天）。
     // 截图按聊天引用豁免——消息还在就留，会话删了没人引用才清。
     LaunchedEffect(Unit) {
-        net.xinkong.furagent.tools.AndroidTempCleaner.cleanupOnStartup(context)
+        // 清理会扫描全部会话正文，整段移出 UI 线程。
+        withContext(Dispatchers.IO) {
+            net.xinkong.furagent.tools.AndroidTempCleaner.cleanupOnStartup(context)
+        }
     }
     var crashInfo by remember { mutableStateOf(CrashStore.load(context)) }
     var selectedMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
-    var renamingSession by remember { mutableStateOf<String?>(null) }
+    // 聊天页右上角「云端能力」入口（ASR/TTS/OCR 配置弹窗）
+    var showCloudMedia by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(SettingsStore.load(prefs)) }
     var themeMode by remember { mutableStateOf(prefs.getString("theme_mode", "system") ?: "system") }
+
+    // AI 通过 settings 工具改了 SharedPreferences 后刷新本页 state 与运行时副本，
+    // 否则用户看到的还是旧值、后续对话也可能用旧设置。
+    LaunchedEffect(Unit) {
+        net.xinkong.furagent.core.SettingsRefreshBus.events.collect {
+            settings = SettingsStore.load(prefs)
+            maxTurns = prefs.getInt("max_turns", 20)
+            try {
+                AndroidHttpFileServer.setReceiveDir(settings.pcReceiveDir)
+            } catch (_: Exception) { }
+        }
+    }
+    // 与桌面端一致：后台同步 / AI 工具改了会话、记忆等数据后重读 UI state。
+    // 以前只有磁盘变了、Compose state 没更新，用户以为同步没生效。
+    LaunchedEffect(Unit) {
+        net.xinkong.furagent.core.UiRefreshBus.events.collect { event ->
+            when (event) {
+                is net.xinkong.furagent.core.UiRefreshBus.RefreshEvent.Sessions -> {
+                    sessionList = SessionStore.listHistory(context)
+                    if (event.sessionId != null && event.sessionId == currentSessionId) {
+                        SessionStore.load(context, event.sessionId)?.let { loaded ->
+                            chatHistory = loaded.messages
+                        }
+                    }
+                }
+                net.xinkong.furagent.core.UiRefreshBus.RefreshEvent.Settings -> {
+                    settings = SettingsStore.load(prefs)
+                }
+                else -> Unit // Memory/Diary/Knowledge 页面各自在进入时重新读取
+            }
+        }
+    }
     var exportSessionId by remember { mutableStateOf<String?>(null) }
     var confirmRemember by remember { mutableStateOf(false) }
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
     var pendingOverwriteJson by remember { mutableStateOf<String?>(null) }
     var pendingDeleteSessionId by remember { mutableStateOf<String?>(null) }
-    var pendingDeleteMessageId by remember { mutableStateOf<String?>(null) }
     var currentSessionCreatedAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var pendingPickedImages by remember { mutableStateOf<List<String>>(emptyList()) }
     var viewingImage by remember { mutableStateOf<String?>(null) }
 
     // 子会话出口 系统返回键：有 Page 就关 Page，在子会话里优先回母会话。
-    // 以前只在有 Page 时接管返回键，子会话里按返回会直接退出应用。
-    // 放在 currentSessionCreatedAt / sessionList / currentPage 声明之后，避免前向引用。
+    // 编辑页优先级最高：asPage=true 的弹窗现在是真实页面，返回键先关它。
     val inSubSessionForBack = currentSessionId?.startsWith("sub_") == true
-    BackHandler(enabled = currentPage != null || inSubSessionForBack) {
-        if (currentPage != null) {
+    BackHandler(enabled = net.xinkong.furagent.ui.EditorPageBus.current != null ||
+            currentPage != null || inSubSessionForBack) {
+        if (net.xinkong.furagent.ui.EditorPageBus.current != null) {
+            net.xinkong.furagent.ui.EditorPageBus.close()
+        } else if (currentPage != null) {
             currentPage = null
         } else {
             val back = SubSessionNavigator.originId
@@ -579,15 +670,33 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
     var voiceFailStreak by remember { mutableIntStateOf(0) }
     var lastIsSpeaking by remember { mutableStateOf(false) }
     var ttsErrorShown by remember { mutableStateOf(false) }
+    // 内嵌识别不可用时降级到系统界面，避免每轮重复提示
+    var voiceFallbackToSystem by remember { mutableStateOf(false) }
+    // 权限对话框结果（Activity 字段）→ Composable 状态，授权成功后重试本次语音输入
+    var voicePermissionRetryState by remember { mutableStateOf(false) }
 
     var floatingOn by remember { mutableStateOf(FloatingService.isRunning) }
 
     val currentProfileValue = remember(settings.currentProfileId, settings.profiles) {
         settings.currentProfile()
     }
-    val isSpeaking by SpeechHelper.isSpeaking.collectAsState()
+    val speechState by SpeechHelper.state.collectAsState()
+    val isSpeaking = speechState.speaking
+
+    // 同步权限回调结果（Activity 方法写全局标志 → Composable 轮询消费）
+    LaunchedEffect(Unit) {
+        while (true) {
+            if (SpeechRecognitionHelper.permissionGranted && !voicePermissionRetryState) {
+                SpeechRecognitionHelper.permissionGranted = false
+                voicePermissionRetryState = true
+            }
+            delay(150.milliseconds)
+        }
+    }
 
     val chatItems = remember(chatHistory) { buildChatItems(chatHistory) }
+    // 压缩进度：与「本轮执行异常已中断」同款灰色小胶囊，压缩全程显示。
+    val compacting by ContextUsageStore.compacting.collectAsState()
     // 任务完成结果卡的数据源（remember 必须在 Composable 上下文，不能放 LazyListScope）
     val modifiedFiles = remember(chatHistory) { SessionAnalytics.collectModifiedFiles(chatHistory) }
     // 文件预览状态：修改文件卡片点击 → 按类型分发（html→内置浏览器 / 文本→阅读器 / py→执行器）
@@ -648,10 +757,13 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                 SessionStore.list(context).firstOrNull { it.parentId == null }?.id ?: ""
             }
             if (target.isBlank()) return@collect
+            val decisionBlock = if (e.decisionRequests.isEmpty()) "" else
+                "\n\n【子代理请求决策】以下问题由后台子代理升级给你（未打扰用户），请结合上下文决定并回复用户：\n" +
+                        e.decisionRequests.joinToString("\n---\n")
             val notice = ChatMessage(
                 role = "system",
                 content = "【子代理完成】「${e.title}」（${e.subId}）已完成，共 ${e.msgCount} 条消息。\n" +
-                        "结果摘要：\n${e.summary}",
+                        "结果摘要：\n${e.summary}$decisionBlock",
                 type = "text",
                 timestamp = System.currentTimeMillis()
             )
@@ -714,6 +826,8 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
         isSwitchingSession = true
         ConfirmationBroker.clearSession()
         currentSessionId = id
+        net.xinkong.furagent.shared.ContextUsageStore.resetForSession(id)
+        net.xinkong.furagent.shared.ContextTraceStore.resetForSession(id)
         // 与 switchToSession 一致：让出一帧让占位符真正显示，读盘移到 IO。
         scope.launch {
             delay(16.milliseconds)
@@ -757,12 +871,22 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
 
     fun persist() {
         val id = currentSessionId ?: return
+        // 空会话守卫：删光消息/重试回滚后 chatHistory 可能为空，
+        // 此时若继续 save 会造出一条"新会话"空壳污染历史列表。
+        val existing = SessionStore.load(context, id)
+        if (!net.xinkong.furagent.shared.util.SessionHygiene.shouldPersist(chatHistory.size)) {
+            if (existing != null) {
+                // 已落盘的会话被清空：删掉记录，避免留下空壳
+                SessionStore.delete(context, id)
+                sessionList = sessionList.filterNot { it.id == id }
+            }
+            return
+        }
         // 子会话标题保护 子会话标题带「↳ 」前缀，是子代理列表的识别依据。
         // 以前这里无条件 generateTitle，一 persist 就把前缀抹掉，
         // 子会话于是混进主会话列表、又不在子代理列表里
         //（看起来就像“子代理把原会话覆盖了”，而且找不到回去的入口）。
         // load 不限于子会话：主会话也可能被用户手动重命名过
-        val existing = SessionStore.load(context, id)
         val title = when {
             existing?.titleLocked == true -> existing.title       // 用户手动重命名，保留
             existing?.title?.startsWith("↳") == true -> existing.title
@@ -778,9 +902,12 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                 updatedAt = now,
                 messages = chatHistory,
                 parentId = existing?.parentId,
-                titleLocked = existing?.titleLocked
+                titleLocked = existing?.titleLocked,
+                // 首次落盘时写入新建会话选定的分组；已有会话保留磁盘原值。
+                groupId = existing?.groupId ?: pendingNewGroupId
             )
         )
+        pendingNewGroupId = ""
         // 增量更新：避免每次 persist 都读磁盘重建列表
         val idx = sessionList.indexOfFirst { it.id == id }
         sessionList = if (idx >= 0) {
@@ -792,17 +919,74 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
         } else {
             // 新会话首次保存，fallback 到完整读取
             // 过滤子会话，避免子代理混入主列表
-            SessionStore.list(context).filter { it.parentId == null }
+            SessionStore.listHistory(context)
         }
     }
 
+    // 立即压缩执行器：压缩只产出「请求视图摘要」写入上下文追踪，
+    // UI 聊天记录一条不动、也不插入任何摘要卡；进度和结果都用灰色胶囊表达。
+    // 放在这里（persist 之后）是因为 Kotlin 局部函数/状态不能前向引用。
+    DisposableEffect(Unit) {
+        ContextUsageStore.registerCompactExecutor {
+            val sid = currentSessionId ?: return@registerCompactExecutor false
+            // 现场重新加载 settings：闭包里捕获的是首次组合时的快照，
+            // 用户后来重填的 API Key 不会反映进去（磁盘对、内存旧）。
+            val liveSettings = net.xinkong.furagent.data.SettingsStore.load(prefs)
+            val outcome = net.xinkong.furagent.core.compactNow(liveSettings, chatHistory, sid)
+            val result = outcome.result
+            // 成功与失败都用 system_note 常驻聊天记录；失败按真实原因写，不再一律说"内容不足"。
+            val note = if (result != null) {
+                net.xinkong.furagent.shared.i18n.Localization.t(
+                    "ui.compaction_done", result.savedChars
+                )
+            } else {
+                val key = when (outcome.failure) {
+                    net.xinkong.furagent.shared.util.ManualCompactFailure.NO_PROFILE,
+                    net.xinkong.furagent.shared.util.ManualCompactFailure.NO_KEY -> "ui.compact_no_key"
+                    net.xinkong.furagent.shared.util.ManualCompactFailure.LLM_FAILED ->
+                        if (outcome.detail.isNullOrBlank()) "ui.compact_failed" else "ui.compact_failed_detail"
+                    else -> "ui.compact_too_short"
+                }
+                if (key == "ui.compact_failed_detail") {
+                    net.xinkong.furagent.shared.i18n.Localization.t(key, outcome.detail.orEmpty())
+                } else {
+                    net.xinkong.furagent.shared.i18n.Localization.t(key)
+                }
+            }
+            // 生成中不与 AgentRunner 的历史回写抢同一份列表，进度胶囊已经足够。
+            if (currentSessionId == sid && !isLoading) {
+                withContext(Dispatchers.Main) {
+                    val last = chatHistory.lastOrNull()
+                    // 连续失败只保留一条：文案相同就不重复追加；note 永久保留。
+                    val withNote = if (last?.type == "system_note" && last.content == note) {
+                        chatHistory
+                    } else {
+                        chatHistory + ChatMessage(
+                            role = "system",
+                            type = "system_note",
+                            content = note,
+                            timestamp = System.currentTimeMillis()
+                        )
+                    }
+                    chatHistory = withNote
+                    persist()
+                }
+            }
+            result != null
+        }
+        onDispose {}
+    }
+
     fun interruptAgent() {
+        // 与桌面端 stopSession 对齐：无条件落盘已产生的完整历史。
+        // 旧实现只在 streamingText 非空时 persist——AI 正在跑工具（还没吐字）时点停止，
+        // 本轮 tool_call/tool_result 既不落盘又被后续清理，聊天记录里什么都看不到。
         if (streamingText.isNotBlank()) {
             chatHistory = chatHistory + ChatMessage(
                 role = "assistant", content = streamingText, interrupted = true
             )
-            persist()
         }
+        persist()
         // 级联取消该会话派生的所有子代理：它们跑在独立 subSessionScope，
         // 只 cancel 主 job 杀不到，停止后仍会后台跑并注入"完成"通知唤醒主对话。
         currentSessionId?.let { sid ->
@@ -824,21 +1008,31 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
         }
     }
 
-    fun startNewSession() {
+    fun startNewSession(groupId: String = "") {
         if (isLoading) interruptAgent()
+        // 新会话必须清空「本次会话不再提醒」白名单，否则上个会话的授权跨会话泄漏。
+        // 子会话入口 SubSessionNavigator.open 已有此调用，普通新建/切换此前遗漏。
+        ConfirmationBroker.clearSession()
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        SessionStore.save(context, Session(id, net.xinkong.furagent.shared.i18n.Localization.t("session.new_chat"), now, now, emptyList()))
+        // 空会话不落盘：只建内存态，等首条消息 persist() 时才写盘。
+        // 旧实现在这里 save 一条空 Session，导致历史列表堆满"新会话"。
         currentSessionId = id
         currentSessionCreatedAt = now
         chatHistory = emptyList()
-        sessionList = SessionStore.list(context).filter { it.parentId == null }
+        pendingNewGroupId = groupId
+        sessionList = SessionStore.listHistory(context)
+        net.xinkong.furagent.shared.ContextUsageStore.resetForSession(id)
+        net.xinkong.furagent.shared.ContextTraceStore.resetForSession(id)
     }
 
     fun switchToSession(id: String) {
         if (isLoading) interruptAgent()
+        ConfirmationBroker.clearSession()
         isSwitchingSession = true
         currentSessionId = id
+        net.xinkong.furagent.shared.ContextUsageStore.resetForSession(id)
+        net.xinkong.furagent.shared.ContextTraceStore.resetForSession(id)
         // 旧实现是 true → 同步读盘 → false，全在同一个点击回调里，
         // 中间没有一帧，Compose 永远看不到 true，切换占位符是死代码；
         // 而且长会话读盘在主线程会卡住动画。改成让出一帧 + IO 线程读盘，
@@ -858,7 +1052,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                 SessionStore.duplicate(context, id)
             }
             if (result != null) {
-                sessionList = SessionStore.list(context).filter { it.parentId == null }
+                sessionList = SessionStore.listHistory(context)
                 notifyToast(context, "已复制会话「${result.title}」")
             } else {
                 notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.copy_failed_conversation_does_not_exist"))
@@ -892,7 +1086,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                 }
                 tmp.delete()
                 if (result.success) {
-                    sessionList = SessionStore.list(context).filter { it.parentId == null }
+                    sessionList = SessionStore.listHistory(context)
                     result.sessionId?.let { switchToSession(it) }
                     notifyToast(context, "已导入：${result.sessionTitle}（${result.messageCount} 条消息）")
                 } else {
@@ -902,7 +1096,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                 if (e is CancellationException) {
                     ensureActive()
                 }
-                AgentLogger.log("ERR", "导入会话失败：${e.javaClass.simpleName}: ${e.message}")
+                AgentLogger.log("ERR", "导入会话失败：${e.describe}")
                 notifyToast(context, "导入失败：${e.message}")
             }
         }
@@ -920,7 +1114,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
     fun doImport(json: String, replaceExisting: Boolean) {
         try {
             // 识别新格式：v3 全量包走 importFull；旧包走兼容逻辑。
-            val root = org.json.JSONObject(json)
+            val root = JSONObject(json)
             if (net.xinkong.furagent.shared.backup.FullBackup.isFullBackup(root)) {
                 val strategy = if (replaceExisting)
                     net.xinkong.furagent.shared.backup.FullBackup.Strategy.OVERWRITE
@@ -933,7 +1127,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                     notifyToast(context, "导入失败：${result.error ?: "未知错误"}")
                     return
                 }
-                sessionList = SessionStore.list(context).filter { it.parentId == null }
+                sessionList = SessionStore.listHistory(context)
                 settings = SettingsStore.load(prefs)
                 themeMode = prefs.getString("theme_mode", "system") ?: "system"
                 onThemeModeChanged(themeMode)
@@ -964,7 +1158,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                 "导入成功：${importResult.sessionCount} 个会话，${importResult.memoryCount} 条记忆"
             )
 
-            sessionList = SessionStore.list(context).filter { it.parentId == null }
+            sessionList = SessionStore.listHistory(context)
             importResult.restoredSettings?.let { restored ->
                 settings = restored
                 maxTurns = prefs.getInt("max_turns", 20)
@@ -975,7 +1169,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                 } catch (e: Exception) {
                     AgentLogger.log(
                         "BRIDGE",
-                        "导入后更新接收目录失败：${e.javaClass.simpleName}: ${e.message}"
+                        "导入后更新接收目录失败：${e.describe}"
                     )
                 }
             }
@@ -991,7 +1185,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "导入备份失败：${e.javaClass.simpleName}: ${e.message}"
+                "导入备份失败：${e.describe}"
             )
             notifyToast(context, "导入失败：${e.message}")
         } finally {
@@ -1009,11 +1203,11 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
             }
             return
         }
-        val ok = SpeechHelper.speak(clean.take(500))
+        val ok = SpeechHelper.speakSmart(clean, maxChars = 500)
         if (!ok) {
             if (!ttsErrorShown) {
                 ttsErrorShown = true
-                notifyToast(context, SpeechHelper.lastError ?: "TTS 不可用，已退出免提模式")
+                notifyToast(context, SpeechHelper.state.value.error ?: "TTS 不可用，已退出免提模式")
             }
             autoChatMode = false
         }
@@ -1024,7 +1218,10 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
      *
      * @return true 表示成功启动；false 表示已有任务在运行（调用方可能需要回滚自己的状态）
      */
-    fun startAgent(initialHistory: List<ChatMessage>): Boolean {
+    fun startAgent(
+        initialHistory: List<ChatMessage>,
+        continuationPrefix: String = "",
+    ): Boolean {
         val profile = currentProfileValue ?: return false
         val sid = currentSessionId ?: return false
         // 会话专用提示词：每轮发送前实时读盘，编辑后下一轮即生效
@@ -1038,20 +1235,31 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
             prefs = prefs,
             settings = settings,
             sessionPrompt = sessionPrompt,
+            continuationPrefix = continuationPrefix,
+            takeQueuedUserMessage = {
+                // queuedInputs 是 Compose State，必须在主线程读写。
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                    val first = queuedInputs.firstOrNull { it.first == sid }
+                    if (first != null) queuedInputs = queuedInputs - first
+                    first?.let { it.second to it.third }
+                }
+            },
             onFinish = { finalHistory ->
                 chatHistory = finalHistory
                 persist()
-                // 本轮生成完成：消费队首，把用户中途补充的消息作为下一轮输入。
-                val queued = queuedInputs.firstOrNull { it.first == sid }
-                if (queued != null) {
-                    queuedInputs = queuedInputs - queued
-                    val nextUser = ChatMessage(role = "user", content = queued.second, imagePaths = queued.third)
-                    val nextHistory = finalHistory + nextUser
-                    chatHistory = nextHistory
-                    persist()
-                    notifyToast(context, "正在发送队列中的消息（剩余 ${queuedInputs.count { it.first == sid }} 条）")
-                    startAgent(nextHistory)
+                // 最终结果弹窗：只取最后一条 assistant 文本，工作过程不弹。
+                if (settings.notifyFinalReply) {
+                    val lastReply = finalHistory.lastOrNull {
+                        it.role == "assistant" && it.type == "text"
+                    }?.content.orEmpty()
+                    if (lastReply.isNotBlank()) {
+                        net.xinkong.furagent.system.NotificationHelper.showGeneric(
+                            context, "AI 已回复", lastReply.take(200)
+                        )
+                    }
                 }
+                // 排队消息已在工具循环之间注入，这里不再另起一轮：
+                // 旧实现要等整轮（可能几十轮工具循环）跑完才发，既慢又重复计费。
                 if (autoChatMode) {
                     val last = finalHistory.lastOrNull {
                         it.role == "assistant" && it.type == "text"
@@ -1069,6 +1277,26 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
         )
         if (!started) notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.an_ai_task_is_running_stop_it_first"))
         return started
+    }
+
+    /**
+     * 从被中断的半句话继续生成。
+     *
+     * 把中断消息从历史中摘掉，把它的正文作为 prefill 注入模型；
+     * 模型接着写完后仍写回同一条消息（保留原 id），UI 上就像没中断过。
+     */
+    fun continueFrom(message: ChatMessage) {
+        val target = net.xinkong.furagent.shared.data.MessageContinuation
+            .findTarget(listOf(message)) ?: return
+        if (isLoading) return
+        val base = chatHistory
+        if (base.none { it.id == message.id }) return
+        // 摘掉中断正文但保留尾部 system_note（永久历史），用共享函数保证双端一致。
+        val truncated = net.xinkong.furagent.shared.data.MessageContinuation
+            .historyForContinuation(base, target)
+        chatHistory = truncated
+        persist()
+        startAgent(truncated, continuationPrefix = target.prefix)
     }
 
     fun sendMessageInternal(text: String, images: List<String> = emptyList()) {
@@ -1175,14 +1403,24 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                 val result = withContext(Dispatchers.IO) {
                     ToolRegistry.execute(toolName, args, context, settings)
                 }
-                notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_rerun_done", firstLine))
+                // 与桌面端一致：工具返回失败文本时也要报失败，不能无条件报「已完成」。
+                if (net.xinkong.furagent.shared.util.isToolFailure(result)) {
+                    notifyToast(
+                        context,
+                        net.xinkong.furagent.shared.i18n.Localization.t(
+                            "ui.tool_rerun_failed", result.take(200)
+                        )
+                    )
+                } else {
+                    notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_rerun_done", firstLine))
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) {
                     ensureActive()
                 }
                 AgentLogger.log(
                     "ERR",
-                    "再次执行工具 $toolName 失败：${e.javaClass.simpleName}: ${e.message}"
+                    "再次执行工具 $toolName 失败：${e.describe}"
                 )
                 notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_rerun_failed", e.message ?: ""))
             }
@@ -1208,7 +1446,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "ERR",
-                    "复制图片到缓存失败（$uri）：${e.javaClass.simpleName}: ${e.message}"
+                    "复制图片到缓存失败（$uri）：${e.describe}"
                 )
             }
         }
@@ -1248,7 +1486,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
         }
     }
 
-    fun startVoiceInput() {
+    fun startSystemVoiceInput() {
         try {
             val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
@@ -1256,22 +1494,116 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                     android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                 )
                 putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-                putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "请说话")
+                putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT,
+                    net.xinkong.furagent.shared.i18n.Localization.t("voice.tap_to_speak"))
             }
             systemSpeechLauncher.launch(intent)
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "启动语音识别失败：${e.javaClass.simpleName}: ${e.message}"
+                "启动系统语音识别失败：${e.describe}"
             )
-            notifyToast(context, "语音识别不可用：${e.message}")
+            notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("voice.recognition_unavailable"))
         }
+    }
+
+    /** 识别失败统一处理：可重试 / 要权限 / 降级系统界面。 */
+    fun onVoiceFailure(f: SpeechRecognitionHelper.Failure) {
+        when (f) {
+            SpeechRecognitionHelper.Failure.BUSY -> Unit
+            SpeechRecognitionHelper.Failure.PERMISSION_DENIED,
+            SpeechRecognitionHelper.Failure.UNAVAILABLE,
+            SpeechRecognitionHelper.Failure.UNKNOWN -> {
+                // 内嵌识别能力性失败（国内 ROM 常见）：降级回原本稳定的系统语音界面
+                voiceFallbackToSystem = true
+                startSystemVoiceInput()
+            }
+            else -> {
+                if (autoChatMode) {
+                    voiceFailStreak++
+                    if (voiceFailStreak >= 3) {
+                        autoChatMode = false
+                        voiceFailStreak = 0
+                        notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.no_speech_recognized_3_times_in_a_row_exited_hands_free_mode"))
+                    } else {
+                        scope.launch {
+                            delay(1200.milliseconds)
+                            if (autoChatMode && !isLoading) voiceTriggerCounter++
+                        }
+                    }
+                } else {
+                    notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("voice.no_speech"))
+                }
+            }
+        }
+    }
+
+    /** 首选内嵌识别；无权限申请、不支持降级系统界面。 */
+    fun startVoiceInput() {
+        if (voiceFallbackToSystem) {
+            startSystemVoiceInput()
+            return
+        }
+        if (!SpeechRecognitionHelper.hasPermission(context)) {
+            (context as? android.app.Activity)?.requestPermissions(
+                arrayOf(android.Manifest.permission.RECORD_AUDIO), 3001
+            )
+            return
+        }
+        if (!SpeechRecognitionHelper.isAvailable(context)) {
+            voiceFallbackToSystem = true
+            startSystemVoiceInput()
+            return
+        }
+        val started = SpeechRecognitionHelper.start(
+            context = context,
+            onResult = { raw ->
+                val text = raw.trim()
+                if (text.isBlank()) {
+                    onVoiceFailure(SpeechRecognitionHelper.Failure.NO_SPEECH)
+                } else {
+                    voiceFailStreak = 0
+                    if (autoChatMode) sendMessageInternal(text) else userInput = text
+                }
+            },
+            onFailure = { f -> onVoiceFailure(f) }
+        )
+        if (!started) onVoiceFailure(SpeechRecognitionHelper.Failure.UNAVAILABLE)
     }
 
     LaunchedEffect(voiceTriggerCounter) {
         if (voiceTriggerCounter > 0 && autoChatMode && !isLoading) {
             startVoiceInput()
         }
+    }
+
+    // 权限授予后重试刚才被中断的语音输入
+    LaunchedEffect(voicePermissionRetryState) {
+        if (voicePermissionRetryState) {
+            voicePermissionRetryState = false
+            startVoiceInput()
+        }
+    }
+
+    // 消费“分享到 FurAgent”的文件：文本/路径填进输入框，图片进附件队列。
+    // 直接读 SharedFileBus.pending（mutableStateOf 的 getter，读取即订阅重组）。
+    // 填而不直接发，让用户能看一眼、补一句再发。
+    val shareToken = SharedFileBus.pending?.token
+    var shareToPcTarget by remember { mutableStateOf<SharedFileBus.PendingShare?>(null) }
+    LaunchedEffect(shareToken) {
+        val share = SharedFileBus.pending ?: return@LaunchedEffect
+        SharedFileBus.consume()
+        // 分享进来的文件只走"发送到电脑"弹窗，不再填输入框发给 AI。
+        // 发给 AI 的入口收敛到"更多功能 → 发送文件"。
+        if (share.files.isNotEmpty()) {
+            shareToPcTarget = share
+        }
+    }
+    shareToPcTarget?.let { share ->
+        ShareToPcDialog(
+            share = share,
+            onDismiss = { shareToPcTarget = null }
+        )
     }
 
     LaunchedEffect(isSpeaking) {
@@ -1303,7 +1635,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
         } catch (e: Exception) {
             AgentLogger.log(
                 "SYS",
-                "初始化悬浮球可见性失败：${e.javaClass.simpleName}: ${e.message}"
+                "初始化悬浮球可见性失败：${e.describe}"
             )
         }
 
@@ -1316,13 +1648,19 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
         val list = SessionStore.list(context)
         // 子会话识别 改按 parentId 判定，不再靠标题前缀：
         // 以前标题被 persist 重算后子会话就混进主列表。
-        val mainList = list.filter { it.parentId == null }
+        // 空会话（旧版本留下的空壳）不参与"当前会话"候选，避免冷启动落到空白页
+        val mainList = list.filter {
+            net.xinkong.furagent.shared.util.SessionHygiene.isMainHistoryVisible(it.messageCount, it.parentId)
+        }
         sessionList = mainList
 
         val target = when {
             // 运行中的会话/用户上次停留的会话若还在（含子会话），保持原状
             runningSessionId != null && list.any { it.id == runningSessionId } -> runningSessionId
-            currentSessionId != null && list.any { it.id == currentSessionId } -> currentSessionId!!
+            // 上次停留的会话若是空壳（旧版本遗留），不当作恢复目标，否则冷启动落到空白页
+            currentSessionId != null && list.any {
+                it.id == currentSessionId && net.xinkong.furagent.shared.util.SessionHygiene.shouldPersist(it.messageCount)
+            } -> currentSessionId!!
             // 兜底只从主会话列表选，避免启动时直接进子会话
             mainList.isNotEmpty() -> mainList.first().id
             else -> null
@@ -1342,20 +1680,12 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
             currentSessionId = id
             chatHistory = emptyList()
             currentSessionCreatedAt = System.currentTimeMillis()
-            SessionStore.save(
-                context,
-                Session(id, net.xinkong.furagent.shared.i18n.Localization.t("session.new_chat"), currentSessionCreatedAt, currentSessionCreatedAt, emptyList())
-            )
-            sessionList = SessionStore.list(context).filter { it.parentId == null }
+            // 空会话不落盘：无历史时只建内存态，首条消息再写盘。
+            sessionList = SessionStore.listHistory(context)
         }
 
         if (settings.pcBridgeEnabled && settings.pcBridgeHost.isNotBlank()) {
-            PcBridgeClient.connect(
-                context,
-                settings.pcBridgeHost,
-                settings.pcBridgePort,
-                settings
-            )
+            net.xinkong.furagent.service.BridgeService.start(context)
         }
 
         try {
@@ -1363,14 +1693,14 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
         } catch (e: Exception) {
             AgentLogger.log(
                 "MCP",
-                "启动 MCP 服务失败：${e.javaClass.simpleName}: ${e.message}"
+                "启动 MCP 服务失败：${e.describe}"
             )
         }
 
         delay(1500.milliseconds)
         if (settings.autoSpeakReplies && !SpeechHelper.isReady()) {
-            notifyToast(context, SpeechHelper.lastError ?: "TTS 初始化失败，自动朗读不可用")
-        } else if (settings.autoSpeakReplies && SpeechHelper.languageMissing) {
+            notifyToast(context, SpeechHelper.state.value.error ?: "TTS 初始化失败，自动朗读不可用")
+        } else if (settings.autoSpeakReplies && SpeechHelper.state.value.languageMissing) {
             notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.chinese_speech_pack_missing_install_it_in_system_settings"))
         }
     }
@@ -1468,7 +1798,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                     }
                     AgentLogger.log(
                         "SYS",
-                        "滚动到底部失败：${e.javaClass.simpleName}: ${e.message}"
+                        "滚动到底部失败：${e.describe}"
                     )
                 }
             }
@@ -1529,7 +1859,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                     }
                 }
             },
-            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.copy"),
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.copy"),
             onConfirm = {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("crash", info))
@@ -1549,7 +1879,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
             text = { Text(pending.message) },
             confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.go_to_settings"),
             onConfirm = { PermissionRequestBroker.onUserApproved(context) },
-            dismissText = net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"),
+            dismissText = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"),
             dismissColor = MaterialTheme.colorScheme.error,
             onDismissClick = { PermissionRequestBroker.onUserRejected() }
         )
@@ -1583,15 +1913,6 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
         )
     }
 
-    // AI 结构化问答卡片：需要用户决策时弹出，点选/输入后答案直接回灌 AI。
-    net.xinkong.furagent.shared.ui.AskUserCard(
-        header = net.xinkong.furagent.core.AskUserBroker.pending?.header,
-        question = net.xinkong.furagent.core.AskUserBroker.pending?.question,
-        options = net.xinkong.furagent.core.AskUserBroker.pending?.options ?: emptyList()
-    ) { answer ->
-        net.xinkong.furagent.core.AskUserBroker.answer(answer)
-    }
-
     pendingImportJson?.let { json ->
         PocoAlertDialog(
             onDismiss = { pendingImportJson = null },
@@ -1614,7 +1935,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                 pendingOverwriteJson = json
                 pendingImportJson = null
             },
-            dismissText = net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"),
+            dismissText = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"),
             onDismissClick = { pendingImportJson = null }
         )
     }
@@ -1630,7 +1951,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                 pendingOverwriteJson = null
                 doImport(json, replaceExisting = true)
             },
-            dismissText = net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"),
+            dismissText = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"),
             onDismissClick = { pendingOverwriteJson = null }
         )
     }
@@ -1641,7 +1962,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
             onDismiss = { pendingDeleteSessionId = null },
             title = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_conversation"),
             text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_p_this_cannot_be_undone_p1", title)) },
-            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"),
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.delete"),
             confirmColor = MaterialTheme.colorScheme.error,
             onConfirm = {
                 if (id == currentSessionId) {
@@ -1651,10 +1972,15 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                     // 直接 cancel 即可；若将来支持多会话并行，这里要改成按 sessionId 取消）
                     AgentRunner.cancel(context)
                 }
+                // 级联取消该会话派生的所有子代理：否则会话删了，后台子代理仍会跑完
+                // 并通过完成事件"复活"一个新会话。cancelSubSessionsByParent 内部按 parentId 逐个取消。
+                try {
+                    ToolRegistry.cancelSubSessionsByParent(context, id)
+                } catch (_: Exception) { }
                 SessionStore.delete(context, id)
                 // 会话删了，摘要本体由 delete 级联清掉，但脏标记会变孤儿键，顺手清理
                 SessionSummarizer.pruneState(context)
-                sessionList = SessionStore.list(context).filter { it.parentId == null }
+                sessionList = SessionStore.listHistory(context)
                 if (id == currentSessionId) {
                     val next = sessionList.firstOrNull()
                     if (next != null) {
@@ -1666,28 +1992,8 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                 }
                 pendingDeleteSessionId = null
             },
-            dismissText = net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"),
+            dismissText = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"),
             onDismissClick = { pendingDeleteSessionId = null }
-        )
-    }
-
-    pendingDeleteMessageId?.let { mid ->
-        PocoAlertDialog(
-            onDismiss = { pendingDeleteMessageId = null },
-            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_message"),
-            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_this_message_cannot_be_undone")) },
-            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"),
-            confirmColor = MaterialTheme.colorScheme.error,
-            onConfirm = {
-                val idx = chatHistory.indexOfFirst { it.id == mid }
-                if (idx >= 0) {
-                    chatHistory = deleteMessagePair(chatHistory, idx)
-                    persist()
-                }
-                pendingDeleteMessageId = null
-            },
-            dismissText = net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"),
-            onDismissClick = { pendingDeleteMessageId = null }
         )
     }
 
@@ -1721,7 +2027,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
             onConfirm = { doExport(true) },
             extraDismissText = net.xinkong.furagent.shared.i18n.Localization.t("ui.exclude"),
             onExtraDismissClick = { doExport(false) },
-            dismissText = net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"),
+            dismissText = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"),
             onDismissClick = { exportSessionId = null }
         )
     }
@@ -1741,8 +2047,8 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
             sheetState = morePanelSheetState,
             containerColor = glassSheetBg(),
             scrimColor = Color.Black.copy(alpha = 0.15f),
-            shape = RoundedCornerShape(topStart = AppRadius.XL, topEnd = AppRadius.XL),
-            dragHandle = { GlassDragHandle() }
+            shape = RoundedCornerShape(topStart = Radius.XL, topEnd = Radius.XL),
+            dragHandle = { GlassDragHandle(RoundedCornerShape(Radius.HAIRLINE)) }
         ) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 GlassSheen(
@@ -1817,15 +2123,6 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
         }
     }
 
-    renamingSession?.let { id ->
-        val cur = sessionList.firstOrNull { it.id == id }?.title ?: ""
-        InputDialog(net.xinkong.furagent.shared.i18n.Localization.t("ui.rename_conversation"), cur, { renamingSession = null }) { newTitle ->
-            SessionStore.rename(context, id, newTitle)
-            sessionList = SessionStore.list(context).filter { it.parentId == null }
-            renamingSession = null
-        }
-    }
-
     selectedMessage?.let { msg ->
         val idx = chatHistory.indexOfFirst { it.id == msg.id }
         MessageOptionsSheet(
@@ -1839,6 +2136,10 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                         "message",
                         net.xinkong.furagent.shared.util.MarkdownParser.toPlainText(msg.content)
                     )
+                )
+                net.xinkong.furagent.system.notifyToast(
+                    context,
+                    net.xinkong.furagent.shared.i18n.Localization.t("ui.copied")
                 )
                 selectedMessage = null
             },
@@ -1857,7 +2158,15 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                 }
             },
             onDelete = {
-                if (idx >= 0) pendingDeleteMessageId = msg.id
+                if (idx >= 0) {
+                    val before = chatHistory
+                    chatHistory = deleteMessagePair(chatHistory, idx)
+                    persist()
+                    net.xinkong.furagent.ui.ToastBus.undo(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_message")) {
+                        chatHistory = before
+                        persist()
+                    }
+                }
                 selectedMessage = null
             },
             onShare = {
@@ -1870,7 +2179,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                 } catch (e: Exception) {
                     AgentLogger.log(
                         "ERR",
-                        "分享消息失败：${e.javaClass.simpleName}: ${e.message}"
+                        "分享消息失败：${e.describe}"
                     )
                 }
                 selectedMessage = null
@@ -1880,43 +2189,52 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                     selectedMessage = null
                     reExecuteToolCall(msg)
                 }
+            } else null,
+            onContinue = if (msg.interrupted && msg.role == "assistant" && msg.type == "text") {
+                {
+                    selectedMessage = null
+                    continueFrom(msg)
+                }
             } else null
         )
     }
 
-    editingMessage?.let { msg ->
-        EditMessageDialog(msg.content, { editingMessage = null }) { newContent ->
-            val idx = chatHistory.indexOfFirst { it.id == msg.id }
-            editingMessage = null
-            if (idx >= 0 && !isLoading && currentProfileValue != null) {
-                val truncated = chatHistory.take(idx) +
-                        ChatMessage(role = "user", content = newContent)
-                chatHistory = truncated
-                persist()
-                startAgent(truncated)
-            }
-        }
-    }
-
     val currentProfileName = currentProfileValue?.name ?: "未配置"
+    val balanceSnapshot by net.xinkong.furagent.shared.balance.BalanceMonitor.state.collectAsState()
 
     // 手机端优化 子代理 / 修改历史弹窗开关（入口在顶栏图标）
     var subListOpen by remember { mutableStateOf(false) }
-    var historyOpen by remember { mutableStateOf(false) }
 
     viewingImage?.let { path ->
         ImageViewerDialog(path = path, onDismiss = { viewingImage = null })
     }
 
-    // 手机端优化 子代理 / 修改历史弹窗（入口在顶栏图标）
-    if (historyOpen) AndroidBackupHistoryDialog(onDismiss = { historyOpen = false })
+    // 备份历史已改为独立 HistoryPage（抽屉入口），旧的 AndroidBackupHistoryDialog
+    // 弹窗实现没有任何入口能打开（historyOpen 永远为 false），已删除。
     if (subListOpen) AndroidSubSessionListDialog(sessionId = currentSessionId, onDismiss = { subListOpen = false })
+
+    // 聊天页右上角「云端能力」配置弹窗（ASR/TTS/OCR，含 API URL）
+    // 表单较长（三项能力 + 凭据 + 音量），改成常规编辑页：宽度不受弹窗限制，
+    // 内容可滚动，返回键/顶栏返回都能退出（对齐桌面端 fullScreen=true）。
+    if (showCloudMedia) {
+        PocoAlertDialog(
+            asPage = true,
+            onDismiss = { showCloudMedia = false },
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.cloud_media"),
+            text = { CloudMediaDialogContent(context) },
+            onConfirm = { showCloudMedia = false },
+            confirmText = net.xinkong.furagent.shared.i18n.Localization.t("common.done")
+        )
+    }
 
     // 会话专用提示词编辑弹窗
     val sessionPromptTarget = currentSessionId
     if (showSessionPrompt && sessionPromptTarget != null) {
         AndroidSessionPromptDialog(
             sessionId = sessionPromptTarget,
+            temperature = currentProfileValue?.temperature ?: 0.1,
+            presencePenalty = currentProfileValue?.presencePenalty ?: 0.0,
+            frequencyPenalty = currentProfileValue?.frequencyPenalty ?: 0.0,
             onDismiss = { showSessionPrompt = false },
             onSaved = { /* 保存后无需额外处理，AgentRunner 每轮实时读盘 */ }
         )
@@ -1929,12 +2247,12 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
             drawerContent = {
                 ModalDrawerSheet(
                     drawerContainerColor = glassSheetBg(),
-                    drawerShape = RoundedCornerShape(topEnd = AppRadius.XL, bottomEnd = AppRadius.XL),
-                    modifier = Modifier.fillMaxWidth(0.85f)
+                    drawerShape = RoundedCornerShape(topEnd = Radius.XL, bottomEnd = Radius.XL),
+                    // 85% 屏宽在手机上几乎盖满屏幕，拉开后像整页被推走；限到 320dp 更接近原生抽屉。
+                    modifier = Modifier.fillMaxWidth(0.78f).widthIn(max = 320.dp)
                 ) {
                     SideDrawerContent(
                         progress = drawerContentProgress,
-                        currentProfileName = currentProfileName,
                         currentPage = currentPage,
                         floatingOn = floatingOn,
                         onNewChat = {
@@ -1942,10 +2260,11 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                             scope.launch { drawerState.close() }
                         },
                         onOpenPcHub = { openPageFromDrawer(AppPage.PC_HUB) },
-                        onOpenSchedules = { openPageFromDrawer(AppPage.SCHEDULES) },
                         onOpenFeatures = { openPageFromDrawer(AppPage.FEATURES) },
-                        onOpenMemory = { openPageFromDrawer(AppPage.MEMORY) },
-                        onOpenDiary = { openPageFromDrawer(AppPage.DIARY) },
+                        onOpenCloudMedia = {
+                            scope.launch { drawerState.close() }
+                            showCloudMedia = true
+                        },
                         onOpenKnowledge = { openPageFromDrawer(AppPage.KNOWLEDGE) },
                         onOpenAdvancedSettings = { openPageFromDrawer(AppPage.ADVANCED_SETTINGS) },
                         onToggleFloating = {
@@ -1966,7 +2285,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                     } catch (e: Exception) {
                                         AgentLogger.log(
                                             "ERR",
-                                            "打开悬浮窗权限设置失败：${e.javaClass.simpleName}: ${e.message}"
+                                            "打开悬浮窗权限设置失败：${e.describe}"
                                         )
                                     }
                                 } else {
@@ -1986,14 +2305,23 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                             scope.launch { drawerState.close() }
                             currentPage = AppPage.HISTORY
                         },
-                        onOpenSessions = { openPageFromDrawer(AppPage.SESSIONS) },
                         onOpenLog = { openPageFromDrawer(AppPage.LOG) },
                         // 会话专用提示词入口
                         onOpenSessionPrompt = {
-                            scope.launch {
-                                drawerState.close()
-                                delay(180.milliseconds)
-                                showSessionPrompt = true
+                            // 没有当前会话时旧实现直接置 showSessionPrompt=true，
+                            // 而渲染条件要求 currentSessionId != null → 什么都没发生。
+                            // 让用户知道要先开一个会话，而不是点了没反应。
+                            if (currentSessionId == null) {
+                                notifyToast(
+                                    context,
+                                    net.xinkong.furagent.shared.i18n.Localization.t("ui.no_conversations_yet")
+                                )
+                            } else {
+                                scope.launch {
+                                    drawerState.close()
+                                    delay(180.milliseconds)
+                                    showSessionPrompt = true
+                                }
                             }
                         }
                     )
@@ -2015,11 +2343,9 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                 }
                             },
                             title = {
-                                Column(
-                                    modifier = Modifier.clickable {
-                                        scope.launch { drawerState.open() }
-                                    }
-                                ) {
+                                Column {
+                                    // 标题不再兼职打开抽屉：左侧菜单按钮已经是唯一入口，
+                                    // 与桌面端一致，避免「点标题也弹抽屉」的多余交互。
                                     Text(
                                         net.xinkong.furagent.shared.i18n.Localization.t("app.name"),
                                         fontWeight = FontWeight.Black,
@@ -2033,9 +2359,13 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                         targetState = when {
                                             autoChatMode -> net.xinkong.furagent.shared.i18n.Localization.t("mode.handsfree")
                                             isLoading -> net.xinkong.furagent.shared.i18n.Localization.t("label.working")
-                                            else -> currentProfileName
+                                            else -> if (balanceSnapshot?.text.isNullOrBlank()) {
+                                                currentProfileName
+                                            } else {
+                                                "$currentProfileName(余额:${balanceSnapshot!!.text})"
+                                            }
                                         },
-                                        animationSpec = tween(200),
+                                        animationSpec = furSpec(Motion.NORMAL_MS),
                                         label = "subtitle"
                                     ) { subtitle ->
                                         Text(
@@ -2078,7 +2408,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                 IconButton(onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" }) {
                                     Icon(
                                         if (showSearch) Icons.Default.Close else Icons.Default.Search,
-                                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.search"),
+                                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("common.search"),
                                         tint = MaterialTheme.colorScheme.onBackground
                                     )
                                 }
@@ -2092,7 +2422,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                 IconButton(onClick = { currentPage = AppPage.SETTINGS }) {
                                     Icon(
                                         Icons.Default.Settings,
-                                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.settings"),
+                                        contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("common.settings"),
                                         tint = MaterialTheme.colorScheme.onBackground
                                     )
                                 }
@@ -2210,16 +2540,42 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                         chatHistory.filter { it.type == "tool_result" }.map { it.content }
                                     )
                                 }
-                                val progress by net.xinkong.furagent.tools.ToolRegistry.SubSessionProgress.state.collectAsState()
+                                val progress by SubSessionProgress.state.collectAsState()
                                 val members = teamSubs.map { sub ->
-                                    val agent = progress.agents.firstOrNull { it.title == sub.title }
+                                    // 按 id 匹配进度，不按 title：同名子代理会串台（A 完成后 B 显示 A 的 snippet）。
+                                    val agent = progress.agents.firstOrNull { it.id == sub.id }
                                     val running = progress.running && agent != null
+                                    val lastResult = progress.results[sub.id]
+                                    val currentPhase = agent?.phase.orEmpty()
+                                    val currentSnippet = agent?.snippet.orEmpty()
+                                    val finalText = (lastResult?.summary ?: sub.summary).take(200)
+                                    val steps = buildList {
+                                        if (agent != null && agent.steps > 0) {
+                                            add(net.xinkong.furagent.shared.ui.MemberStep(
+                                                title = "已执行 ${agent.steps} 步", done = !running))
+                                        }
+                                        if (currentPhase.isNotBlank()) {
+                                            add(net.xinkong.furagent.shared.ui.MemberStep(
+                                                title = currentPhase, done = false, detail = currentSnippet.take(120)))
+                                        }
+                                        if (!running && finalText.isNotBlank()) {
+                                            add(net.xinkong.furagent.shared.ui.MemberStep(
+                                                title = net.xinkong.furagent.shared.i18n.Localization.t("team.done"),
+                                                done = true, detail = finalText))
+                                        }
+                                    }
                                     net.xinkong.furagent.shared.ui.TeamMember(
                                         id = sub.id,
                                         name = sub.title,
-                                        detail = if (running) (agent.snippet.ifBlank { agent.phase }) else sub.summary.take(60),
-                                        status = if (running) net.xinkong.furagent.shared.ui.MemberStatus.RUNNING
-                                                 else net.xinkong.furagent.shared.ui.MemberStatus.DONE
+                                        detail = if (running) (currentSnippet.ifBlank { currentPhase }) else finalText.take(60),
+                                        status = when {
+                                            running -> net.xinkong.furagent.shared.ui.MemberStatus.RUNNING
+                                            lastResult?.status == "failed" ->
+                                                net.xinkong.furagent.shared.ui.MemberStatus.FAILED
+                                            else -> net.xinkong.furagent.shared.ui.MemberStatus.DONE
+                                        },
+                                        steps = steps,
+                                        fullDetail = if (running) currentSnippet else finalText
                                     )
                                 }
                                 net.xinkong.furagent.shared.ui.TeamMembersCard(
@@ -2255,18 +2611,38 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                             when (item) {
                                 is ChatListItem.Single -> {
                                     val msg = item.msg
-                                    // 同一分钟内只显示最后一条气泡的时间（与桌面端一致）
-                                    val prevBubble = chatItems.getOrNull(index - 1)
-                                    val showTime = prevBubble !is ChatListItem.Single ||
-                                        prevBubble.msg.timestamp / 60_000L != msg.timestamp / 60_000L
-                                    ChatBubble(
-                                        message = msg,
-                                        showTime = showTime,
-                                        onLongPress = {
-                                            if (msg.type != "system_note") selectedMessage = msg
-                                        },
-                                        onImageClick = { path -> viewingImage = path }
-                                    )
+                                    if (editingMessage?.id == msg.id) {
+                                        // 就地编辑：气泡原位换成编辑卡，不再弹居中大 Dialog。
+                                        InlineMessageEditor(
+                                            messageId = msg.id,
+                                            initialContent = msg.content,
+                                            onDismiss = { editingMessage = null },
+                                            onSave = { newContent ->
+                                                val idx = chatHistory.indexOfFirst { it.id == msg.id }
+                                                editingMessage = null
+                                                if (idx >= 0 && !isLoading && currentProfileValue != null) {
+                                                    val truncated = chatHistory.take(idx) +
+                                                            ChatMessage(role = "user", content = newContent)
+                                                    chatHistory = truncated
+                                                    persist()
+                                                    startAgent(truncated)
+                                                }
+                                            }
+                                        )
+                                    } else {
+                                        // 同一分钟内只显示最后一条气泡的时间（与桌面端一致）
+                                        val prevBubble = chatItems.getOrNull(index - 1)
+                                        val showTime = prevBubble !is ChatListItem.Single ||
+                                            prevBubble.msg.timestamp / 60_000L != msg.timestamp / 60_000L
+                                        ChatBubble(
+                                            message = msg,
+                                            showTime = showTime,
+                                            onLongPress = {
+                                                if (msg.type != "system_note") selectedMessage = msg
+                                            },
+                                            onImageClick = { path -> viewingImage = path }
+                                        )
+                                    }
                                 }
                                 is ChatListItem.ToolsGroup -> {
                                     ToolsGroupBubble(
@@ -2333,6 +2709,18 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                 ThinkingBubble(text = currentThinking)
                             }
                         }
+                        // 压缩中：灰色系统胶囊，和异常提示同款，不占 AI 气泡、不改聊天记录。
+                        if (compacting) {
+                            item(key = "compacting_notice", contentType = "system_note") {
+                                net.xinkong.furagent.ui.SystemNoteBubble(
+                                    ChatMessage(
+                                        role = "system",
+                                        type = "system_note",
+                                        content = net.xinkong.furagent.shared.i18n.Localization.t("ui.compacting_context")
+                                    )
+                                )
+                            }
+                        }
                         // 错误状态气泡 与「重试中」同款样式，不是 AI 聊天气泡。
                         // 任务结束后仍保留（onFinish 只清 thinking，不清 error），
                         // 直到用户下次发消息、点重试、手动关闭或切换模型才清。
@@ -2370,6 +2758,17 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                     onLongPress = { }
                                 )
                             }
+                        }
+                        // AI 结构化问答：内联卡片（非模态，不遮挡背后 UI）。
+                        item(key = "ask_user_card", contentType = "text") {
+                            net.xinkong.furagent.shared.ui.AskUserCard(
+                                header = net.xinkong.furagent.core.AskUserBroker.pending?.header,
+                                question = net.xinkong.furagent.core.AskUserBroker.pending?.question,
+                                options = net.xinkong.furagent.core.AskUserBroker.pending?.options ?: emptyList(),
+                                onAnswer = { answer -> net.xinkong.furagent.core.AskUserBroker.answer(answer) },
+                                onSkip = { net.xinkong.furagent.core.AskUserBroker.answer("用户未回答，请按你认为最合理的方式继续。") },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
                         }
                     }
                     }
@@ -2426,7 +2825,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                             .navigationBarsPadding()
                             .shadow(
                                 elevation = 12.dp,
-                                shape = RoundedCornerShape(AppRadius.XL),
+                                shape = RoundedCornerShape(Radius.XL),
                                 clip = false,
                                 ambientColor = shadowColor,
                                 spotColor = shadowColor
@@ -2434,7 +2833,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                     ) {
                         Surface(
                             color = glassFloatingBg(),
-                            shape = RoundedCornerShape(AppRadius.XL),
+                            shape = RoundedCornerShape(Radius.XL),
                             border = BorderStroke(
                                 0.5.dp,
                                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
@@ -2470,12 +2869,12 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                 val layerDivider = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                                 AnimatedVisibility(
                                     visible = autoChatMode,
-                                    enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-                                    exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
+                                    enter = expandVertically(furSpec(Motion.NORMAL_MS)) + fadeIn(furSpec(Motion.QUICK_MS)),
+                                    exit = shrinkVertically(furSpec(Motion.QUICK_MS)) + fadeOut(furSpec(Motion.QUICK_MS))
                                 ) {
                                     Surface(
                                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
-                                        shape = RoundedCornerShape(AppRadius.LG),
+                                        shape = RoundedCornerShape(Radius.LG),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -2521,12 +2920,12 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
 
                                 AnimatedVisibility(
                                     visible = isSpeaking && !autoChatMode,
-                                    enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-                                    exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
+                                    enter = expandVertically(furSpec(Motion.NORMAL_MS)) + fadeIn(furSpec(Motion.QUICK_MS)),
+                                    exit = shrinkVertically(furSpec(Motion.QUICK_MS)) + fadeOut(furSpec(Motion.QUICK_MS))
                                 ) {
                                     Surface(
                                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                                        shape = RoundedCornerShape(AppRadius.LG),
+                                        shape = RoundedCornerShape(Radius.LG),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -2586,7 +2985,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                                         contentDescription = null,
                                                         modifier = Modifier
                                                             .size(52.dp)
-                                                            .clip(RoundedCornerShape(AppRadius.XS))
+                                                            .clip(RoundedCornerShape(Radius.XS))
                                                             .clickable { viewingImage = path },
                                                         contentScale = ContentScale.Crop
                                                     )
@@ -2646,7 +3045,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                             .heightIn(min = 46.dp, max = 100.dp)
                                             // 输入区不透明底色：与下方工具行形成两层
                                             .background(inputAreaBg),
-                                        shape = RoundedCornerShape(AppRadius.XL),
+                                        shape = RoundedCornerShape(Radius.XL),
                                         colors = OutlinedTextFieldDefaults.colors(
                                             // 永不变色：聚焦/未聚焦都是透明，
                                             // 底色由外层 .background(inputAreaBg) 提供
@@ -2713,8 +3112,10 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                             // 上下文用量：放在添加附件按钮左边，点开是占用明细面板。
                                             ContextUsageChip(
                                                 ratio = ctxUsage.ratio,
+                                                compactRatio = net.xinkong.furagent.shared.CompactionPolicy.normalize(settings.compactRatioPercent),
                                                 expanded = showCtxPanel,
                                                 onToggle = { showCtxPanel = !showCtxPanel },
+                                                onDismiss = { showCtxPanel = false },
                                                 panel = {
                                                     ContextUsagePanelContent(
                                                         usage = ctxUsage,
@@ -2723,11 +3124,19 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                                             val ns = settings.copy(contextTokenBudgetK = k)
                                                             settings = ns
                                                             SettingsStore.save(prefs, ns)
-                                                            ContextUsageStore.report(ctxUsage.copy(budgetK = k))
+                                                            // 用 setBudgetK 记住用户设定，避免被 Agent
+                                                            // 每轮 report 的旧 settings 快照覆盖回去。
+                                                            ContextUsageStore.setBudgetK(k)
+                                                        },
+                                                        compactRatioPercent = settings.compactRatioPercent,
+                                                        onCompactRatioChange = { p ->
+                                                            val ns = settings.copy(compactRatioPercent = p)
+                                                            settings = ns
+                                                            SettingsStore.save(prefs, ns)
                                                         },
                                                         onCompactNow = {
-                                                            ContextUsageStore.requestCompact()
-                                                            showCtxPanel = false
+                                                            // 当场压缩：面板内 loading，完成后摘要条常驻。
+                                                            ContextUsageStore.startCompact()
                                                         },
                                                         onDismiss = { showCtxPanel = false }
                                                     )
@@ -2800,7 +3209,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                                 // 渐变淡入：从「不可发」到「可发」时不会硬切
                                                 val sendGradAlpha by animateFloatAsState(
                                                     targetValue = if (canSend) 1f else 0f,
-                                                    animationSpec = tween(200),
+                                                    animationSpec = furSpec(Motion.NORMAL_MS),
                                                     label = "sendButtonGradient"
                                                 )
                                                 Box(
@@ -2838,30 +3247,37 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
             }
 
         // 整屏 Page 浮层
+        // P2 #1：页面级 slide+fade 与页内 KNOWLEDGE tab 淡入叠加；减弱动效下 0ms。
+        val reduceMotion = LocalReducedMotion.current
+        val pageInMs = Motion.duration(Motion.SLOW_MS, reduceMotion)
+        val pageOutMs = Motion.duration(Motion.NORMAL_MS, reduceMotion)
+        val pageFadeMs = Motion.duration(Motion.NORMAL_MS, reduceMotion)
         AnimatedContent(
             targetState = currentPage,
             transitionSpec = {
-                // 纯水平位移切屏：进入从右滑入，退出向右滑出。
+                // slide + fade：从任意页面进入 KNOWLEDGE 也有可见过渡。
                 // 必须显式关掉 SizeTransform 的 clip，否则新旧内容尺寸不同时
                 // AnimatedContent 会裁剪并缩放内容，观感就是"画面缩小"。
+                val enterFade = fadeIn(tween(pageFadeMs, easing = FastOutSlowInEasing))
+                val exitFade = fadeOut(tween(pageFadeMs, easing = FastOutSlowInEasing))
                 if (targetState != null) {
-                    slideInHorizontally(
-                        animationSpec = tween(260, easing = FastOutSlowInEasing),
+                    (slideInHorizontally(
+                        animationSpec = tween(pageInMs, easing = FastOutSlowInEasing),
                         initialOffsetX = { it }
-                    ) togetherWith
-                            slideOutHorizontally(
-                                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                    ) + enterFade) togetherWith
+                            (slideOutHorizontally(
+                                animationSpec = tween(pageOutMs, easing = FastOutSlowInEasing),
                                 targetOffsetX = { it }
-                            )
+                            ) + exitFade)
                 } else {
-                    slideInHorizontally(
-                        animationSpec = tween(260, easing = FastOutSlowInEasing),
+                    (slideInHorizontally(
+                        animationSpec = tween(pageInMs, easing = FastOutSlowInEasing),
                         initialOffsetX = { -it }
-                    ) togetherWith
-                            slideOutHorizontally(
-                                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                    ) + enterFade) togetherWith
+                            (slideOutHorizontally(
+                                animationSpec = tween(pageOutMs, easing = FastOutSlowInEasing),
                                 targetOffsetX = { it }
-                            )
+                            ) + exitFade)
                 }.using(SizeTransform(clip = false))
             },
             label = "pageTransition",
@@ -2894,7 +3310,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                         } else {
                                             swipeOffset.animateTo(
                                                 targetValue = 0f,
-                                                animationSpec = tween(200)
+                                                animationSpec = Motion.timed<Float>(Motion.NORMAL_MS, reduceMotion)
                                             )
                                         }
                                     }
@@ -2903,7 +3319,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                     scope.launch {
                                         swipeOffset.animateTo(
                                             targetValue = 0f,
-                                            animationSpec = tween(200)
+                                            animationSpec = Motion.timed<Float>(Motion.NORMAL_MS, reduceMotion)
                                         )
                                     }
                                 },
@@ -2924,9 +3340,15 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                         onBack = { currentPage = null }
                     )
 
-                    AppPage.MEMORY -> MemoryPage(onBack = { currentPage = null })
-                    AppPage.DIARY -> DiaryPage(onBack = { currentPage = null })
-                    AppPage.KNOWLEDGE -> KnowledgePage(onBack = { currentPage = null })
+                    // B1 三合一：MEMORY/DIARY/KNOWLEDGE 三入口收敛为 KnowledgeHub 页内分段。
+                    AppPage.MEMORY, AppPage.DIARY, AppPage.KNOWLEDGE -> KnowledgeHub(
+                        onBack = { currentPage = null },
+                        initialSection = when (currentPage) {
+                            AppPage.MEMORY -> net.xinkong.furagent.shared.ui.KnowledgeSection.MEMORY
+                            AppPage.DIARY -> net.xinkong.furagent.shared.ui.KnowledgeSection.DIARY
+                            else -> net.xinkong.furagent.shared.ui.KnowledgeSection.DOCS
+                        }
+                    )
 
                     AppPage.PERMISSIONS -> PermissionsPage(onBack = { currentPage = null })
                     AppPage.ENHANCEMENTS -> EnhancementsPage(onBack = { currentPage = null })
@@ -2948,7 +3370,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                     ids.forEach { id -> SessionStore.delete(context, id) }
                                     SessionSummarizer.pruneState(context)
                                 }
-                                sessionList = SessionStore.list(context).filter { it.parentId == null }
+                                sessionList = SessionStore.listHistory(context)
                                 if (ids.contains(currentSessionId)) {
                                     val next = sessionList.firstOrNull()
                                     if (next != null) {
@@ -2962,16 +3384,20 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                                 }
                             }
                         },
-                        onRename = { id -> renamingSession = id },
+                        onRename = { id, title ->
+                            SessionStore.rename(context, id, title)
+                            sessionList = SessionStore.listHistory(context)
+                        },
                         onExport = { id -> exportSessionId = id },
                         onDuplicate = { id -> duplicateSession(id) },
                         onImport = { importSingleSessionFromFile() },
                         onCreate = { startNewSession(); currentPage = null },
-                        onBack = { currentPage = null }
+                        onCreateInGroup = { gid -> startNewSession(gid); currentPage = null },
+                        onBack = { currentPage = null },
+                        onRefresh = { sessionList = SessionStore.listHistory(context) }
                     )
 
                     AppPage.SCHEDULES -> SchedulesPage(onBack = { currentPage = null })
-
                     AppPage.LOG -> LogConsolePage(
                         logs = AgentLogger.logs,
                         onClear = { AgentLogger.clear() },
@@ -3039,7 +3465,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                             } catch (e: Exception) {
                                 AgentLogger.log(
                                     "BRIDGE",
-                                    "更新接收目录失败：${e.javaClass.simpleName}: ${e.message}"
+                                    "更新接收目录失败：${e.describe}"
                                 )
                             }
                         }
@@ -3070,8 +3496,7 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                         }
                     )
 
-                    // MCP / 自定义脚本已并入功能页：旧路由落到对应 tab，保持兼容。
-                    AppPage.MCP -> net.xinkong.furagent.ui.pages.FeaturesPage(
+                    AppPage.FEATURES -> FeaturesPage(
                         disabledTools = settings.disabledTools,
                         onDisabledToolsChange = { newSet ->
                             val newSettings = settings.copy(disabledTools = newSet)
@@ -3079,31 +3504,10 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                             SettingsStore.save(prefs, newSettings)
                         },
                         onBack = { currentPage = null },
-                        initialTab = 1
-                    )
-
-                    AppPage.FEATURES -> net.xinkong.furagent.ui.pages.FeaturesPage(
-                        disabledTools = settings.disabledTools,
-                        onDisabledToolsChange = { newSet ->
-                            val newSettings = settings.copy(disabledTools = newSet)
-                            settings = newSettings
-                            SettingsStore.save(prefs, newSettings)
-                        },
-                        onBack = { currentPage = null }
+                        currentSessionId = currentSessionId.orEmpty()
                     )
 
                     AppPage.ENV_STORE -> EnvStorePage(onBack = { currentPage = null })
-
-                    AppPage.SKILL -> net.xinkong.furagent.ui.pages.FeaturesPage(
-                        disabledTools = settings.disabledTools,
-                        onDisabledToolsChange = { newSet ->
-                            val newSettings = settings.copy(disabledTools = newSet)
-                            settings = newSettings
-                            SettingsStore.save(prefs, newSettings)
-                        },
-                        onBack = { currentPage = null },
-                        initialTab = 2
-                    )
 
                     AppPage.PC_HUB -> PcHubPage(
                         settings = settings,
@@ -3122,6 +3526,10 @@ fun FurAgentMainScreen(onThemeModeChanged: (String) -> Unit) {
                 } // Box (swipe gesture)
             }
         }
+
+        // 编辑页宿主：asPage=true 的编辑弹窗以常规页面呈现，盖在普通 AppPage 之上。
+        // 声明在 Page 浮层之后、Toast 之前：编辑页盖住功能页，Toast 仍能浮在编辑页上方。
+        net.xinkong.furagent.ui.EditorPageHost()
 
         // 全局轻提示浮层（右上角）。必须在整屏 Page 浮层**之后**声明——
         // Compose 里后声明的画在上层，否则打开任意功能页时 toast 会被全屏页盖住看不见。
@@ -3165,7 +3573,7 @@ internal fun openUrlSafely(context: Context, url: String, label: String) {
     try {
         context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
     } catch (e: Exception) {
-        AgentLogger.log("ERR", "打开 $label 失败：${e.javaClass.simpleName}: ${e.message}")
+        AgentLogger.log("ERR", "打开 $label 失败：${e.describe}")
     }
 }
 
@@ -3190,7 +3598,7 @@ private var pendingInstallApk: File? = null
  */
 private fun downloadUpdateApk(
     context: Context,
-    scope: kotlinx.coroutines.CoroutineScope,
+    scope: CoroutineScope,
     info: UpdateInfo?
 ) {
     val url = info?.downloadUrl
@@ -3200,16 +3608,17 @@ private fun downloadUpdateApk(
         return
     }
     scope.launch {
-        val name = url.substringAfterLast('/').ifBlank {
-            "FurAgent-${info.latestVersion}.apk"
-        }
+        // URL 末段可能带 query（app.apk?token=xx）或非法字符，不能直接当文件名。
+        val rawName = url.substringBefore('?').substringBefore('#')
+            .substringAfterLast('/').ifBlank { "FurAgent-${info.latestVersion}.apk" }
+        val name = rawName.replace("[\\/:*?\"<>|]".toRegex(), "_")
         val dir = File("/sdcard/FurAgent/downloads")
         if (!dir.exists()) dir.mkdirs()
         val target = File(dir, name)
 
         // 申请一个专属通知槽位，并行下载时互不覆盖
         val slotKey = target.absolutePath
-        val slot = net.xinkong.furagent.system.NotificationHelper
+        val slot = NotificationHelper
             .acquireDownloadSlot(slotKey)
 
         // 进度节流：最多每 300ms 刷一次通知，避免高频 notify 卡顿
@@ -3223,16 +3632,16 @@ private fun downloadUpdateApk(
                     val now = System.currentTimeMillis()
                     if (now - lastNotifyAt >= 300L || (total > 0 && done >= total)) {
                         lastNotifyAt = now
-                        net.xinkong.furagent.system.NotificationHelper
+                        NotificationHelper
                             .showDownloadProgress(context, name, done, total, slotId = slot)
                     }
                 }
             )
         } finally {
             // 无论成败都撤掉进度通知并归还槽位
-            net.xinkong.furagent.system.NotificationHelper
+            NotificationHelper
                 .cancelDownloadProgress(context, slot)
-            net.xinkong.furagent.system.NotificationHelper
+            NotificationHelper
                 .releaseDownloadSlot(slotKey)
         }
 
@@ -3267,7 +3676,7 @@ private fun installApk(context: Context, apk: File) {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "ERR",
-                    "跳转安装权限设置失败：${e.javaClass.simpleName}: ${e.message}"
+                    "跳转安装权限设置失败：${e.describe}"
                 )
                 notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.cannot_open_settings_enable_manually_via_settings_apps_speci"))
             }
@@ -3292,10 +3701,10 @@ private fun installApk(context: Context, apk: File) {
     } catch (e: Exception) {
         AgentLogger.log(
             "ERR",
-            "拉起安装器失败：${e.javaClass.simpleName}: ${e.message}"
+            "拉起安装器失败：${e.describe}"
         )
         // 兜底：发通知让用户手动点
-        net.xinkong.furagent.system.NotificationHelper.showApkInstall(context, apk)
+        NotificationHelper.showApkInstall(context, apk)
         notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.cannot_install_directly_a_notification_was_sent_tap_it_to_in"))
     }
 }

@@ -1,5 +1,12 @@
 package net.xinkong.furagent.desktop.data
 
+import net.xinkong.furagent.desktop.system.ProcUtil
+
+import net.xinkong.furagent.desktop.system.DesktopPlatform
+
+import net.xinkong.furagent.shared.schedule.ScheduleStoreCore
+import net.xinkong.furagent.shared.util.describe
+
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.shared.util.ConditionEvaluator
 import net.xinkong.furagent.shared.util.ConditionResult
@@ -14,48 +21,7 @@ import java.util.concurrent.TimeUnit
 
 // TaskCondition / ConditionResult 已移入 shared/util/ConditionEvaluator.kt
 
-data class ScheduledTask(
-    val id: String,
-    val triggerTime: Long,
-    val repeatMode: String = "once",
-    val repeatDays: List<Int> = emptyList(),
-    val intervalSeconds: Int = 0,
-    val cronExpression: String = "",
-    val action: String = "notify",
-
-    val toolName: String = "",
-    val toolArgs: String = "",
-    val workflowName: String = "",
-    val appPath: String = "",
-    val command: String = "",
-    val notificationTitle: String = "",
-    val notificationContent: String = "",
-
-    val conditions: List<TaskCondition> = emptyList(),
-    val conditionMode: String = "and",
-    val skipIfNotMet: Boolean = true,
-
-    /**
-     * 是否启用。
-     * true（默认）：TaskScheduler 正常调度。
-     * false：TaskScheduler.tick() 跳过，UI 显示为禁用态。
-     * 反序列化缺省 true，兼容旧数据。
-     */
-    val enabled: Boolean = true,
-
-    val description: String = "",
-
-    /**
-     * 能力对齐 Android run_agent 动作专用：要发给 AI 的 prompt。
-     * action == "run_agent" 时必填。
-     */
-    val prompt: String = "",
-    /**
-     * 能力对齐 Android 绑定到特定会话 ID。
-     * 非空时 run_agent 结果作为 assistant 消息写回该会话；空时走系统通知。
-     */
-    val sessionId: String = ""
-)
+typealias ScheduledTask = net.xinkong.furagent.shared.schedule.ScheduledTask
 
 object ScheduleStore {
     private const val FILE_NAME = "schedules.json"
@@ -68,91 +34,13 @@ object ScheduleStore {
     const val MIN_INTERVAL_SECONDS = net.xinkong.furagent.shared.data.ScheduleLimits.MIN_INTERVAL_SECONDS
     const val MAX_INTERVAL_SECONDS = net.xinkong.furagent.shared.data.ScheduleLimits.MAX_INTERVAL_SECONDS
 
-    private fun file(): File = File(DesktopPaths.stateDir(), FILE_NAME)
 
     private fun atomicWrite(target: File, content: String) {
         net.xinkong.furagent.shared.util.JsonFile.atomicWrite(target, content)
     }
 
-    fun list(): List<ScheduledTask> {
-        return try {
-            val f = file()
-            if (!f.exists()) return emptyList()
-            val arr = JSONArray(f.readText(Charsets.UTF_8))
-            val list = mutableListOf<ScheduledTask>()
-            var skipped = 0
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i)
-                if (o == null) { skipped++; continue }
-                // 单个任务容错：一个任务坏掉不应把全部定时任务冲掉
-                try {
-                    val daysArr = o.optJSONArray("repeatDays")
-                    val days = mutableListOf<Int>()
-                    if (daysArr != null) {
-                        for (j in 0 until daysArr.length()) {
-                            daysArr.optInt(j, -1).takeIf { it in 0..6 }?.let { days.add(it) }
-                        }
-                    }
-                    val condArr = o.optJSONArray("conditions")
-                    val conds = mutableListOf<TaskCondition>()
-                    if (condArr != null) {
-                        for (j in 0 until condArr.length()) {
-                            val c = condArr.optJSONObject(j) ?: continue
-                            conds.add(
-                                TaskCondition(
-                                    type = c.optString("type", ""),
-                                    operator = c.optString("operator", "eq"),
-                                    value = c.optString("value", ""),
-                                    value2 = c.optString("value2", "")
-                                )
-                            )
-                        }
-                    }
-                    list.add(
-                        ScheduledTask(
-                            id = o.optString("id", ""),
-                            triggerTime = o.optLong("triggerTime", 0L),
-                            repeatMode = o.optString("repeatMode", "once"),
-                            repeatDays = days,
-                            intervalSeconds = o.optInt("intervalSeconds", 0)
-                                .coerceIn(0, MAX_INTERVAL_SECONDS),
-                            cronExpression = o.optString("cronExpression", ""),
-                            action = o.optString("action", "notify"),
-                            toolName = o.optString("toolName", ""),
-                            toolArgs = o.optString("toolArgs", ""),
-                            workflowName = o.optString("workflowName", ""),
-                            appPath = o.optString("appPath", ""),
-                            command = o.optString("command", ""),
-                            notificationTitle = o.optString("notificationTitle", ""),
-                            notificationContent = o.optString("notificationContent", ""),
-                            conditions = conds,
-                            conditionMode = o.optString("conditionMode", "and"),
-                            skipIfNotMet = o.optBoolean("skipIfNotMet", true),
-                            // 缺省 true，兼容旧数据
-                            enabled = o.optBoolean("enabled", true),
-                            description = o.optString("description", ""),
-                            prompt = o.optString("prompt", ""),
-                            sessionId = o.optString("sessionId", "")
-                        )
-                    )
-                } catch (e: Exception) {
-                    skipped++
-                    DesktopLogger.warn("Schedule", "task[$i] 解析失败，已跳过：${e.message}")
-                }
-            }
-            if (skipped > 0) {
-                DesktopLogger.warn("Schedule", "已跳过 $skipped 个异常任务，保留 ${list.size} 个")
-            }
-            list.sortedBy { it.triggerTime }
-        } catch (e: Exception) {
-            DesktopLogger.error(
-                "Schedule",
-                "读取定时任务失败，已备份损坏文件：${e.javaClass.simpleName}: ${e.message}"
-            )
-            FileRecovery.backupCorrupted(file())
-            emptyList()
-        }
-    }
+    fun list(): List<ScheduledTask> =
+        ScheduleStoreCore.load(DesktopPaths.stateDir())
 
     fun add(task: ScheduledTask) {
         val list = list().toMutableList()
@@ -180,7 +68,7 @@ object ScheduleStore {
             saveAll(list)
             null
         } catch (e: Exception) {
-            val msg = "切换任务状态失败（$id）：${e.javaClass.simpleName}: ${e.message}"
+            val msg = "切换任务状态失败（$id）：${e.describe}"
             DesktopLogger.error("Schedule", msg)
             msg
         }
@@ -202,107 +90,21 @@ object ScheduleStore {
         } catch (e: Exception) {
             DesktopLogger.error(
                 "Schedule",
-                "批量更新失败（${updates.size} 更新 / ${deletes.size} 删除）：${e.javaClass.simpleName}: ${e.message}"
+                "批量更新失败（${updates.size} 更新 / ${deletes.size} 删除）：${e.describe}"
             )
         }
     }
 
-    private fun saveAll(list: List<ScheduledTask>) {
-        try {
-            val arr = JSONArray()
-            list.forEach { t ->
-                arr.put(JSONObject().apply {
-                    put("id", t.id)
-                    put("triggerTime", t.triggerTime)
-                    put("repeatMode", t.repeatMode)
-                    put("intervalSeconds", t.intervalSeconds)
-                    put("cronExpression", t.cronExpression)
-                    put("action", t.action)
-                    put("toolName", t.toolName)
-                    put("toolArgs", t.toolArgs)
-                    put("workflowName", t.workflowName)
-                    put("appPath", t.appPath)
-                    put("command", t.command)
-                    put("notificationTitle", t.notificationTitle)
-                    put("notificationContent", t.notificationContent)
-                    put("conditionMode", t.conditionMode)
-                    put("skipIfNotMet", t.skipIfNotMet)
-                    // 序列化 enabled
-                    put("enabled", t.enabled)
-                    put("description", t.description)
-                    put("prompt", t.prompt)
-                    put("sessionId", t.sessionId)
-                    put("repeatDays", JSONArray().apply {
-                        t.repeatDays.forEach { put(it) }
-                    })
-                    put("conditions", JSONArray().apply {
-                        t.conditions.forEach { c ->
-                            put(JSONObject().apply {
-                                put("type", c.type)
-                                put("operator", c.operator)
-                                put("value", c.value)
-                                put("value2", c.value2)
-                            })
-                        }
-                    })
-                })
-            }
-            atomicWrite(file(), arr.toString())
-        } catch (e: Exception) {
-            DesktopLogger.error(
-                "Schedule",
-                "保存定时任务失败（${list.size} 个）：${e.javaClass.simpleName}: ${e.message}"
-            )
-        }
-    }
+    private fun saveAll(list: List<ScheduledTask>) =
+        ScheduleStoreCore.saveAll(DesktopPaths.stateDir(), list)
 
     fun newId(): String = UUID.randomUUID().toString()
 
-    fun calculateNextTrigger(task: ScheduledTask, now: Long = System.currentTimeMillis()): Long? {
-        if (task.repeatMode == "once") return null
+    fun calculateNextTrigger(task: ScheduledTask, now: Long = System.currentTimeMillis()): Long? =
+        ScheduleStoreCore.calculateNextTrigger(task, now)
 
-        if (task.repeatMode == "interval") {
-            if (task.intervalSeconds < MIN_INTERVAL_SECONDS) return null
-            val step = task.intervalSeconds * 1000L
-            var next = task.triggerTime + step
-            while (next <= now) next += step
-            return next
-        }
-
-        if (task.repeatMode == "cron" && task.cronExpression.isNotBlank()) {
-            return nextCronTime(task.cronExpression, now)
-        }
-
-        val cal = Calendar.getInstance().apply { timeInMillis = task.triggerTime }
-
-        return when (task.repeatMode) {
-            "daily" -> {
-                cal.add(Calendar.DAY_OF_YEAR, 1)
-                while (cal.timeInMillis <= now) cal.add(Calendar.DAY_OF_YEAR, 1)
-                cal.timeInMillis
-            }
-            "weekly" -> {
-                if (task.repeatDays.isEmpty()) return null
-                repeat(8) {
-                    cal.add(Calendar.DAY_OF_YEAR, 1)
-                    val dow = cal.get(Calendar.DAY_OF_WEEK) - 1
-                    if (task.repeatDays.contains(dow) && cal.timeInMillis > now) {
-                        return cal.timeInMillis
-                    }
-                }
-                null
-            }
-            else -> null
-        }
-    }
-
-    fun formatInterval(seconds: Int): String = when {
-        seconds <= 0 -> "未设置"
-        seconds < 60 -> "每 $seconds 秒"
-        seconds % 3600 == 0 -> "每 ${seconds / 3600} 小时"
-        seconds % 60 == 0 -> "每 ${seconds / 60} 分钟"
-        else -> "每 $seconds 秒"
-    }
+    fun formatInterval(seconds: Int): String =
+        net.xinkong.furagent.shared.util.ScheduleFormatting.formatInterval(seconds)
 
     /**
      * cron 解析抽到 shared/util/CronParser。
@@ -313,18 +115,8 @@ object ScheduleStore {
 
     // 条件评估（与 Android 端对齐）
 
-    fun evaluateConditions(task: ScheduledTask): ConditionResult {
-        if (task.conditions.isEmpty()) return ConditionResult(true)
-        val results = task.conditions.map { evaluateOne(it) }
-        return if (task.conditionMode == "or") {
-            if (results.any { it.met }) ConditionResult(true)
-            else ConditionResult(false, "所有 OR 条件都不满足")
-        } else {
-            val fail = results.firstOrNull { !it.met }
-            if (fail != null) ConditionResult(false, fail.reason)
-            else ConditionResult(true)
-        }
-    }
+    fun evaluateConditions(task: ScheduledTask): ConditionResult =
+        ScheduleStoreCore.evaluateConditions(task) { evaluateOne(it) }
 
     private fun evaluateOne(cond: TaskCondition): ConditionResult {
         return try {
@@ -347,7 +139,7 @@ object ScheduleStore {
         } catch (e: Exception) {
             DesktopLogger.error(
                 "Schedule",
-                "条件 ${cond.type} 评估异常：${e.javaClass.simpleName}: ${e.message}"
+                "条件 ${cond.type} 评估异常：${e.describe}"
             )
             ConditionResult(false, "条件 ${cond.type} 评估异常：${e.message}")
         }
@@ -412,15 +204,9 @@ object ScheduleStore {
 
     private fun evalProcessRunningUncached(cond: TaskCondition): ConditionResult {
         val keyword = cond.value.trim()
-        val os = System.getProperty("os.name").lowercase(Locale.ROOT)
-        val cmd = if (os.contains("win")) arrayOf("cmd.exe", "/c", "tasklist")
-        else arrayOf("sh", "-c", "ps -A")
-        val output = try {
-            val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
-            val txt = p.inputStream.bufferedReader().use { it.readText() }
-            p.waitFor(5, TimeUnit.SECONDS)
-            txt
-        } catch (_: Exception) { "" }
+        val cmd = if (DesktopPlatform.isWindows) listOf("tasklist") else listOf("ps", "-A")
+        // ProcUtil 先 waitFor 超时强杀再读流，避免大输出或慢进程导致永久阻塞
+        val output = ProcUtil.runCapture(cmd, timeoutSec = 5)?.stdout ?: ""
 
         val found = output.contains(keyword, ignoreCase = true)
         val ok = if (cond.operator == "ne") !found else found
@@ -439,15 +225,10 @@ object ScheduleStore {
 
     private fun evalCommandMatchesUncached(cmd: String, regex: String): ConditionResult {
 
-        val os = System.getProperty("os.name").lowercase(Locale.ROOT)
-        val shell = if (os.contains("win")) arrayOf("cmd.exe", "/c", cmd)
-        else arrayOf("sh", "-c", cmd)
-        val output = try {
-            val p = ProcessBuilder(*shell).redirectErrorStream(true).start()
-            val txt = p.inputStream.bufferedReader().use { it.readText() }
-            p.waitFor(10, TimeUnit.SECONDS)
-            txt
-        } catch (_: Exception) { "" }
+        val shell = if (DesktopPlatform.isWindows) listOf("cmd.exe", "/c", cmd)
+        else listOf("sh", "-c", cmd)
+        // 用户填入 sleep/cat 等不自行退出的命令时，必须先超时强杀再读流
+        val output = ProcUtil.runCapture(shell, timeoutSec = 10)?.stdout ?: ""
 
         val ok = try {
             Regex(regex).containsMatchIn(output)
@@ -460,7 +241,7 @@ object ScheduleStore {
     // 环境读取（与 Android 端对齐）
 
     private fun isWin(): Boolean =
-        System.getProperty("os.name").lowercase(Locale.ROOT).contains("win")
+        DesktopPlatform.isWindows
 
     /**
      * 执行一段 PowerShell 脚本，返回 stdout。
@@ -605,13 +386,16 @@ object ScheduleStore {
 
     private fun isAppInstalled(pkg: String): Boolean {
         if (pkg.isBlank()) return false
-        val os = System.getProperty("os.name").lowercase(Locale.ROOT)
+        // pkg 来自用户填写的条件值，会被拼进脚本与文件路径。
+        // 白名单拒绝引号/分号/路径分隔符，杜绝脚本注入与 .. 穿越。
+        if (!APP_NAME_RE.matches(pkg) || pkg.contains("..")) return false
+        val os = DesktopPlatform.nameLower
         return try {
             when {
                 os.contains("win") -> {
                     val out = runPs(
                         $$"$found = Get-ItemProperty HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* -ErrorAction SilentlyContinue | " +
-                                $$"Where-Object { $_.DisplayName -like '*$$pkg*' -or $_.InstallLocation -like '*$$pkg*' } | " +
+                                $$"Where-Object { $_.DisplayName -like '*${pkg}*' -or $_.InstallLocation -like '*${pkg}*' } | " +
                                 $$"Select-Object -First 1; if ($found) { Write-Output 'YES' } else { Write-Output 'NO' }"
                     )
                     out?.contains("YES") == true
@@ -624,11 +408,14 @@ object ScheduleStore {
                         System.getProperty("user.home") + "/.local/share/applications/$pkg.desktop"
                     )
                     candidates.any { File(it).exists() } || runCatching {
-                        val p = ProcessBuilder("sh", "-c", "which $pkg").redirectErrorStream(true).start()
+                        val p = ProcessBuilder("which", pkg).redirectErrorStream(true).start()
                         p.waitFor(3, TimeUnit.SECONDS) && p.exitValue() == 0
                     }.getOrDefault(false)
                 }
             }
         } catch (_: Exception) { false }
     }
+    /** 应用名白名单：字母数字、空格、点、下划线、连字符、加号、波浪号。 */
+    private val APP_NAME_RE = Regex("^[A-Za-z0-9 ._+~-]+$")
+
 }

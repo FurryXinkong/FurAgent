@@ -1,6 +1,11 @@
 package net.xinkong.furagent.ui.pages
 
+import net.xinkong.furagent.shared.util.describe
+import net.xinkong.furagent.ui.Button
+
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,7 +26,7 @@ import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.skill.*
 import net.xinkong.furagent.system.notifyToast
 import net.xinkong.furagent.ui.*
-import net.xinkong.furagent.ui.theme.AppRadius
+import net.xinkong.furagent.shared.ui.Radius
 
 /**
  * 自定义脚本 —— 整屏页面（安卓端）。
@@ -52,6 +57,7 @@ fun SkillPage(onBack: () -> Unit, embedded: Boolean = false) {
     var configEditing by remember { mutableStateOf<SkillMeta?>(null) }
     var runEditing by remember { mutableStateOf<SkillMeta?>(null) }
     var deleteTarget by remember { mutableStateOf<SkillMeta?>(null) }
+    var docEditing by remember { mutableStateOf<SkillMeta?>(null) }
     // 软超时警告：安卓端 Python 是进程内执行，超时只返回失败，
     // 线程还在后台跑。这里给用户一个持续警告 banner。
     var backgroundWarning by remember { mutableStateOf<String?>(null) }
@@ -93,7 +99,7 @@ fun SkillPage(onBack: () -> Unit, embedded: Boolean = false) {
                         Icon(Icons.Default.Add, contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.create_example"))
                     }
                     IconButton(onClick = { refreshKey++ }) {
-                        Icon(Icons.Default.Refresh, contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.refresh"))
+                        Icon(Icons.Default.Refresh, contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("common.refresh"))
                     }
                 }
             )
@@ -102,7 +108,7 @@ fun SkillPage(onBack: () -> Unit, embedded: Boolean = false) {
             backgroundWarning?.let { warn ->
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
-                    shape = RoundedCornerShape(AppRadius.SM),
+                    shape = RoundedCornerShape(Radius.SM),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Row(
@@ -149,7 +155,7 @@ fun SkillPage(onBack: () -> Unit, embedded: Boolean = false) {
                     subtitle = "脚本放在 App 私有目录 scripts/ 下，一个 .py 一个脚本。\n" +
                             net.xinkong.furagent.shared.i18n.Localization.t("ui.tap_at_top_right_to_create_a_sample_script_or_let_ai_create"),
                     action = {
-                        Button(onClick = {
+                        Button(shape = androidx.compose.foundation.shape.RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius), onClick = {
                             val err = SkillStore.createExample()
                             notifyToast(context, err ?: net.xinkong.furagent.shared.i18n.Localization.t("ui.created_sample_script_example_hello"))
                             refreshKey++
@@ -174,6 +180,7 @@ fun SkillPage(onBack: () -> Unit, embedded: Boolean = false) {
                                     SkillStore.saveConfig(meta.name, updated)
                                 },
                                 onConfig = { configEditing = meta },
+                                onDoc = { docEditing = meta },
                                 onRun = { runEditing = meta },
                                 onDelete = { deleteTarget = meta }
                             )
@@ -214,7 +221,7 @@ fun SkillPage(onBack: () -> Unit, embedded: Boolean = false) {
                                         TextButton(onClick = {
                                             SkillStore.deleteBroken(b.fileName)
                                             refreshKey++
-                                        }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error) }
+                                        }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.delete"), color = MaterialTheme.colorScheme.error) }
                                     }
                                 }
                             }
@@ -223,6 +230,14 @@ fun SkillPage(onBack: () -> Unit, embedded: Boolean = false) {
                 }
             }
         }
+    }
+
+    // 教程弹窗（skill.md）
+    docEditing?.let { meta ->
+        SkillDocDialog(
+            name = meta.name,
+            onDismiss = { docEditing = null }
+        )
     }
 
     // 配置弹窗
@@ -261,7 +276,7 @@ fun SkillPage(onBack: () -> Unit, embedded: Boolean = false) {
                                 ensureActive()
                             }
                             net.xinkong.furagent.shared.tools.ToolResult.fail(
-                                "执行异常：${e.javaClass.simpleName}: ${e.message}"
+                                "执行异常：${e.describe}"
                             )
                         }
                     }
@@ -305,6 +320,7 @@ private fun SkillCard(
     running: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
     onConfig: () -> Unit,
+    onDoc: () -> Unit,
     onRun: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -358,11 +374,12 @@ private fun SkillCard(
             }
 
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = onRun,
-                    enabled = !running,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            // 主操作 + 溢出菜单：避免按钮挤一行导致文字竖排。
+            var actionsOpen by remember { mutableStateOf(false) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = onRun, enabled = !running,
+                    shape = RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius)
                 ) {
                     if (running) {
                         CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
@@ -370,22 +387,71 @@ private fun SkillCard(
                     }
                     Text(if (running) net.xinkong.furagent.shared.i18n.Localization.t("ui.running") else net.xinkong.furagent.shared.i18n.Localization.t("ui.dry_run"), fontSize = 12.sp)
                 }
-                if (meta.configSpec.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = onConfig,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.configure"), fontSize = 12.sp) }
-                }
                 Spacer(Modifier.weight(1f))
-                TextButton(
-                    onClick = onDelete,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                Box {
+                    net.xinkong.furagent.shared.ui.CompactDropdownMenu(
+                        expanded = actionsOpen,
+                        onDismissRequest = { actionsOpen = false }
+                    ) {
+                        net.xinkong.furagent.shared.ui.CompactDropdownMenuItem(
+                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.skill_doc"), fontSize = 12.sp) },
+                            onClick = { actionsOpen = false; onDoc() }
+                        )
+                        if (meta.configSpec.isNotEmpty()) {
+                            net.xinkong.furagent.shared.ui.CompactDropdownMenuItem(
+                                text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.configure"), fontSize = 12.sp) },
+                                onClick = { actionsOpen = false; onConfig() }
+                            )
+                        }
+                        net.xinkong.furagent.shared.ui.CompactDropdownMenuItem(
+                            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.delete"), fontSize = 12.sp, color = MaterialTheme.colorScheme.error) },
+                            onClick = { actionsOpen = false; onDelete() }
+                        )
+                    }
+                    IconButton(onClick = { actionsOpen = true }) {
+                        Icon(Icons.Default.MoreVert, net.xinkong.furagent.shared.i18n.Localization.t("ui.more_options"),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SkillDocDialog(name: String, onDismiss: () -> Unit) {
+    var text by remember { mutableStateOf(net.xinkong.furagent.shared.skill.SkillStore.readDoc(name)) }
+    var editing by remember { mutableStateOf(false) }
+    PocoAlertDialog(
+        onDismiss = onDismiss,
+        title = net.xinkong.furagent.shared.i18n.Localization.t("ui.skill_doc") + " · $name",
+        text = {
+            if (editing) {
+                OutlinedTextField(
+                    text, { text = it },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 320.dp),
+                    label = { Text("skill.md") },
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ControlRadius)
+                )
+            } else {
+                Text(
+                    text.ifBlank { net.xinkong.furagent.shared.i18n.Localization.t("ui.skill_doc_hint") },
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())
+                )
+            }
+        },
+        confirmText = if (editing) net.xinkong.furagent.shared.i18n.Localization.t("common.save") else net.xinkong.furagent.shared.i18n.Localization.t("ui.configure"),
+        onConfirm = {
+            if (editing) {
+                net.xinkong.furagent.shared.skill.SkillStore.saveDoc(name, text)
+                editing = false
+            } else editing = true
+        },
+        dismissText = net.xinkong.furagent.shared.i18n.Localization.t("common.close"),
+        onDismissClick = onDismiss
+    )
 }
 
 @Composable
@@ -544,7 +610,7 @@ private fun SkillRunDialog(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(max = 200.dp)
-                            .clip(RoundedCornerShape(AppRadius.XS))
+                            .clip(RoundedCornerShape(Radius.XS))
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                             .padding(8.dp)
                     ) {

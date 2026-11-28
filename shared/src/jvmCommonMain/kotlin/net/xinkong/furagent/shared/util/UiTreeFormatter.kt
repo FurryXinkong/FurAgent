@@ -22,6 +22,48 @@ package net.xinkong.furagent.shared.util
  */
 object UiTreeFormatter {
 
+    /**
+     * 仅文本：把所有可见节点的 displayText 按树序拍平成行，去掉结构化字段。
+     * 用于"只想知道屏幕上写了什么"（聊天记录、商品列表、价格）——最省 token。
+     */
+    fun toTextOnly(dump: ScreenDump): String {
+        if (dump.isEmpty) return "（当前屏幕无可读 UI 节点）"
+        val lines = mutableListOf<String>()
+        fun walk(node: UiNode) {
+            val txt = node.displayText.trim()
+            if (txt.isNotBlank() && node.visible) lines += txt.replace('\n', ' ')
+            node.children.forEach { walk(it) }
+        }
+        dump.nodes.forEach { walk(it) }
+        return if (lines.isEmpty()) "（当前屏幕无文本节点）" else lines.joinToString("\n")
+    }
+
+    /**
+     * 仅可交互：只列能点/能输入/能选的节点，带 id 与文本，供直接操作。
+     * 等价于网页 view=interactive —— 去掉纯展示节点，保留操作入口。
+     */
+    fun toInteractive(dump: ScreenDump): String {
+        if (dump.isEmpty) return "（当前屏幕无可读 UI 节点）"
+        val lines = mutableListOf<String>()
+        fun walk(node: UiNode) {
+            val actionable = node.clickable || node.longClickable || node.editable ||
+                    node.checkable || node.scrollable || node.focused
+            if (actionable && node.visible && node.enabled) {
+                val caps = buildString {
+                    if (node.clickable) append("click ")
+                    if (node.editable) append("edit ")
+                    if (node.checkable) append("check ")
+                    if (node.scrollable) append("scroll ")
+                }.trim()
+                val txt = node.displayText.trim().ifBlank { node.resourceId.substringAfterLast('/') }
+                lines += "[${node.id}] $txt [$caps]"
+            }
+            node.children.forEach { walk(it) }
+        }
+        dump.nodes.forEach { walk(it) }
+        return if (lines.isEmpty()) "（当前屏幕无可交互节点）" else lines.joinToString("\n")
+    }
+
     fun toText(
         dump: ScreenDump,
         maxChars: Int = 0,

@@ -1,5 +1,12 @@
 package net.xinkong.furagent.desktop.tools
 
+import net.xinkong.furagent.shared.util.intIn
+import net.xinkong.furagent.shared.util.lower
+
+import net.xinkong.furagent.shared.util.str
+import net.xinkong.furagent.shared.util.strOr
+import net.xinkong.furagent.shared.util.describe
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -35,7 +42,7 @@ object DownloadTools {
         ToolDef(
             name = "download_file",
             displayName = "下载文件",
-            description = "从 URL 下载文件到电脑。支持多线程分片加速、断点续传、代理（走梯子）。" +
+            description = "Download a file from a URL to the PC. Supports multi-threaded segmented acceleration, resume, and proxies." +
                     "【线程数】threads 参数由你（AI）按情况判断：小文件（<1MB）用 1；" +
                     "大文件（>10MB）且服务器支持 Range 时可用 4~8；不确定就用 1（最稳）。" +
                     "服务器不支持 Range 时会自动降级为单线程。" +
@@ -43,11 +50,11 @@ object DownloadTools {
                     "不传则自动读环境变量 HTTP_PROXY/HTTPS_PROXY。" +
                     "【保存位置】save_path 可省略，省略时存到 ~/.furagent/downloads/（用 URL 末段命名）。",
             paramsSchema = """{"type":"object","properties":{""" +
-                    """"url":{"type":"string","description":"下载地址"},""" +
-                    """"save_path":{"type":"string","description":"保存路径。可省略，省略时存到 ~/.furagent/downloads/。支持 ~ 和中文别名（桌面/下载/图片）"},""" +
-                    """"threads":{"type":"integer","description":"下载线程数，由 AI 判断。默认 1。大文件可 4~8，服务器不支持 Range 时自动降级为 1"},""" +
-                    """"proxy":{"type":"string","description":"可选代理，如 http://127.0.0.1:7890（走梯子）。不传则读环境变量 HTTP_PROXY/HTTPS_PROXY"},""" +
-                    """"resume":{"type":"boolean","description":"断点续传，默认 false。true 时复用已下载的分片"}""" +
+                    """"url":{"type":"string","description":"Download URL"},""" +
+                    """"save_path":{"type":"string","description":"Save path. Optional; defaults to ~/.furagent/downloads/. Supports ~ and Chinese aliases (Desktop/Downloads/Pictures)"},""" +
+                    """"threads":{"type":"integer","description":"Number of download threads, decided by the AI. Default 1; use 4-8 for large files; auto-degrades to 1 if the server does not support Range"},""" +
+                    """"proxy":{"type":"string","description":"Optional proxy, e.g. http://127.0.0.1:7890. If omitted, reads HTTP_PROXY/HTTPS_PROXY environment variables"},""" +
+                    """"resume":{"type":"boolean","description":"Resume download, default false. true reuses already-downloaded segments"}""" +
                     """},"required":["url"]}"""
         )
     )
@@ -60,15 +67,15 @@ object DownloadTools {
     suspend fun execute(name: String, args: JSONObject, host: ToolHost): ToolResult? {
         if (name !in NAMES) return null
 
-        val url = args.optString("url", "").trim()
+        val url = args.str("url")
         if (url.isBlank()) return ToolResult.fail("download_file 需要 url 参数")
 
-        val savePathRaw = args.optString("save_path", "").trim()
+        val savePathRaw = args.str("save_path")
         val savePath = resolveSavePath(savePathRaw, url, host)
             ?: return ToolResult.fail("无法解析保存路径：$savePathRaw")
 
-        val threads = args.optInt("threads", 1).coerceIn(1, 32)
-        val proxy = args.optString("proxy", "").trim().ifBlank { null }
+        val threads = args.intIn("threads", 1, 1, 32)
+        val proxy = args.str("proxy").ifBlank { null }
         val resume = args.optBoolean("resume", false)
 
         val target = File(savePath)
@@ -130,7 +137,7 @@ object DownloadTools {
                     append("已下载：$savePath（${formatFileSize(result.bytes)}）")
                     if (result.threadsUsed > 1) append("，${result.threadsUsed} 线程")
                     else if (threads > 1) append("，单线程（服务器不支持 Range 或文件过小）")
-                    if (proxy != null) append("，经代理 ${net.xinkong.furagent.shared.util.DownloadEngine.redactProxy(proxy)}")
+                    if (proxy != null) append("，经代理 ${DownloadEngine.redactProxy(proxy)}")
                 }
                 ToolResult.ok(note)
             } catch (e: Exception) {
@@ -139,9 +146,9 @@ object DownloadTools {
                 }
                 DesktopLogger.error(
                     "DownloadTools",
-                    "下载失败（$url -> $savePath）：${e.javaClass.simpleName}: ${e.message}"
+                    "下载失败（$url -> $savePath）：${e.describe}"
                 )
-                ToolResult.fail("下载失败：${e.javaClass.simpleName}: ${e.message}")
+                ToolResult.fail("下载失败：${e.describe}")
             }
         }
     }

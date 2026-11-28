@@ -24,7 +24,7 @@ object ConfigTools {
         ToolDef(
             name = "config_sync",
             displayName = "配置同步",
-            description = "在手机与电脑之间搬运记忆 / 工作日记 / 知识库资料 / 自定义脚本 / MCP 配置。" +
+            description = "Transfer memories / work diaries / knowledge base materials / custom scripts / MCP config between phone and PC." +
                     "op=export 把本机配置打成一个 JSON 包（path 可省略，默认存到 exports/ 下）；" +
                     "op=preview 查看某个配置包内容；" +
                     "op=import 导入（path 必填；默认只做预览，确认无误后必须再传 confirm=true 才真正写入，merge=true 按 id 与时间戳合并、永不覆盖较新数据，改动前自动备份）。" +
@@ -33,14 +33,10 @@ object ConfigTools {
                     "【双端同步流程】A 端 op=export 得到文件路径 → 用 phone_send_file / pc send_file / 文件传输把该 JSON 发到 B 端 → B 端先 op=discover 找到它，再 op=preview，最后 op=import(confirm=true)。" +
                     "sections 可限定只导出 memory/diary/kb/mcp/scripts 中的几类。" +
                     "注意：配置包可能含 MCP 服务器 headers / token 等凭据，是明文文件，只在你自己的两台设备间传输，不要外发。",
-            paramsSchema = """{"type":"object","properties":{"op":{"type":"string","enum":["export","preview","import","list","discover","history"]},"path":{"type":"string","description":"配置包路径；export 时可省略"},"confirm":{"type":"boolean","description":"import 时真正写盘必须为 true"},"merge":{"type":"boolean","description":"默认 true，按 id/时间戳合并；false 表示只补本地缺失文件"},"sections":{"type":"array","items":{"type":"string"},"description":"可选，限定导出类别：memory/diary/kb/mcp/scripts"}},"required":["op"]}"""
+            paramsSchema = """{"type":"object","properties":{"op":{"type":"string","enum":["export","preview","import","list","discover","history"]},"path":{"type":"string","description":"Config bundle path; optional for export"},"confirm":{"type":"boolean","description":"Must be true for import to actually write to disk"},"merge":{"type":"boolean","description":"Defaults to true, merge by id/timestamp; false only fills locally missing files"},"sections":{"type":"array","items":{"type":"string"},"description":"Optional, restrict export categories: memory/diary/kb/mcp/scripts"}},"required":["op"]}"""
         )
     )
 
-    val NAMES: Set<String> = TOOLS.map { it.name }.toSet()
-
-    fun displayName(name: String): String =
-        TOOLS.firstOrNull { it.name == name }?.displayName ?: name
 
     private fun defaultOut(paths: ConfigBundle.Paths): File =
         File(paths.exportsDir, "furagent-bundle-${System.currentTimeMillis()}.json")
@@ -55,7 +51,10 @@ object ConfigTools {
     /** 双端统一执行入口。device 只用于写进包里的来源标记。 */
     fun execute(name: String, args: JSONObject, paths: ConfigBundle.Paths, device: String): ToolResult? {
         if (name != "config_sync") return null
-        val op = args.optString("op", "").trim().lowercase().ifBlank { "list" }
+        // op 是 schema 的 required 字段：漏传时明确报错，不要静默当 list 执行，
+        // 否则 AI 以为自己在导出/导入，实际只列了目录还以为成功。
+        val op = args.optString("op", "").trim().lowercase()
+        if (op.isBlank()) return ToolResult.fail("config_sync 需要 op 参数（export/preview/import/list）")
         return try {
             when (op) {
                 "export" -> {

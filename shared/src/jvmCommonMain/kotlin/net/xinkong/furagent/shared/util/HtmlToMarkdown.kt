@@ -169,8 +169,7 @@ object HtmlToMarkdown {
     }
 
     private fun renderElement(el: Element, sb: StringBuilder, depth: Int) {
-        val tag = el.tagName().lowercase()
-        when (tag) {
+        when (val tag = el.tagName().lowercase()) {
             "h1", "h2", "h3", "h4", "h5", "h6" -> {
                 val level = tag[1].digitToInt()
                 val text = inlineText(el)

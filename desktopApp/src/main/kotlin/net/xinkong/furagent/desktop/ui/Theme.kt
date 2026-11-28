@@ -1,4 +1,7 @@
 package net.xinkong.furagent.desktop.ui
+import net.xinkong.furagent.shared.ui.DesktopDarkPalette
+import net.xinkong.furagent.shared.ui.DesktopLightPalette
+import net.xinkong.furagent.shared.ui.DesktopPalette
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -8,129 +11,17 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import net.xinkong.furagent.desktop.ui.theme.Radius
+import net.xinkong.furagent.shared.ui.LocalFurDark
+import net.xinkong.furagent.shared.ui.LocalReducedMotion
+import net.xinkong.furagent.shared.ui.Radius
 import net.xinkong.furagent.shared.ui.rememberMiSansFontFamily
 
-data class FurColors(
-    val bg: Color,
-    val bgGradientTop: Color,
-    val bgGradientBottom: Color,
-
-    val sidebarBg: Color,
-    val sidebarItemHover: Color,
-    val sidebarItemActive: Color,
-
-    val card: Color,
-    val cardHover: Color,
-    val cardStrong: Color,
-
-    val border: Color,
-    val borderSubtle: Color,
-
-    val textPrimary: Color,
-    val textSecondary: Color,
-    val textMuted: Color,
-
-    val accent: Color,
-    val accentHover: Color,
-    val accentSoft: Color,
-    val onAccent: Color,
-
-    val tool: Color,
-    val result: Color,
-    val error: Color,
-    val warning: Color,
-
-    val shadow: Color,
-    val isDark: Boolean
-)
-
-// 浅色（亮白 + 冷灰）
-val FurLightColors = FurColors(
-    bg = Color(0xFFFAFAFA),
-    bgGradientTop = Color(0xFFFFFFFF),
-    bgGradientBottom = Color(0xFFF2F3F5),
-
-    // 半透明侧边栏：透出背景渐变
-    sidebarBg = Color(0xE8F5F6F7),
-    sidebarItemHover = Color(0xFFEAEBEE),
-    sidebarItemActive = Color(0xFFEBEDFE),
-
-    card = Color(0xFFFFFFFF),
-    cardHover = Color(0xFFF7F8FA),
-    cardStrong = Color(0xFFEDEFF2),
-
-    border = Color(0xFFE4E6EA),
-    borderSubtle = Color(0xFFEDEFF2),
-
-    textPrimary = Color(0xFF1A1D21),
-    textSecondary = Color(0xFF6B7280),
-    textMuted = Color(0xFF9CA3AF),
-
-    // 改 主题色从纯蓝换成蓝紫，与流体渐变（#4A9EFF -> #A78BFA）同一色系
-    accent = Color(0xFF6E7CFA),
-    accentHover = Color(0xFF5866E8),
-    accentSoft = Color(0x146E7CFA),
-    onAccent = Color.White,
-
-    tool = Color(0xFFF59E0B),
-    // 改 和 Android 端对齐
-    result = Color(0xFF34C759),
-    error = Color(0xFFEF4444),
-    warning = Color(0xFFF59E0B),
-
-    shadow = Color(0x14000000),
-    isDark = false
-)
-
-// 深色（中性灰，参考 Codex / VS Code Dark）
-val FurDarkColors = FurColors(
-    bg = Color(0xFF0A0A0C),
-    bgGradientTop = Color(0xFF1F2125),
-    bgGradientBottom = Color(0xFF16181C),
-
-    // 半透明侧边栏：透出背景渐变
-    sidebarBg = Color(0xE0202225),
-    sidebarItemHover = Color(0xFF2A2D31),
-    sidebarItemActive = Color(0xFF2E3050),
-
-    card = Color(0xFF242629),
-    cardHover = Color(0xFF2C2F33),
-    cardStrong = Color(0xFF33363B),
-
-    border = Color(0xFF383B40),
-    // 改 原来 #2C2F33 和 CardHover 一样，看不出分隔
-    borderSubtle = Color(0xFF33363B),
-
-    textPrimary = Color(0xFFE6E7E9),
-    textSecondary = Color(0xFF9BA1A8),
-    textMuted = Color(0xFF6B7076),
-
-    // 改 主题色从纯蓝换成蓝紫（提亮版），与流体渐变深色版同色系
-    accent = Color(0xFF8B93FF),
-    accentHover = Color(0xFFA2A9FF),
-    accentSoft = Color(0x288B93FF),
-    onAccent = Color(0xFF0F1216),
-
-    // 改 原来 #F5A524 偏橙，改成和 Android 端一致的琥珀色
-    tool = Color(0xFFF59E0B),
-    // 改 原来 #4ADE80 太亮，改成 iOS 系统绿，和 Android 端对齐
-    result = Color(0xFF34C759),
-    // 与安卓端 DarkError(#FF453A) 对齐；浅色模式仍用 LightError(#FF3B30)
-    error = Color(0xFFFF453A),
-    // 改 和 tool 保持一致
-    warning = Color(0xFFF59E0B),
-
-    shadow = Color(0x99000000),
-    isDark = true
-)
-
-val LocalFurColors = staticCompositionLocalOf { FurDarkColors }
+val LocalFurColors = staticCompositionLocalOf { DesktopDarkPalette }
 
 @Composable
-fun furColors(): FurColors = LocalFurColors.current
+fun furColors(): DesktopPalette = LocalFurColors.current
 
-private fun materialLight(c: FurColors) = lightColorScheme(
+private fun materialLight(c: DesktopPalette) = lightColorScheme(
     primary = c.accent,
     onPrimary = c.onAccent,
     primaryContainer = c.accentSoft,
@@ -147,17 +38,18 @@ private fun materialLight(c: FurColors) = lightColorScheme(
     onError = Color.White,
     errorContainer = c.error.copy(alpha = 0.12f),
     onErrorContainer = Color(0xFF7F1D1D),
-    surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFFAFAFC),
-    surfaceContainer = Color(0xFFF3F3F5),
-    surfaceContainerHigh = Color(0xFFEDEDEF),
-    surfaceContainerHighest = Color(0xFFE7E7EA),
-    surfaceBright = Color(0xFFFFFFFF),
-    surfaceDim = Color(0xFFDDDDDF),
+    // 容器色阶从 palette 派生（对齐 materialDark 的做法），避免固定浅灰与 furColors() 派生不同源。
+    surfaceContainerLowest = c.card,
+    surfaceContainerLow = c.card,
+    surfaceContainer = c.cardHover,
+    surfaceContainerHigh = c.cardHover,
+    surfaceContainerHighest = c.cardStrong,
+    surfaceBright = c.card,
+    surfaceDim = c.bg,
     scrim = Color.Black
 )
 
-private fun materialDark(c: FurColors) = darkColorScheme(
+private fun materialDark(c: DesktopPalette) = darkColorScheme(
     primary = c.accent,
     onPrimary = c.onAccent,
     primaryContainer = c.accentSoft,
@@ -171,16 +63,17 @@ private fun materialDark(c: FurColors) = darkColorScheme(
     outline = c.border,
     outlineVariant = c.borderSubtle,
     error = c.error,
-    onError = Color.White,
-    errorContainer = c.error.copy(alpha = 0.28f),
+    onError = Color(0xFF1A1A1C),
+    errorContainer = c.error.copy(alpha = 0.20f),
     onErrorContainer = Color(0xFFFFB4AB),
-    surfaceContainerLowest = Color(0xFF0A0A0C),
-    surfaceContainerLow = Color(0xFF151517),
-    surfaceContainer = Color(0xFF1C1C1E),
-    surfaceContainerHigh = Color(0xFF26262A),
-    surfaceContainerHighest = Color(0xFF303034),
-    surfaceBright = Color(0xFF38383C),
-    surfaceDim = Color(0xFF0A0A0C),
+    // 容器色阶从 palette 派生，和卡片/背景同色系；固定硬编码会和卡片色错位显脏。
+    surfaceContainerLowest = c.bg,
+    surfaceContainerLow = c.card,
+    surfaceContainer = c.card,
+    surfaceContainerHigh = c.cardHover,
+    surfaceContainerHighest = c.cardStrong,
+    surfaceBright = c.cardStrong,
+    surfaceDim = c.bg,
     scrim = Color.Black
 )
 
@@ -230,9 +123,15 @@ fun FurAgentTheme(
         "light" -> false
         else -> systemDark
     }
-    val colors = if (darkTheme) FurDarkColors else FurLightColors
+    val colors = if (darkTheme) DesktopDarkPalette else DesktopLightPalette
     val m3 = if (darkTheme) materialDark(colors) else materialLight(colors)
-    CompositionLocalProvider(LocalFurColors provides colors) {
+    // 减弱动效：桌面无系统 API，读 JVM property（-Dfuragent.reduceMotion=true）供测试/无障碍工具切换。
+    val reduceMotion = remember { System.getProperty("furagent.reduceMotion") == "true" }
+    CompositionLocalProvider(
+        LocalFurColors provides colors,
+        LocalFurDark provides darkTheme,
+        LocalReducedMotion provides reduceMotion
+    ) {
         MaterialTheme(
             colorScheme = m3,
             shapes = AppShapes,

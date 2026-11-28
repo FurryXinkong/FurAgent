@@ -9,6 +9,7 @@ import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.hazeBlur
+import net.xinkong.furagent.shared.ui.GlassRecipe
 
 /**
  * 桌面端真·毛玻璃（Haze 2）。
@@ -26,8 +27,8 @@ val LocalHazeState = staticCompositionLocalOf<HazeState?> { null }
 @Composable
 fun rememberCardBlurStyle(): HazeBlurStyle = remember {
     HazeBlurStyle {
-        blurRadius(14.dp)
-        noiseFactor(0.05f)
+        blurRadius(GlassRecipe.CARD_BLUR_DP.dp)
+        noiseFactor(GlassRecipe.CARD_NOISE)
     }
 }
 

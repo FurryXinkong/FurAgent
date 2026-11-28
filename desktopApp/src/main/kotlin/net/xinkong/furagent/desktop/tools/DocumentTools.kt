@@ -5,6 +5,8 @@ import kotlinx.coroutines.withContext
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.shared.tools.ToolHost
 import net.xinkong.furagent.shared.tools.ToolResult
+import net.xinkong.furagent.shared.util.describe
+import net.xinkong.furagent.shared.util.str
 import org.apache.poi.sl.usermodel.PictureData
 import org.apache.poi.ss.usermodel.BorderStyle
 import org.apache.poi.ss.usermodel.FillPatternType
@@ -55,7 +57,7 @@ object DocumentTools {
         ToolDef(
             name = "document",
             displayName = "文档生成",
-            description = "生成、读取、编辑 Word/Excel/PPT 文档（纯本地，无需 Office/Python）。\n" +
+            description = "Generate, read, and edit Word/Excel/PPT documents (fully local, no Office/Python needed).\n" +
                     "【生成】op=create_docx / create_xlsx / create_pptx\n" +
                     "【读取】op=read_docx / read_xlsx / read_pptx —— 返回结构化 JSON（带段落索引、样式、表格坐标），" +
                     "用于先看懂文档再精确编辑。\n" +
@@ -69,17 +71,17 @@ object DocumentTools {
                     "生成后返回文件路径。",
             paramsSchema = """{"type":"object","properties":{""" +
                     """"op":{"type":"string","enum":["create_docx","create_xlsx","create_pptx","read_docx","read_xlsx","read_pptx","edit_docx","edit_xlsx"]},""" +
-                    """"path":{"type":"string","description":"输出/读取/编辑的文件路径，支持 ~ 和中文别名（桌面/文档/下载）"},""" +
-                    """"title":{"type":"string","description":"文档标题（可选，会作为首行大标题）"},""" +
-                    """"theme":{"type":"string","description":"全局风格预设：business/colorful/minimal/dark/green/orange"},""" +
-                    """"style":{"type":"object","description":"精细样式（Word/PPT 用），字段见工具说明"},""" +
-                    """"footer":{"type":"string","description":"页脚文本（PPT 用）"},""" +
-                    """"header":{"type":"string","description":"页眉文本（Word 用）"},""" +
-                    """"pageNumber":{"type":"boolean","description":"是否显示页码（PPT/Word 用）"},""" +
-                    """"content":{"type":"array","description":"内容块数组（docx/pptx 用）。Word 块：title/heading/text/bullets/table/image/pagebreak/toc/quote/code/checkbox/columns/watermark/footnote/hr。PPT 块：title/heading/text/bullets/table/image/pagebreak/shape/kpi/divider/chart/notes/layout","items":{"type":"object"}},""" +
-                    """"sheets":{"type":"array","description":"工作表数组（xlsx 用）。每项：{name, headers, rows, theme?, style?, columns?, highlights?, merges?, formulas?, conditional?, validation?, chart?, headerRows?, groups?, comments?, links?, sparklines?, print?}","items":{"type":"object"}},""" +
-                    """"edits":{"type":"array","description":"编辑操作数组（edit_docx/edit_xlsx 用）。docx 每项：{paragraph?, find?, replace?, set?, insertAfter?, delete?}；xlsx 每项：{sheet?, row?, col?, value?, style?, insertRow?, deleteRow?, insertCol?, deleteCol?}","items":{"type":"object"}},""" +
-                    """"structured":{"type":"boolean","description":"read_* 时是否返回结构化 JSON（默认 true）"}""" +
+                    """"path":{"type":"string","description":"File path for output/read/edit; supports ~ and Chinese aliases (Desktop/Documents/Downloads)"},""" +
+                    """"title":{"type":"string","description":"Document title (optional; used as the first-line heading)"},""" +
+                    """"theme":{"type":"string","description":"Global style preset: business/colorful/minimal/dark/green/orange"},""" +
+                    """"style":{"type":"object","description":"Fine-grained styling (Word/PPT); see the tool description for fields"},""" +
+                    """"footer":{"type":"string","description":"Footer text (for PPT)"},""" +
+                    """"header":{"type":"string","description":"Header text (for Word)"},""" +
+                    """"pageNumber":{"type":"boolean","description":"Whether to show page numbers (for PPT/Word)"},""" +
+                    """"content":{"type":"array","description":"Array of content blocks (for docx/pptx). Each block MUST have a lowercase `type` field. Word blocks: title/heading/text/bullets/table/image/pagebreak/toc/quote/code/checkbox/columns/watermark/footnote/hr. PPT blocks: title/heading/text/bullets/table/image/pagebreak/shape/kpi/divider/chart/notes/layout. Required fields per type: table needs `rows`; bullets/kpi need `items`; chart needs `categories` and `series`; text/heading/title need `text`. Unknown types are skipped and reported.","items":{"type":"object","required":["type"],"properties":{"type":{"type":"string","enum":["title","heading","text","bullets","table","image","pagebreak","shape","kpi","divider","chart","notes","layout","toc","quote","code","checkbox","columns","watermark","footnote","hr"]},"text":{"type":"string"},"items":{"type":"array"},"rows":{"type":"array"},"categories":{"type":"array"},"series":{"type":"array"}}}},""" +
+                    """"sheets":{"type":"array","description":"Array of worksheets (for xlsx). Each item: {name, headers, rows, theme?, style?, columns?, highlights?, merges?, formulas?, conditional?, validation?, chart?, headerRows?, groups?, comments?, links?, sparklines?, print?}","items":{"type":"object"}},""" +
+                    """"edits":{"type":"array","description":"Array of edit operations (for edit_docx/edit_xlsx). docx item: {paragraph?, find?, replace?, set?, insertAfter?, delete?}; xlsx item: {sheet?, row?, col?, value?, style?, insertRow?, deleteRow?, insertCol?, deleteCol?}","items":{"type":"object"}},""" +
+                    """"structured":{"type":"boolean","description":"Whether read_* returns structured JSON (default true)"}""" +
                     """},"required":["op","path"]}"""
         )
     )
@@ -94,13 +96,21 @@ object DocumentTools {
      */
     suspend fun execute(name: String, args: JSONObject, host: ToolHost): ToolResult? {
         if (name !in NAMES) return null
-        val op = args.optString("op", "").trim()
+        val op = args.str("op")
         if (op.isBlank()) return ToolResult.fail("document 需要 op 参数")
 
-        val pathRaw = args.optString("path", "").trim()
+        val pathRaw = args.str("path")
         if (pathRaw.isBlank()) return ToolResult.fail("document 需要 path 参数")
         val path = host.resolvePath(pathRaw)
             ?: return ToolResult.fail("无法解析路径：$pathRaw")
+
+        // 诊断入口：0 产出到底是无 content 到达、键名不对、还是块没被消费，
+        // 从这一行日志就能分清。只记键名和块数，不记正文，避免刷屏。
+        val contentLenForLog = args.optJSONArray("content")?.length() ?: -1
+        DesktopLogger.info(
+            TAG,
+            "execute op=$op path=$path argsKeys=${args.keys().asSequence().toList()} contentBlocks=$contentLenForLog"
+        )
 
         return withContext(Dispatchers.IO) {
             try {
@@ -116,8 +126,8 @@ object DocumentTools {
                     else -> ToolResult.fail("未知 op：$op")
                 }
             } catch (e: Exception) {
-                DesktopLogger.error(TAG, "执行失败：${e.javaClass.simpleName}: ${e.message}")
-                ToolResult.fail("执行失败：${e.javaClass.simpleName}: ${e.message}")
+                DesktopLogger.error(TAG, "执行失败：${e.describe}")
+                ToolResult.fail("执行失败：${e.describe}")
             }
         }
     }
@@ -130,7 +140,7 @@ object DocumentTools {
             val cfg = DocxStyleConfig.from(args)
             applyDocxPageSetup(doc, cfg)
 
-            val title = args.optString("title", "").trim()
+            val title = args.str("title")
             if (title.isNotBlank()) {
                 val p = doc.createParagraph()
                 p.alignment = ParagraphAlignment.CENTER
@@ -142,10 +152,18 @@ object DocumentTools {
                 if (cfg.titleColor != null) setRunColor(r, cfg.titleColor)
             }
 
-            val content = args.optJSONArray("content") ?: JSONArray()
+            val contentArray = args.optJSONArray("content")
+            val content = contentArray ?: JSONArray()
+            DesktopLogger.info(TAG, "createDocx titleBlank=${title.isBlank()} contentBlocks=${content.length()} contentIsArray=${contentArray != null}")
+            var consumedBlocks = 0
             for (i in 0 until content.length()) {
-                val block = content.optJSONObject(i) ?: continue
-                when (block.optString("type", "text")) {
+                val block = content.optJSONObject(i)
+                if (block == null) {
+                    DesktopLogger.warn(TAG, "createDocx 块 $i 不是对象，已跳过")
+                    continue
+                }
+                val blockType = block.optString("type", "text")
+                when (blockType) {
                     "title" -> addDocxTitle(doc, block, cfg)
                     "heading" -> addDocxHeading(doc, block, cfg)
                     "text" -> addDocxText(doc, block, cfg)
@@ -163,12 +181,23 @@ object DocumentTools {
                     "watermark" -> addDocxWatermark(doc, block)
                     "footnote" -> addDocxFootnote(doc, block, cfg)
                     "hr" -> addDocxHr(doc, block)
+                    else -> {
+                        DesktopLogger.warn(TAG, "createDocx 未知块 type=$blockType keys=${block.keys().asSequence().toList()}，已跳过")
+                        continue
+                    }
                 }
+                consumedBlocks++
             }
 
+            // 0 产出必须失败：空模板当成功交付比直接报错危险得多。
+            if (title.isBlank() && consumedBlocks == 0) {
+                return ToolResult.fail("没有写入任何内容：content 块数=0 且 title 为空，请检查 content 是否为数组、块 type 是否正确")
+            }
+            DesktopLogger.info(TAG, "createDocx 完成：titleBlank=${title.isBlank()} consumedBlocks=$consumedBlocks")
+
             // 页眉页脚
-            val headerText = args.optString("header", "").trim()
-            val footerText = args.optString("footer", "").trim()
+            val headerText = args.str("header")
+            val footerText = args.str("footer")
             val pageNumber = args.optBoolean("pageNumber", false)
             if (headerText.isNotBlank() || footerText.isNotBlank() || pageNumber) {
                 applyDocxHeaderFooter(doc, headerText, footerText, pageNumber, cfg)
@@ -826,10 +855,10 @@ object DocumentTools {
         val ppt = XMLSlideShow()
         try {
             val pageSize = ppt.pageSize
-            val title = args.optString("title", "").trim()
+            val title = args.str("title")
             val cfg = PptxStyleConfig.from(args)
             val pageNumber = args.optBoolean("pageNumber", false)
-            val footerText = args.optString("footer", "").trim()
+            val footerText = args.str("footer")
 
             // 首页：标题页
             if (title.isNotBlank()) {
@@ -846,13 +875,23 @@ object DocumentTools {
                 if (cfg.titleColor != null) run.setFontColor(cfg.titleColor)
             }
 
-            val content = args.optJSONArray("content") ?: JSONArray()
+            val contentArray = args.optJSONArray("content")
+            val content = contentArray ?: JSONArray()
+            DesktopLogger.info(
+                TAG,
+                "createPptx titleBlank=${title.isBlank()} contentBlocks=${content.length()} contentIsArray=${contentArray != null}"
+            )
             val canvas = SlideCanvas(ppt, pageSize, cfg)
 
             for (i in 0 until content.length()) {
-                val block = content.optJSONObject(i) ?: continue
+                val block = content.optJSONObject(i)
+                if (block == null) {
+                    DesktopLogger.warn(TAG, "createPptx 块 $i 不是对象，已跳过")
+                    continue
+                }
                 renderPptxBlock(canvas, block, cfg, host)
             }
+            DesktopLogger.info(TAG, "createPptx 块渲染完成：slides=${ppt.slides.size}")
 
             // 兜底：删掉完全没有形状的空白页（例如渲染异常或旧数据留下的空页）。
             // 放在加页码/页脚之前，否则页码文本框会让空页看起来「非空」。
@@ -892,8 +931,17 @@ object DocumentTools {
                 }
             }
 
+            // 0 产出必须失败：POI 的 XMLSlideShow 初始就是 0 页，
+            // 若 title 为空且所有块都跳过，写出的就是没有任何 slide 的空模板。
+            if (ppt.slides.size == 0) {
+                return ToolResult.fail(
+                    "没有生成任何幻灯片：content 块数=${content.length()}，title 为空=${title.isBlank()}。" +
+                        "请确认 content 是数组、块 type 为 title/heading/text/table/kpi/chart 等，且 title 非空。"
+                )
+            }
             File(path).parentFile?.mkdirs()
             FileOutputStream(path).use { ppt.write(it) }
+            DesktopLogger.info(TAG, "createPptx 完成：path=$path slides=${ppt.slides.size}")
             return ToolResult.ok("已生成 PPT：$path（共 ${ppt.slides.size} 页）")
         } finally {
             try { ppt.close() } catch (_: Exception) { }
@@ -1198,7 +1246,7 @@ object DocumentTools {
                         val lc = it.optString("labelColor", "666666")
                         parseColor(lc)?.let { c -> r2.setFontColor(c) }
                     } catch (e: Exception) {
-                        DesktopLogger.error(TAG, "PPT KPI 卡片失败：${e.javaClass.simpleName}: ${e.message}")
+                        DesktopLogger.error(TAG, "PPT KPI 卡片失败：${e.describe}")
                     }
                 }
                 canvas.y += cardH + 20
@@ -1271,7 +1319,7 @@ object DocumentTools {
                     )
                     s.addChart(chart, chartRect)
                 } catch (e: Exception) {
-                    DesktopLogger.error(TAG, "PPT 图表生成失败：${e.javaClass.simpleName}: ${e.message}")
+                    DesktopLogger.error(TAG, "PPT 图表生成失败：${e.describe}")
                 }
                 canvas.y += h + 10
             }
@@ -1296,7 +1344,7 @@ object DocumentTools {
                             DesktopLogger.warn(TAG, "PPT 备注：未找到 BODY 占位符")
                         }
                     } catch (e: Exception) {
-                        DesktopLogger.error(TAG, "PPT 备注写入失败：${e.javaClass.simpleName}: ${e.message}")
+                        DesktopLogger.error(TAG, "PPT 备注写入失败：${e.describe}")
                     }
                 }
             }
@@ -1306,6 +1354,10 @@ object DocumentTools {
                 val ratio = block.optDouble("ratio", 0.5)
                 if (side.equals("full", true)) canvas.resetArea() else canvas.setArea(side, ratio)
             }
+            else -> DesktopLogger.warn(
+                TAG,
+                "未知 PPT 块 type=${block.optString("type", "text")} keys=${block.keys().asSequence().toList()}，已跳过"
+            )
         }
     }
 
@@ -2280,7 +2332,7 @@ object DocumentTools {
                     titleSize = int("titleSize", 22),
                     titleColor = style?.optString("titleColor", "")?.ifBlank { null },
                     headingColor = style?.optString("headingColor", "")?.ifBlank { null },
-                    theme = args.optString("theme", "").trim().lowercase(),
+                    theme = args.str("theme").lowercase(),
                     marginTop = dbl("marginTop", 2.54),
                     marginBottom = dbl("marginBottom", 2.54),
                     marginLeft = dbl("marginLeft", 3.18),
@@ -2300,7 +2352,7 @@ object DocumentTools {
     ) {
         companion object {
             fun from(args: JSONObject): PptxStyleConfig {
-                val theme = args.optString("theme", "").trim().lowercase()
+                val theme = args.str("theme").lowercase()
                 val style = args.optJSONObject("style")
 
                 val preset = when (theme) {

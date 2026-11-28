@@ -1,11 +1,13 @@
 package net.xinkong.furagent.desktop.ui
 
+import net.xinkong.furagent.shared.util.describe
+
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import net.xinkong.furagent.desktop.data.SkillConfig
-import net.xinkong.furagent.desktop.data.SkillMeta
+import net.xinkong.furagent.shared.skill.SkillConfig
+import net.xinkong.furagent.shared.skill.SkillMeta
 import net.xinkong.furagent.desktop.data.SkillStore
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.desktop.tools.PythonTools
@@ -86,7 +88,7 @@ object SkillRunBus {
                 if (e is CancellationException) {
                     ensureActive()
                 }
-                DesktopLogger.error("Skill", "手动执行 ${meta.name} 异常：${e.javaClass.simpleName}: ${e.message}")
+                DesktopLogger.error("Skill", "手动执行 ${meta.name} 异常：${e.describe}")
                 withContext(Dispatchers.Main) { ToastBus.error("执行异常：${e.message}") }
             } finally {
                 _running.value = null
@@ -226,7 +228,9 @@ object SkillRunBus {
         scope.launch {
             val ok = try {
                 if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
-                    Desktop.getDesktop().open(File(path))
+                    withContext(Dispatchers.IO) {
+                        Desktop.getDesktop().open(File(path))
+                    }
                     true
                 } else false
             } catch (e: Exception) {

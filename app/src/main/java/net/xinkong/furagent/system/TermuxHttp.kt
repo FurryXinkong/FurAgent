@@ -9,6 +9,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.ceil
 
 /**
  * Termux 本地 HTTP 通道。
@@ -396,11 +397,13 @@ if __name__ == "__main__":
     private suspend fun execRequest(context: Context, payload: String, timeoutMs: Long): Exec {
         // 服务端按秒计时，向上取整并多给 2 秒，避免「服务端刚好超时、客户端先断」的竞态。
         val body = JSONObject(payload).apply {
-            put("timeout", (timeoutMs / 1000.0).let { Math.ceil(it) } + 2.0)
+            put("timeout", (timeoutMs / 1000.0).let { ceil(it) } + 2.0)
         }.toString()
 
         return try {
-            val conn = (URL("$BASE/exec").openConnection() as HttpURLConnection).apply {
+            val conn = (withContext(Dispatchers.IO) {
+                URL("$BASE/exec").openConnection()
+            } as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
                 connectTimeout = 3_000
@@ -417,7 +420,7 @@ if __name__ == "__main__":
                     ?.bufferedReader()?.use { it.readText() } ?: ""
                 if (code == 403) {
                     return Exec(
-                        -1, "", "",
+                        -2, "", "",
                         "本地 HTTP 服务端拒绝了请求（token 不匹配）。服务端可能是旧配置启动的，" +
                                 "重新执行一次「启动服务端」命令即可。"
                     )

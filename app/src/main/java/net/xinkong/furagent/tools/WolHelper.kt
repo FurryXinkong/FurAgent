@@ -1,5 +1,7 @@
 package net.xinkong.furagent.tools
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -89,7 +91,7 @@ object WolHelper {
                     } catch (e: Exception) {
                         AgentLogger.log(
                             "BRIDGE",
-                            "WOL 绑定 WiFi 失败（继续用默认路由）：${e.javaClass.simpleName}: ${e.message}"
+                            "WOL 绑定 WiFi 失败（继续用默认路由）：${e.describe}"
                         )
                     }
                 }
@@ -114,7 +116,7 @@ object WolHelper {
                                     AgentLogger.log("BRIDGE", "WOL 发送：$bcast:$p")
                                 }
                             } catch (e: Exception) {
-                                lastError = "${e.javaClass.simpleName}: ${e.message}"
+                                lastError = "${e.describe}"
                                 AgentLogger.log(
                                     "BRIDGE",
                                     "WOL 发送失败 $bcast:$p - $lastError"
@@ -132,7 +134,7 @@ object WolHelper {
         } catch (e: Exception) {
             AgentLogger.log(
                 "BRIDGE",
-                "WOL socket 创建失败：${e.javaClass.simpleName}: ${e.message}"
+                "WOL socket 创建失败：${e.describe}"
             )
             return@withContext "发送失败：${e.message}"
         }

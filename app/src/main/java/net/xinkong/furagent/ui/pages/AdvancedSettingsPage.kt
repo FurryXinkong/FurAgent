@@ -1,5 +1,18 @@
 package net.xinkong.furagent.ui.pages
 
+import net.xinkong.furagent.shared.ui.FurSectionTitle
+
+import net.xinkong.furagent.shared.ui.FurDivider
+
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.data.appPrefs
+import net.xinkong.furagent.ui.ConfirmDeleteDialog
+import net.xinkong.furagent.ui.PocoPageScaffold
+import net.xinkong.furagent.ui.Button
+import net.xinkong.furagent.ui.OutlinedButton
+import net.xinkong.furagent.shared.data.Workflow
+
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,7 +35,7 @@ import net.xinkong.furagent.system.NotificationHelper
 import net.xinkong.furagent.system.notifyToast
 import net.xinkong.furagent.tools.ToolRegistry
 import net.xinkong.furagent.ui.*
-import net.xinkong.furagent.ui.theme.AppRadius
+import net.xinkong.furagent.shared.ui.Radius
 
 /**
  * 高级设置 —— 整屏页面。
@@ -42,7 +55,7 @@ fun AdvancedSettingsPage(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("FurAgentPrefs", Context.MODE_PRIVATE) }
+    val prefs = remember { context.appPrefs() }
     val scope = rememberCoroutineScope()
     var local by remember { mutableStateOf(settings) }
     var showPromptAdvanced by remember { mutableStateOf(false) }
@@ -123,28 +136,19 @@ fun AdvancedSettingsPage(
     }
 
     pendingDeleteWorkflow?.let { w ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteWorkflow = null },
-            properties = androidx.compose.ui.window.DialogProperties(
-                dismissOnClickOutside = false, dismissOnBackPress = false
-            ),
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_workflow")) },
-            text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_p_cannot_be_undone_p1", w.name)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    WorkflowStore.delete(context, w.id)
-                    wfRefreshKey++
-                    pendingDeleteWorkflow = null
-                }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error) }
+        ConfirmDeleteDialog(
+            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_workflow"),
+            message = net.xinkong.furagent.shared.i18n.Localization.t("ui.delete_p_cannot_be_undone_p1", w.name),
+            onConfirm = {
+                WorkflowStore.delete(context, w.id)
+                wfRefreshKey++
+                pendingDeleteWorkflow = null
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteWorkflow = null }) { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.cancel")) }
-            }
+            onDismiss = { pendingDeleteWorkflow = null }
         )
     }
 
-    Scaffold(
+    PocoPageScaffold(
         topBar = {
             PocoPageTopBar(
                 title = net.xinkong.furagent.shared.i18n.Localization.t("ui.advanced_settings"),
@@ -153,7 +157,7 @@ fun AdvancedSettingsPage(
                 actions = {
                     TextButton(onClick = { flushAndBack() }) {
                         Text(
-                            net.xinkong.furagent.shared.i18n.Localization.t("ui.done"),
+                            net.xinkong.furagent.shared.i18n.Localization.t("common.done"),
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -161,8 +165,6 @@ fun AdvancedSettingsPage(
                 }
             )
         },
-        containerColor = glassPageBg(),
-        contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { padding ->
         Box(
             Modifier
@@ -184,7 +186,7 @@ fun AdvancedSettingsPage(
                 // 去重 安全确认开关已统一到「设置 → 安全确认」，
                 // 这里不再重复一份（之前两处都有，用户看到两个“安全确认”很困惑，
                 // 且这里缺 requireConfirmPython，两边不一致）。
-                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("nav.memory")) }
+                item { FurSectionTitle(net.xinkong.furagent.shared.i18n.Localization.t("nav.memory")) }
                 item {
                     PocoCard {
                         PocoSwitchRow(
@@ -196,7 +198,7 @@ fun AdvancedSettingsPage(
                 item { Spacer(Modifier.height(8.dp)) }
 
                 // ============ 权限 ============
-                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.permissions")) }
+                item { FurSectionTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.permissions")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp)) {
@@ -208,7 +210,7 @@ fun AdvancedSettingsPage(
                             Spacer(Modifier.height(12.dp))
                             Button(
                                 onClick = onOpenPermissions,
-                                shape = RoundedCornerShape(AppRadius.SM),
+                                shape = RoundedCornerShape(Radius.SM),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.open_permission_settings"))
@@ -222,7 +224,7 @@ fun AdvancedSettingsPage(
                 // Shizuku / Termux 属于「可选但决定上限」的依赖：没有它们 FurAgent
                 // 也能跑，但拿不到 shell 与完整 Linux 环境。这里只做入口，
                 // 具体渠道与合规声明放独立页面，避免高级设置越堆越长。
-                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.enhancements")) }
+                item { FurSectionTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.enhancements")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp)) {
@@ -235,7 +237,7 @@ fun AdvancedSettingsPage(
                             Spacer(Modifier.height(12.dp))
                             Button(
                                 onClick = onOpenEnhancements,
-                                shape = RoundedCornerShape(AppRadius.SM),
+                                shape = RoundedCornerShape(Radius.SM),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.manage_enhancements"))
@@ -245,7 +247,7 @@ fun AdvancedSettingsPage(
                 }
                 item { Spacer(Modifier.height(8.dp)) }
 
-                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.additional_user_instructions")) }
+                item { FurSectionTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.additional_user_instructions")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp).animateContentSize()) {
@@ -265,8 +267,8 @@ fun AdvancedSettingsPage(
                             }
                             AnimatedVisibility(
                                 visible = showPromptAdvanced,
-                                enter = expandVertically(tween(240)) + fadeIn(tween(200)),
-                                exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
+                                enter = expandVertically(furSpec(Motion.EXPAND_MS)) + fadeIn(furSpec(Motion.NORMAL_MS)),
+                                exit = shrinkVertically(furSpec(Motion.NORMAL_MS)) + fadeOut(furSpec(Motion.QUICK_MS))
                             ) {
                                 PocoTextField(
                                     local.customSystemPrompt,
@@ -280,7 +282,7 @@ fun AdvancedSettingsPage(
                 item { Spacer(Modifier.height(8.dp)) }
 
                 // ============ 工具 ============
-                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.tools")) }
+                item { FurSectionTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.tools")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp)) {
@@ -302,8 +304,8 @@ fun AdvancedSettingsPage(
                 item {
                     AnimatedVisibility(
                         visible = showToolsAdvanced,
-                        enter = expandVertically(tween(240)) + fadeIn(tween(200)),
-                        exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
+                        enter = expandVertically(furSpec(Motion.EXPAND_MS)) + fadeIn(furSpec(Motion.NORMAL_MS)),
+                        exit = shrinkVertically(furSpec(Motion.NORMAL_MS)) + fadeOut(furSpec(Motion.QUICK_MS))
                     ) {
                         PocoCard {
                             val toolList = ToolRegistry.allToolNames()
@@ -311,7 +313,7 @@ fun AdvancedSettingsPage(
                                 toolList.forEachIndexed { index, (toolName, displayName) ->
                                     PocoSwitchRow(
                                         title = displayName,
-                                        subtitle = toolName,
+                                        subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_enable_hint"),
                                         checked = toolName !in local.disabledTools
                                     ) { enabled ->
                                         val newDisabled = if (enabled) {
@@ -321,7 +323,7 @@ fun AdvancedSettingsPage(
                                         }
                                         quickSave(local.copy(disabledTools = newDisabled))
                                     }
-                                    if (index != toolList.lastIndex) PocoDivider(startIndent = 16.dp)
+                                    if (index != toolList.lastIndex) FurDivider(startIndent = 16.dp)
                                 }
                             }
                         }
@@ -330,7 +332,7 @@ fun AdvancedSettingsPage(
                 item { Spacer(Modifier.height(8.dp)) }
 
                 // ============ 环境变量 ============
-                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.environment_variables")) }
+                item { FurSectionTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.environment_variables")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp)) {
@@ -342,7 +344,7 @@ fun AdvancedSettingsPage(
                             Spacer(Modifier.height(12.dp))
                             Button(
                                 onClick = onOpenEnvStore,
-                                shape = RoundedCornerShape(AppRadius.SM),
+                                shape = RoundedCornerShape(Radius.SM),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.open_environment_variable_manager"))
@@ -353,7 +355,7 @@ fun AdvancedSettingsPage(
                 item { Spacer(Modifier.height(8.dp)) }
 
                 // ============ 工具通知白名单 ============
-                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_notification_whitelist")) }
+                item { FurSectionTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_notification_whitelist")) }
                 item {
                     PocoCard {
                         Column(modifier = Modifier.padding(16.dp).animateContentSize()) {
@@ -371,15 +373,15 @@ fun AdvancedSettingsPage(
                             }
                             AnimatedVisibility(
                                 visible = showNotifyToolsAdvanced,
-                                enter = expandVertically(tween(240)) + fadeIn(tween(200)),
-                                exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
+                                enter = expandVertically(furSpec(Motion.EXPAND_MS)) + fadeIn(furSpec(Motion.NORMAL_MS)),
+                                exit = shrinkVertically(furSpec(Motion.NORMAL_MS)) + fadeOut(furSpec(Motion.QUICK_MS))
                             ) {
                                 Column {
                                     val tools = ToolRegistry.allToolNames()
                                     tools.forEachIndexed { idx, (toolName, displayName) ->
                                         PocoSwitchRow(
                                             title = displayName,
-                                            subtitle = toolName,
+                                            subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.tool_enable_hint"),
                                             checked = toolName in local.notifyTools
                                         ) { enabled ->
                                             val newSet = if (enabled) {
@@ -389,7 +391,7 @@ fun AdvancedSettingsPage(
                                             }
                                             quickSave(local.copy(notifyTools = newSet))
                                         }
-                                        if (idx != tools.lastIndex) PocoDivider(startIndent = 16.dp)
+                                        if (idx != tools.lastIndex) FurDivider(startIndent = 16.dp)
                                     }
                                 }
                             }
@@ -399,7 +401,7 @@ fun AdvancedSettingsPage(
                 item { Spacer(Modifier.height(8.dp)) }
 
                 // ============ 工作流 ============
-                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.workflow")) }
+                item { FurSectionTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.workflow")) }
                 item {
                     PocoCard {
                         Column(
@@ -452,7 +454,7 @@ fun AdvancedSettingsPage(
                                         TextButton(onClick = {
                                             pendingDeleteWorkflow = w
                                         }) {
-                                            Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), color = MaterialTheme.colorScheme.error)
+                                            Text(net.xinkong.furagent.shared.i18n.Localization.t("common.delete"), color = MaterialTheme.colorScheme.error)
                                         }
                                     }
                                 }
@@ -462,7 +464,7 @@ fun AdvancedSettingsPage(
                                     editingWorkflow = null
                                     showWorkflowEditor = true
                                 },
-                                shape = RoundedCornerShape(AppRadius.SM),
+                                shape = RoundedCornerShape(Radius.SM),
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add_workflow")) }
                         }
@@ -471,7 +473,7 @@ fun AdvancedSettingsPage(
                 item { Spacer(Modifier.height(8.dp)) }
 
                 // ============ 备份与恢复 ============
-                item { PocoGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.backup_restore")) }
+                item { FurSectionTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.backup_restore")) }
                 item {
                     PocoCard {
                         Column(
@@ -489,7 +491,7 @@ fun AdvancedSettingsPage(
                                         notifyToast(context, net.xinkong.furagent.shared.i18n.Localization.t("ui.export_failed_no_storage_permission_or_path_not_writable"))
                                     }
                                 },
-                                shape = RoundedCornerShape(AppRadius.SM),
+                                shape = RoundedCornerShape(Radius.SM),
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.export_all_config_conversations")) }
 
@@ -498,7 +500,7 @@ fun AdvancedSettingsPage(
                                 // 常返回 application/octet-stream 或 text/plain，
                                 // 旧的 MIME 过滤会让备份文件根本选不到 / 读不出。
                                 onClick = { importLauncher.launch("*/*") },
-                                shape = RoundedCornerShape(AppRadius.SM),
+                                shape = RoundedCornerShape(Radius.SM),
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.import_config_json")) }
 

@@ -1,5 +1,7 @@
 package net.xinkong.furagent.service
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.app.*
 import android.content.Context
 import android.content.Intent
@@ -61,7 +63,7 @@ class AgentService : Service() {
             startForeground(NOTIFICATION_ID, buildNotification("AI 正在启动..."))
             foregroundStarted = true
         } catch (e: Exception) {
-            AgentLogger.log("ERR", "startForeground 失败：${e.javaClass.simpleName}: ${e.message}")
+            AgentLogger.log("ERR", "startForeground 失败：${e.describe}")
         }
 
         serviceScope.launch {
@@ -101,7 +103,7 @@ class AgentService : Service() {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "SYS",
-                    "stopForeground 失败（可忽略）：${e.javaClass.simpleName}: ${e.message}"
+                    "stopForeground 失败（可忽略）：${e.describe}"
                 )
             }
         }
@@ -142,7 +144,7 @@ class AgentService : Service() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "释放 WakeLock 失败：${e.javaClass.simpleName}: ${e.message}"
+                "释放 WakeLock 失败：${e.describe}"
             )
         }
         wakeLock = null
@@ -167,7 +169,7 @@ class AgentService : Service() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "创建 AgentService 通知渠道失败：${e.javaClass.simpleName}: ${e.message}"
+                "创建 AgentService 通知渠道失败：${e.describe}"
             )
         }
     }
@@ -198,7 +200,7 @@ class AgentService : Service() {
         } catch (e: Exception) {
             AgentLogger.log(
                 "ERR",
-                "更新任务通知失败：${e.javaClass.simpleName}: ${e.message}"
+                "更新任务通知失败：${e.describe}"
             )
         }
     }

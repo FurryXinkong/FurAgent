@@ -5,11 +5,8 @@
 package net.xinkong.furagent.desktop.ui
 
 import androidx.compose.animation.*
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,7 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -36,14 +33,13 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import net.xinkong.furagent.desktop.data.DesktopMessage
 import net.xinkong.furagent.desktop.system.DesktopSpeechHelper
-import net.xinkong.furagent.desktop.ui.theme.Radius
-import net.xinkong.furagent.desktop.ui.theme.Shadow
 import net.xinkong.furagent.shared.ThinkingLevel
+import net.xinkong.furagent.shared.data.ChatMessage
 import net.xinkong.furagent.shared.icons.Icons
-import net.xinkong.furagent.shared.ui.TaskProgressBanner
+import net.xinkong.furagent.shared.ui.*
 import net.xinkong.furagent.shared.util.*
+import java.io.File
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -78,7 +74,7 @@ internal fun needsCollapse(content: String): Boolean =
 @Composable
 fun ChatPage(
     sessionId: String?,
-    messages: List<DesktopMessage>,
+    messages: List<ChatMessage>,
     streamingText: String,
     thinking: String,
     reasoning: String,
@@ -96,6 +92,9 @@ fun ChatPage(
     onSelectProfile: (String) -> Unit = {},
     scrollToMessageId: String? = null,
     onScrollToMessageHandled: () -> Unit = {},
+    samplingTemperature: Double = 0.1,
+    samplingPresence: Double = 0.0,
+    samplingFrequency: Double = 0.0,
     onInputChange: (String) -> Unit,
     onSend: (List<PendingAttachment>) -> Unit,
     onStop: () -> Unit,
@@ -105,16 +104,42 @@ fun ChatPage(
     pendingUserMessages: List<String> = emptyList(),
     onOpenSettings: () -> Unit,
     onOpenHistory: () -> Unit = {},
-    onCopyMessage: (DesktopMessage) -> Unit = {},
-    onRegenerateMessage: (DesktopMessage) -> Unit = {},
-    onEditAndRegenerate: (DesktopMessage) -> Unit = {},
-    onReExecuteTool: (DesktopMessage) -> Unit = {},
-    onDeleteMessage: (DesktopMessage) -> Unit = {},
-    onRetryError: (() -> Unit)? = null
+    onCopyMessage: (ChatMessage) -> Unit = {},
+    onRegenerateMessage: (ChatMessage) -> Unit = {},
+    onEditAndRegenerate: (ChatMessage) -> Unit = {},
+    /** 就地编辑：正在编辑的消息 id / 取消 / 保存（草稿由消息项自己持有）。 */
+    editingMessageId: String? = null,
+    onCancelEdit: () -> Unit = {},
+    onSaveEdit: (ChatMessage, String) -> Unit = { _, _ -> },
+    onReExecuteTool: (ChatMessage) -> Unit = {},
+    onContinueMessage: (ChatMessage) -> Unit = {},
+    onDeleteMessage: (ChatMessage) -> Unit = {},
+    onRetryError: (() -> Unit)? = null,
+    /** AI 结构化问答：内联在对话流末尾，替代全屏模态弹窗。 */
+    askHeader: String? = null,
+    askQuestion: String? = null,
+    askOptions: List<String> = emptyList(),
+    onAskAnswer: (String) -> Unit = {},
+    onAskSkip: (() -> Unit)? = null
 ) {
     var attachments by remember { mutableStateOf<List<PendingAttachment>>(emptyList()) }
     var bottomReservedPx by remember { mutableIntStateOf(140) }
     var viewingImage by remember { mutableStateOf<String?>(null) }
+    var previewPaths by remember { mutableStateOf<List<String>>(emptyList()) }
+    var activePreview by remember { mutableStateOf<String?>(null) }
+    var previewWidth by remember { mutableFloatStateOf(520f) }
+
+    /** 文本类文件在右侧预览区打开；其他类型仍交系统默认程序。 */
+    fun openFromChat(path: String) {
+        if (!File(path).exists()) return
+        if (shouldOpenWithTextViewer(path)) {
+            if (path !in previewPaths) previewPaths = previewPaths + path
+            activePreview = path
+        } else {
+            openLocalFile(path)
+        }
+    }
+
     // 子代理只读 子会话（sub_ 开头）是 AI 派发的任务上下文，用户只能看不能发
     val isSubSession = sessionId?.startsWith("sub_") == true
 
@@ -125,7 +150,8 @@ fun ChatPage(
         onDispose { ChatFocusTracker.chatPageVisible = false }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Row(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().weight(1f)) {
         NoNativeTextMenu {
         ChatMessageList(
             sessionId = sessionId,
@@ -143,13 +169,26 @@ fun ChatPage(
             onCopyMessage = onCopyMessage,
             onRegenerateMessage = onRegenerateMessage,
             onEditAndRegenerate = onEditAndRegenerate,
+            editingMessageId = editingMessageId,
+            onCancelEdit = onCancelEdit,
+            onSaveEdit = onSaveEdit,
             onReExecuteTool = onReExecuteTool,
+            onContinueMessage = onContinueMessage,
             onDeleteMessage = onDeleteMessage,
             onImageClick = { viewingImage = it },
             bottomReservedPx = bottomReservedPx,
             scrollToMessageId = scrollToMessageId,
             onScrollToMessageHandled = onScrollToMessageHandled,
+            samplingTemperature = samplingTemperature,
+            samplingPresence = samplingPresence,
+            samplingFrequency = samplingFrequency,
             onRetryError = onRetryError,
+            askHeader = askHeader,
+            askQuestion = askQuestion,
+            askOptions = askOptions,
+            onAskAnswer = onAskAnswer,
+            onAskSkip = onAskSkip,
+            onOpenFile = { path -> openFromChat(path) },
             modifier = Modifier.fillMaxSize()
         )
         }
@@ -233,21 +272,78 @@ fun ChatPage(
                                 onSelectProfile = onSelectProfile
                             )
                         }
-                        // TokenStatusBar 已移除：输入框工具行的 ContextUsageChip 显示的是
-                        // 准确用量，这里再放一条预估开销（0 轮 · ~0 tok）纯属重复且误导。
+                        // 本会话 token 总计：服务端真实 usage 优先；网关不返回 usage 时
+                        // 用本地估算兜底并带 ≈ 标记。与输入框工具行的「本轮预算」不是一回事：
+                        // 这里显示整段会话累计，换成估算也不会和预算重复。
+                        val tokenTrace by net.xinkong.furagent.shared.ContextTraceStore.state.collectAsState()
+                        val estimatedTokens = remember(messages) {
+                            net.xinkong.furagent.shared.util.SessionAnalytics.costStats(messages).totalTokens
+                        }
+                        val sessionTokens = if (tokenTrace.apiCallCount > 0)
+                            tokenTrace.cumulativePromptTokens + tokenTrace.cumulativeCompletionTokens
+                        else estimatedTokens
+                        val tokenText = net.xinkong.furagent.shared.formatTokenCount(
+                            sessionTokens.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                        )
+                        net.xinkong.furagent.shared.ui.SessionStatusBar(
+                            text = net.xinkong.furagent.shared.i18n.Localization.t(
+                                "ui.session_token_total", tokenText
+                            ) + if (tokenTrace.apiCallCount > 0) "" else " ≈",
+                            color = TextMuted(),
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
                     }
                 }
             }
         }
 
+        SpeechProgressOverlay(speechState)
+    }
+
+    FurPaneTransition(visible = previewPaths.isNotEmpty()) {
+        Spacer(
+            Modifier
+                .fillMaxHeight()
+                .width(5.dp)
+                .background(BorderColor())
+                .pointerInput(Unit) {
+                    detectDragGestures { change, drag ->
+                        change.consume()
+                        previewWidth = (previewWidth - drag.x / density).coerceIn(320f, 900f)
+                    }
+                }
+        )
+        FilePreviewPane(
+            paths = previewPaths,
+            activePath = activePreview,
+            onSelect = { activePreview = it },
+            onCloseTab = { path ->
+                previewPaths = previewPaths - path
+                if (activePreview == path) activePreview = previewPaths.lastOrNull()
+            },
+            modifier = Modifier.width(previewWidth.dp)
+        )
+    }
+    }
+
+    viewingImage?.let { path ->
+        ImageViewerDialog(path = path, onDismiss = { viewingImage = null })
+    }
+}
+
+// 朗读浮层单独封装：ChatPage 外层是 Row，直接调 AnimatedVisibility 会撞 RowScope 重载。
+
+@Composable
+private fun SpeechProgressOverlay(state: DesktopSpeechHelper.State) {
+    Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(
-            visible = speechState.speaking || speechState.error != null,
-            enter = fadeIn(tween(180)) + slideInVertically(
-                animationSpec = tween(240, easing = FastOutSlowInEasing),
+            visible = state.speaking || state.error != null,
+            enter = fadeIn(furSpec(Motion.NORMAL_MS)) + slideInVertically(
+                animationSpec = furSpec(Motion.EXPAND_MS),
                 initialOffsetY = { -it }
             ),
-            exit = fadeOut(tween(140)) + slideOutVertically(
-                animationSpec = tween(200, easing = FastOutSlowInEasing),
+            exit = fadeOut(furSpec(Motion.QUICK_MS)) + slideOutVertically(
+                animationSpec = furSpec(Motion.NORMAL_MS),
                 targetOffsetY = { -it }
             ),
             modifier = Modifier
@@ -256,15 +352,11 @@ fun ChatPage(
                 .padding(horizontal = 32.dp, vertical = 8.dp)
         ) {
             SpeechProgressBar(
-                state = speechState,
+                state = state,
                 onStop = { DesktopSpeechHelper.stop() },
                 onClearError = { DesktopSpeechHelper.clearError() }
             )
         }
-    }
-
-    viewingImage?.let { path ->
-        ImageViewerDialog(path = path, onDismiss = { viewingImage = null })
     }
 }
 
@@ -337,7 +429,7 @@ private fun SpeechProgressBar(
                         ) {
                             Icon(
                                 Icons.Default.Close,
-                                contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.close"),
+                                contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("common.close"),
                                 tint = TextSecondary(),
                                 modifier = Modifier.size(16.dp)
                             )
@@ -399,7 +491,7 @@ private fun SpeechProgressBar(
 @Composable
 private fun ChatMessageList(
     sessionId: String?,
-    messages: List<DesktopMessage>,
+    messages: List<ChatMessage>,
     streamingText: String,
     thinking: String,
     reasoning: String,
@@ -413,16 +505,30 @@ private fun ChatMessageList(
     onOpenHistory: () -> Unit = {},
     /** 空态快捷引导点击：把建议文案填入输入框（不直接发送）。 */
     onPromptFill: (String) -> Unit = {},
-    onCopyMessage: (DesktopMessage) -> Unit,
-    onRegenerateMessage: (DesktopMessage) -> Unit,
-    onEditAndRegenerate: (DesktopMessage) -> Unit,
-    onReExecuteTool: (DesktopMessage) -> Unit,
-    onDeleteMessage: (DesktopMessage) -> Unit,
+    onCopyMessage: (ChatMessage) -> Unit,
+    onRegenerateMessage: (ChatMessage) -> Unit,
+    onEditAndRegenerate: (ChatMessage) -> Unit,
+    editingMessageId: String? = null,
+    onCancelEdit: () -> Unit = {},
+    onSaveEdit: (ChatMessage, String) -> Unit = { _, _ -> },
+    onReExecuteTool: (ChatMessage) -> Unit,
+    onContinueMessage: (ChatMessage) -> Unit = {},
+    onDeleteMessage: (ChatMessage) -> Unit,
     onImageClick: (String) -> Unit,
+    /** 点击修改文件卡里的路径：文本进右侧预览，其他交系统程序。 */
+    onOpenFile: (String) -> Unit = { openLocalFile(it) },
     bottomReservedPx: Int,
     scrollToMessageId: String?,
     onScrollToMessageHandled: () -> Unit,
+    samplingTemperature: Double = 0.1,
+    samplingPresence: Double = 0.0,
+    samplingFrequency: Double = 0.0,
     onRetryError: (() -> Unit)? = null,
+    askHeader: String? = null,
+    askQuestion: String? = null,
+    askOptions: List<String> = emptyList(),
+    onAskAnswer: (String) -> Unit = {},
+    onAskSkip: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     key(sessionId) {
@@ -433,6 +539,9 @@ private fun ChatMessageList(
         val bottomPadding = with(density) { (bottomReservedPx + 16).toDp() }
 
         val chatItems = remember(messages) { buildChatItems(messages) }
+        // 压缩进度：复用「本轮执行异常已中断」同款灰色小胶囊，
+        // 手动 / 自动压缩全程显示，结束即消失。
+        val compacting by net.xinkong.furagent.shared.ContextUsageStore.compacting.collectAsState()
         // 任务完成结果卡的数据源（remember 必须在 Composable 上下文，不能放 LazyListScope）
         val modifiedFiles = remember(messages) {
             // 体验 只统计「本次对话」这一轮（最后一条 user 消息之后）改过的文件，
@@ -449,7 +558,8 @@ private fun ChatMessageList(
         val totalCount = chatItems.size +
                 (if (thinking.isNotEmpty() && streamingText.isEmpty()) 1 else 0) +
                 (if (streamingText.isNotEmpty()) 1 else 0) +
-                pendingUserMessages.size
+                pendingUserMessages.size +
+                (if (askHeader != null && askQuestion != null && askOptions.size >= 2) 1 else 0)
 
         suspend fun jumpToBottom() {
             if (totalCount <= 0) return
@@ -492,20 +602,18 @@ private fun ChatMessageList(
         // 用 userScrolledUp 标志替代 canScrollForward 判断。
         // canScrollForward 在新内容刚加入时因布局未稳定而返回错误值，导致滚动永远不触发。
         var userScrolledUp by remember { mutableStateOf(false) }
-        var programmaticScroll by remember { mutableStateOf(false) }
 
         // 检测用户主动上滑：滚动进行中且还能往下滚 → 用户上滑了
+        // 程序自动滚动标志：普通变量即可（两个 collect 在同一作用域的协程里读写，
+        // 不需要触发重组）。它让下面的手势检测忽略"程序自己滚到底"，
+        // 否则自动滚动会把 canScrollForward 置 false、误把用户的上滑锁解除。
+        var autoScrolling = false
         LaunchedEffect(listState) {
             snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
                 .collect { (scrolling, canForward) ->
-                    if (programmaticScroll) return@collect
-                    if (scrolling && canForward) {
-                        // 正在滚动且还能往下滚 → 用户主动上滑，锁定不自动滚
-                        userScrolledUp = true
-                    } else if (!canForward) {
-                        // 已经到底 → 解锁
-                        userScrolledUp = false
-                    }
+                    if (!scrolling || autoScrolling) return@collect
+                    if (canForward) userScrolledUp = true   // 用户手势上滑 → 锁定
+                    else userScrolledUp = false              // 用户手势滚到底 → 解锁
                 }
         }
 
@@ -522,8 +630,7 @@ private fun ChatMessageList(
                 // 旧逻辑只看 last?.role == "user"，导致 AI 流式输出时完全不跟随。
                 val shouldFollow = !userScrolledUp || last?.role == "user"
                 if (scrollToMessageId == null && shouldFollow) {
-                    programmaticScroll = true
-                    try { jumpToBottom() } finally { programmaticScroll = false }
+                    jumpToBottom()
                 }
             } else {
                 lastItemCount = chatItems.size
@@ -532,19 +639,21 @@ private fun ChatMessageList(
 
         // 流式/思考内容变化时自动滚动（snapshotFlow 替代 LaunchedEffect 频繁 key 重启）
         LaunchedEffect(Unit) {
-            snapshotFlow { totalCount to streamingText.length }
-                .collect { (count, _) ->
+            // 只在 item 数变化时跟随到底，不再逐 token 强制滚动。
+            // 逐 token 的 scrollToItem+scrollBy 会持续覆盖用户手势 = 滚动卡死；
+            // 流式文字变长但 item 数不变时 LazyColumn 会自然延展，无需跳底。
+            snapshotFlow { totalCount }
+                .collect { count ->
                     val last = messages.lastOrNull()
                     val shouldFollow = !userScrolledUp || last?.role == "user"
                     if (shouldFollow && count > 0) {
-                        programmaticScroll = true
+                        autoScrolling = true
                         try {
                             listState.scrollToItem(count - 1)
-                            listState.scrollBy(100_000f)
                         } catch (_: Exception) {
                             currentCoroutineContext().ensureActive()
                         } finally {
-                            programmaticScroll = false
+                            autoScrolling = false
                         }
                     }
                 }
@@ -556,7 +665,10 @@ private fun ChatMessageList(
                 ChatTopBar(
                     modifier = Modifier.fillMaxWidth(),
                     sessionId = sessionId,
-                    onOpenHistory = onOpenHistory
+                    onOpenHistory = onOpenHistory,
+                    temperature = samplingTemperature,
+                    presencePenalty = samplingPresence,
+                    frequencyPenalty = samplingFrequency
                 )
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                 LazyColumn(
@@ -589,7 +701,7 @@ private fun ChatMessageList(
                 if (hasTeam) {
                     item(key = "team_members") {
                         val teamSubs = remember(messages) {
-                            net.xinkong.furagent.shared.util.SubSessionInfo.collectFromTexts(
+                            SubSessionInfo.collectFromTexts(
                                 messages.filter { it.type == "tool_result" }.map { it.content }
                             )
                         }
@@ -598,20 +710,49 @@ private fun ChatMessageList(
                             val agent = progress.agents.firstOrNull { it.id == sub.id }
                             val lastResult = progress.results[sub.id]
                             val running = progress.running && agent != null
+                            val currentPhase = agent?.phase.orEmpty()
+                            val currentSnippet = agent?.snippet.orEmpty()
+                            val finalText = (lastResult?.summary ?: sub.summary).take(200)
+                            // 步骤列表：运行中显示「当前阶段 + 最新动作」，完成后显示最终结果。
+                            // 这些文本来自子会话实时进度（SubSessionProgress），无需额外 IO。
+                            val steps = buildList {
+                                if (agent != null && agent.steps > 0) {
+                                    add(net.xinkong.furagent.shared.ui.MemberStep(
+                                        title = "已执行 ${agent.steps} 步",
+                                        done = !running
+                                    ))
+                                }
+                                if (currentPhase.isNotBlank()) {
+                                    add(net.xinkong.furagent.shared.ui.MemberStep(
+                                        title = currentPhase,
+                                        done = false,
+                                        detail = currentSnippet.take(120)
+                                    ))
+                                }
+                                if (!running && finalText.isNotBlank()) {
+                                    add(net.xinkong.furagent.shared.ui.MemberStep(
+                                        title = net.xinkong.furagent.shared.i18n.Localization.t("team.done"),
+                                        done = true,
+                                        detail = finalText
+                                    ))
+                                }
+                            }
                             net.xinkong.furagent.shared.ui.TeamMember(
                                 id = sub.id,
                                 name = sub.title,
                                 detail = if (running) {
-                                    (agent.snippet.ifBlank { agent.phase })
+                                    (currentSnippet.ifBlank { currentPhase })
                                 } else {
-                                    (lastResult?.summary ?: sub.summary).take(60)
+                                    finalText.take(60)
                                 },
                                 status = when {
                                     running -> net.xinkong.furagent.shared.ui.MemberStatus.RUNNING
                                     lastResult?.status == "failed" ->
                                         net.xinkong.furagent.shared.ui.MemberStatus.FAILED
                                     else -> net.xinkong.furagent.shared.ui.MemberStatus.DONE
-                                }
+                                },
+                                steps = steps,
+                                fullDetail = if (running) currentSnippet else finalText
                             )
                         }
                         net.xinkong.furagent.shared.ui.TeamMembersCard(
@@ -631,8 +772,8 @@ private fun ChatMessageList(
                     // 工具调用触发滚动才回来。历史条目一律默认可见。
                     Box(
                         Modifier.animateItem(
-                            fadeInSpec = tween(220, easing = FastOutSlowInEasing),
-                            placementSpec = tween(260, easing = FastOutSlowInEasing),
+                            fadeInSpec = furSpec(Motion.NORMAL_MS),
+                            placementSpec = furSpec(Motion.SLOW_MS),
                             fadeOutSpec = null
                         )
                     ) {
@@ -648,7 +789,11 @@ private fun ChatMessageList(
                                         onCopy = onCopyMessage,
                                         onRegenerate = onRegenerateMessage,
                                         onEditAndRegenerate = onEditAndRegenerate,
+                                        editing = editingMessageId == item.msg.id,
+                                        onCancelEdit = onCancelEdit,
+                                        onSaveEdit = onSaveEdit,
                                         onReExecute = onReExecuteTool,
+                                        onContinue = onContinueMessage,
                                         onDelete = onDeleteMessage,
                                         onImageClick = onImageClick
                                     )
@@ -687,7 +832,7 @@ private fun ChatMessageList(
                 // 任务完成结果卡：本次会话编辑过的文件（功能强制常开）
                 if (streamingText.isEmpty() && modifiedFiles.isNotEmpty()) {
                     item(key = "modified_files_result") {
-                        ModifiedFilesCard(modifiedFiles)
+                        ModifiedFilesCard(modifiedFiles, onOpenFile = onOpenFile)
                     }
                 }
 
@@ -712,15 +857,30 @@ private fun ChatMessageList(
                             // 全限定顶层版：外层新增 Column 后，裸调会误解析为 ColumnScope 成员扩展
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = true,
-                                enter = fadeIn(tween(180)) +
+                                enter = fadeIn(furSpec(Motion.NORMAL_MS)) +
                                         slideInVertically(
-                                            animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                            animationSpec = furSpec(Motion.NORMAL_MS),
                                             initialOffsetY = { it / 4 }
                                         ),
-                                exit = fadeOut(tween(140))
+                                exit = fadeOut(furSpec(Motion.QUICK_MS))
                             ) {
                                 ThinkingBubble(thinking)
                             }
+                        }
+                    }
+                }
+
+                // 压缩中：灰色系统胶囊，和异常提示同款，不占 AI 气泡、不改聊天记录。
+                if (compacting) {
+                    item(key = "compacting_notice") {
+                        Box(Modifier.animateItem(fadeOutSpec = null)) {
+                            SystemNoteRow(
+                                ChatMessage(
+                                    role = "system",
+                                    type = "system_note",
+                                    content = net.xinkong.furagent.shared.i18n.Localization.t("ui.compacting_context")
+                                )
+                            )
                         }
                     }
                 }
@@ -740,7 +900,7 @@ private fun ChatMessageList(
                     item {
                         Box(Modifier.animateItem(fadeOutSpec = null)) {
                             TextMessageRow(
-                                DesktopMessage(role = "assistant", content = streamingText, type = "text"),
+                                ChatMessage(role = "assistant", content = streamingText, type = "text"),
                                 isStreaming = true,
                                 onImageClick = onImageClick
                             )
@@ -754,10 +914,24 @@ private fun ChatMessageList(
                     item {
                         Box(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
                             TextMessageRow(
-                                DesktopMessage(role = "user", content = pending, type = "text"),
+                                ChatMessage(role = "user", content = pending, type = "text"),
                                 onImageClick = onImageClick
                             )
                         }
+                    }
+                }
+
+                // AI 结构化问答：内联卡片（非模态，不遮挡背后 UI）。
+                item(key = "ask_user_card") {
+                    Box(Modifier.animateItem()) {
+                        net.xinkong.furagent.shared.ui.AskUserCard(
+                            header = askHeader,
+                            question = askQuestion,
+                            options = askOptions,
+                            onAnswer = onAskAnswer,
+                            onSkip = onAskSkip,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
                     }
                 }
             }
@@ -785,16 +959,16 @@ private fun ChatMessageList(
 
             AnimatedVisibility(
                 visible = !isAtBottom && (chatItems.isNotEmpty() || streamingText.isNotEmpty()),
-                enter = fadeIn(tween(180)) +
+                enter = fadeIn(furSpec(Motion.NORMAL_MS)) +
                         slideInVertically(
-                            animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            animationSpec = furSpec(Motion.EXPAND_MS),
                             initialOffsetY = { it / 2 }
                         ) +
-                        expandVertically(tween(240)),
-                exit = fadeOut(tween(140)) +
-                        shrinkVertically(tween(180)) +
+                        expandVertically(furSpec(Motion.EXPAND_MS)),
+                exit = fadeOut(furSpec(Motion.QUICK_MS)) +
+                        shrinkVertically(furSpec(Motion.NORMAL_MS)) +
                         slideOutVertically(
-                            animationSpec = tween(200, easing = FastOutSlowInEasing),
+                            animationSpec = furSpec(Motion.NORMAL_MS),
                             targetOffsetY = { it / 2 }
                         ),
                 modifier = Modifier
@@ -850,92 +1024,28 @@ internal fun CollapsiblePanel(
     accent: Color,
     isRunning: Boolean = false,
     modifier: Modifier = Modifier,
-    /** 默认展开，且任务结束不自动收起（工作过程用；工具组保持默认折叠）。 */
     defaultExpanded: Boolean = false,
     header: @Composable RowScope.() -> Unit,
     content: @Composable ColumnScope.() -> Unit
-) {
-    var expanded by remember { mutableStateOf(isRunning || defaultExpanded) }
-    var userToggled by remember { mutableStateOf(false) }
-    LaunchedEffect(isRunning) {
-        if (!isRunning && !userToggled && !defaultExpanded) expanded = false
-    }
-
-    Column(modifier.fillMaxWidth()) {
-        Surface(
-            color = CardColor(),
-            shape = RoundedCornerShape(Radius.MD),
-            border = BorderStroke(1.dp, accent.copy(alpha = 0.3f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(Radius.MD))
-                .clickable {
-                    expanded = !expanded
-                    userToggled = true
-                }
-        ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                header()
-                Spacer(Modifier.weight(1f))
-                // 运行中的动态提示，让新手一眼看出「还在执行」而不是卡住
-                if (isRunning) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = accent
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-                val rotation by animateFloatAsState(
-                    targetValue = if (expanded) 180f else 0f,
-                    animationSpec = spring(dampingRatio = 0.7f, stiffness = 400f),
-                    label = "collapsibleArrow"
-                )
-                Icon(
-                    Icons.Default.ExpandMore,
-                    contentDescription = if (expanded) net.xinkong.furagent.shared.i18n.Localization.t("common.collapse") else net.xinkong.furagent.shared.i18n.Localization.t("ui.expand"),
-                    tint = TextSecondary(),
-                    modifier = Modifier
-                        .size(16.dp)
-                        .graphicsLayer { rotationZ = rotation }
-                )
-            }
-        }
-
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(
-                animationSpec = tween(240, easing = FastOutSlowInEasing),
-                expandFrom = Alignment.Top
-            ) + fadeIn(tween(180)),
-            exit = shrinkVertically(
-                animationSpec = tween(200, easing = FastOutSlowInEasing),
-                shrinkTowards = Alignment.Top
-            ) + fadeOut(tween(140))
-        ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, top = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                content()
-            }
-        }
-    }
-}
+) = FurCollapsiblePanel(
+    accent = accent,
+    containerColor = CardColor(),
+    contentColor = TextSecondary(),
+    shape = RoundedCornerShape(Radius.MD),
+    borderAlpha = 0.3f,
+    isRunning = isRunning,
+    modifier = modifier,
+    defaultExpanded = defaultExpanded,
+    header = header,
+    content = content
+)
 
 @Composable
 private fun ToolsGroupRow(
     group: ChatListItem.ToolsGroup,
-    onCopy: (DesktopMessage) -> Unit,
-    onReExecute: (DesktopMessage) -> Unit,
-    onDelete: (DesktopMessage) -> Unit,
+    onCopy: (ChatMessage) -> Unit,
+    onReExecute: (ChatMessage) -> Unit,
+    onDelete: (ChatMessage) -> Unit,
     onImageClick: (String) -> Unit
 ) {
     CollapsiblePanel(

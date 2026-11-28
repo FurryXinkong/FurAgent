@@ -29,6 +29,21 @@ object SummaryGuard {
     /** 结尾截断/未完结的措辞——这类摘要句子不完整，占检索位却不可用。 */
     private val TRUNCATED_TAIL = listOf("…", "...", "未完", "待续", "etc", "等等", ":", "：", ",", "，", "、", "下回", "后续再说")
 
+    /**
+     * 零信息量的模板套话。
+     *
+     * 真实落盘样本全是这类："Completed work on X using Y"、"Work subject: ..., Completed ..."。
+     * 它们有「已完成 / result」等结构词，能通过旧的 FACT_ELEMENTS 检查，
+     * 但没有工作对象、具体数值或结论，不可复用。命中即拒绝落盘。
+     */
+    private val EMPTY_TEMPLATES = listOf(
+        "completed work on", "work subject:", "work on the", "completed updates to",
+        "completed shell", "completed package", "completed checks on", "completed cross-platform",
+        "completed per-instance", "completed gh_api", "key conclusions are limited to",
+        "with basic info reviewed", "using shell tools", "using powershell commands",
+        "完成了相关工作", "完成了相关操作", "完成了相关工作，", "工作主题：", "主要完成了"
+    )
+
     data class Verdict(
         val accepted: Boolean,
         val reason: String,
@@ -41,6 +56,8 @@ object SummaryGuard {
     fun check(summary: String): Verdict {
         val s = summary.trim()
         if (s.length < 12) return Verdict(false, "摘要过短，信息量不足")
+        val template = EMPTY_TEMPLATES.firstOrNull { s.contains(it, ignoreCase = true) }
+        if (template != null) return Verdict(false, "零信息量模板套话「$template」，没有具体结论")
         val speculative = SPECULATIVE_MARKERS.firstOrNull { s.contains(it, ignoreCase = true) }
         if (speculative != null) return Verdict(false, "含推测措辞「$speculative」，不能作为事实记忆")
         // 结尾截断：句子没说完（停在省略号/冒号/逗号/连接词），信息不完整。
@@ -72,10 +89,11 @@ object SummaryGuard {
      * 明确禁止：推测措辞、把不确定内容写成事实。
      */
     fun buildFactPrompt(signals: String): String = buildString {
-        append("Based on the session statistics below, write one actionable, traceable work summary. ")
-        append("It must include: the work subject, what was completed, key conclusions, unresolved issues, evidence sources (files/commands/tools), and next steps. ")
-        append("State only facts supported by the signals; if uncertain, omit it. Never use speculative wording such as \"maybe/seems/probably/appears to be\". ")
-        append("No more than 120 words; output only this one summary, with no explanation and no line breaks.\n\n")
+        append("Write one short label for this session, in the same language as the statements below. ")
+        append("The label names the concrete work subject and its concrete result: what changed, which value/path/version was established, or what was verified. ")
+        append("Use specifics from the statements (names, numbers, file paths, outcomes). ")
+        append("A label made of generic phrasing such as 'completed work on X using Y' carries no information. ")
+        append("One sentence, at most 40 words, no explanation, no line breaks.\n\n")
         append(signals)
     }
 }

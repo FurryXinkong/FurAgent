@@ -10,8 +10,7 @@ import java.util.*
  *   - Android 有 isStreaming（UI 层流式标记，不序列化到磁盘）
  *   - 桌面有 durationMs（工具执行耗时，序列化时 durationMs>0 才写）
  *
- * 现合并到 shared，字段取并集。两端各留 typealias 让既有 import 继续有效，
- * 下一批再清理 typealias。
+ * 现合并到 shared，字段取并集。
  *
  * 缓存关键 toolCallId 必须保留 API 返回的**原始 tool_call_id**，
  * 不能每次重建历史时重算。否则跨请求 tool_call_id 不一致，
@@ -57,7 +56,13 @@ data class ChatMessage(
      *
      * 空字符串表示串行（不在并行批次里）。仅 tool_call / tool_result 会填。
      */
-    val parallelGroup: String = ""
+    val parallelGroup: String = "",
+    /**
+     * 分支标记（消息分支树）。同一条消息被重新生成/编辑时，旧版本与新版本
+     * 共享 branchKey，但 branchIndex 不同。默认 0 / 空表示无分支（兼容所有旧数据）。
+     */
+    val branchKey: String = "",
+    val branchIndex: Int = 0
 )
 
 // 消息删除辅助（双端共用）

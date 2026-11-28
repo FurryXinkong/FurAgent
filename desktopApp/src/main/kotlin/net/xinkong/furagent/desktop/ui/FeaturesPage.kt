@@ -1,33 +1,36 @@
 package net.xinkong.furagent.desktop.ui
 
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import net.xinkong.furagent.desktop.core.mcp.McpClient
-import net.xinkong.furagent.desktop.core.mcp.McpManager
-import net.xinkong.furagent.desktop.mcp.FurAgentMcpServer
 import net.xinkong.furagent.desktop.bridge.HttpFileServer
-import net.xinkong.furagent.desktop.data.McpConfigStore
+import net.xinkong.furagent.desktop.mcp.FurAgentMcpServer
 import net.xinkong.furagent.desktop.tools.DesktopTools
-import net.xinkong.furagent.desktop.ui.theme.Spacing
 import net.xinkong.furagent.shared.icons.Icons
 import net.xinkong.furagent.shared.tools.ToolCategory
+import net.xinkong.furagent.shared.ui.KnowledgeNavItem
+import net.xinkong.furagent.shared.ui.KnowledgeNavGroupTitle
+import net.xinkong.furagent.shared.ui.Spacing
 
 /**
  * 功能页 —— 统一管理 AI 可用工具与 MCP 服务器（两者已合并到本页，顶部 Tab 切换）。
@@ -37,15 +40,17 @@ import net.xinkong.furagent.shared.tools.ToolCategory
  * 「MCP 服务器」tab：内嵌 McpServerManagement，按服务器管理连接与工具开关。
  * 开关写回 settings.disabledTools；逻辑层 buildToolsArray 据此过滤，本页只动展示。
  *
- * initialTab：旧的 MCP 独立路由也指向本页，传 1 直接落到 MCP tab（页面合并后向后兼容）。
  */
 @Composable
 fun FeaturesPage(
     disabledTools: Set<String>,
     onDisabledToolsChange: (Set<String>) -> Unit,
-    initialTab: Int = 0
+    /** 当前会话 id：主动唤醒面板里「把当前会话设为主对话」要用。 */
+    currentSessionId: String = "",
+    /** 可选的模型配置 (id to 名称)：主动唤醒面板里可以给醒来用便宜模型。 */
+    profiles: List<Pair<String, String>> = emptyList()
 ) {
-    var selectedTab by remember { mutableIntStateOf(initialTab) } // 0=工具 1=MCP 2=脚本
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=工具 1=MCP 2=脚本 3=环境 4=主动唤醒 5=定时任务 6=启动项
     // 内置工具：排除 MCP 动态工具与 pytool_<name> 动态脚本，它们各自的页面管。
     val builtin by remember {
         mutableStateOf(
@@ -61,25 +66,64 @@ fun FeaturesPage(
     var mcpServerOn by remember { mutableStateOf(FurAgentMcpServer.loadEnabled()) }
     var tokenVersion by remember { mutableIntStateOf(0) }
 
-    Column(Modifier.fillMaxSize()) {
+    Row(Modifier.fillMaxSize()) {
+        // 左侧分组导航：与知识库/设置/日志/状态页同一套设计语言。
+        Column(
+            Modifier.width(180.dp).fillMaxHeight()
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                .padding(horizontal = 8.dp, vertical = 12.dp)
+        ) {
+            KnowledgeNavGroupTitle(net.xinkong.furagent.shared.i18n.Localization.t("ui.features"))
+            KnowledgeNavItem(
+                label = net.xinkong.furagent.shared.i18n.Localization.t("ui.tools"),
+                icon = Icons.Default.Build, selected = selectedTab == 0, onClick = { selectedTab = 0 })
+            KnowledgeNavItem(
+                label = net.xinkong.furagent.shared.i18n.Localization.t("ui.custom_scripts"),
+                icon = Icons.Default.Description, selected = selectedTab == 2, onClick = { selectedTab = 2 })
+            Spacer(Modifier.height(12.dp))
+            net.xinkong.furagent.shared.ui.FurDivider()
+            KnowledgeNavItem(
+                label = net.xinkong.furagent.shared.i18n.Localization.t("ui.mcp_server"),
+                icon = Icons.Default.Extension, selected = selectedTab == 1, onClick = { selectedTab = 1 })
+            KnowledgeNavItem(
+                label = "环境", icon = Icons.Default.Dashboard,
+                selected = selectedTab == 3, onClick = { selectedTab = 3 })
+            KnowledgeNavItem(
+                label = net.xinkong.furagent.shared.i18n.Localization.t("ui.wake.panel"),
+                icon = Icons.Default.Notifications, selected = selectedTab == 4, onClick = { selectedTab = 4 })
+            KnowledgeNavItem(
+                label = net.xinkong.furagent.shared.i18n.Localization.t("ui.scheduled_tasks"),
+                icon = Icons.Default.Schedule, selected = selectedTab == 5, onClick = { selectedTab = 5 })
+            KnowledgeNavItem(
+                label = net.xinkong.furagent.shared.i18n.Localization.t("ui.startup_items"),
+                icon = Icons.Default.PlayArrow, selected = selectedTab == 6, onClick = { selectedTab = 6 })
+        }
+        Column(Modifier.weight(1f).fillMaxHeight()) {
         PageTitleBar(
             title = net.xinkong.furagent.shared.i18n.Localization.t("ui.features"),
             subtitle = net.xinkong.furagent.shared.i18n.Localization.t("ui.unified_management_of_ai_tools_mcp_servers_and_custom_script")
         )
-        // 顶部 Tab：工具 / MCP 服务器 / 自定义脚本（三页已合并；统一样式，只靠颜色区分选中）
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = Spacing.PAGE_H),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FeatureTab(net.xinkong.furagent.shared.i18n.Localization.t("ui.tools"), selectedTab == 0) { selectedTab = 0 }
-            FeatureTab(net.xinkong.furagent.shared.i18n.Localization.t("ui.mcp_server"), selectedTab == 1) { selectedTab = 1 }
-            FeatureTab(net.xinkong.furagent.shared.i18n.Localization.t("ui.custom_scripts"), selectedTab == 2) { selectedTab = 2 }
-        }
-        when (selectedTab) {
+        val reduceMotion = net.xinkong.furagent.shared.ui.LocalReducedMotion.current
+        val tabFadeMs = net.xinkong.furagent.shared.ui.Motion.duration(
+            net.xinkong.furagent.shared.ui.Motion.NORMAL_MS, reduceMotion
+        )
+        androidx.compose.animation.AnimatedContent(
+            targetState = selectedTab,
+            transitionSpec = {
+                fadeIn(androidx.compose.animation.core.tween(tabFadeMs)) togetherWith
+                    fadeOut(androidx.compose.animation.core.tween(tabFadeMs))
+            },
+            label = "featuresSection"
+        ) { activeTab ->
+        when (activeTab) {
             1 -> McpServerManagement(disabledTools, onDisabledToolsChange)
             2 -> SkillPage(disabledTools, onDisabledToolsChange, embedded = true)
+            3 -> EnvironmentTabContent()
+            4 -> WakeSectionContent(currentSessionId, profiles)
+            5 -> SchedulesPage(embedded = true)
+            6 -> StartupItemsPage(embedded = true)
             else -> {
-        LazyColumn(
+        ScrollableLazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 horizontal = Spacing.PAGE_H,
@@ -109,6 +153,7 @@ fun FeaturesPage(
                                 onCheckedChange = { on ->
                                     mcpServerOn = FurAgentMcpServer.setEnabled(on)
                                 },
+                                colors = glassSwitchColors(),
                                 modifier = Modifier.height(24.dp)
                             )
                         }
@@ -161,11 +206,16 @@ fun FeaturesPage(
                     val labelKey = CATEGORY_LABELS[cat] ?: cat
                     val label = net.xinkong.furagent.shared.i18n.Localization.t(labelKey)
                     GlassCard(padding = PaddingValues(Spacing.CARD_PADDING)) {
-                        Column(Modifier.fillMaxWidth().animateContentSize(tween(220, easing = FastOutSlowInEasing))) {
+                        Column(Modifier.fillMaxWidth().animateContentSize(furSpec(Motion.NORMAL_MS))) {
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .clickable { expandedCats[cat] = !expanded },
+                                    .clip(RoundedCornerShape(net.xinkong.furagent.shared.ui.FurUi.ItemRadius))
+                                    .clickable(
+                                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                        indication = null
+                                    ) { expandedCats[cat] = !expanded }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(Modifier.weight(1f)) {
@@ -184,6 +234,7 @@ fun FeaturesPage(
                                         else disabledTools + tools.map { it.name }.toSet()
                                         onDisabledToolsChange(newSet)
                                     },
+                                    colors = glassSwitchColors(),
                                     modifier = Modifier.height(24.dp)
                                 )
                                 Spacer(Modifier.width(8.dp))
@@ -228,6 +279,7 @@ fun FeaturesPage(
                                                 val newSet = if (enabled) disabledTools + t.name else disabledTools - t.name
                                                 onDisabledToolsChange(newSet)
                                             },
+                                            colors = glassSwitchColors(),
                                             modifier = Modifier.height(22.dp)
                                         )
                                     }
@@ -239,28 +291,14 @@ fun FeaturesPage(
             }
         }
         }
+        }
+    }
     }
     }
 }
 
 
 /** 统一的功能页 Tab：选中/未选中同一形状，只靠颜色区分（避免混合样式）。 */
-@Composable
-private fun FeatureTab(label: String, selected: Boolean, onClick: () -> Unit) {
-    val borderCol = if (selected) AccentColor() else BorderSubtle()
-    val txtCol = if (selected) AccentColor() else TextSecondary()
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(if (selected) AccentColor().copy(alpha = 0.12f) else androidx.compose.ui.graphics.Color.Transparent)
-            .border(1.dp, borderCol, RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 7.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(label, fontSize = 12.sp, color = txtCol, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal)
-    }
-}
 
 private val CATEGORY_ORDER = listOf(
     "file", "code", "system", "network", "screen", "media",
@@ -272,5 +310,5 @@ private val CATEGORY_LABELS = mapOf(
     "file" to "ui.file", "code" to "ui.code", "system" to "drawer.system",
     "network" to "ui.network", "screen" to "ui.screen", "media" to "ui.media",
     "memory" to "ui.memory_knowledge", "remote" to "ui.remote_bridge",
-    "skill" to "ui.script_skills", "mcp" to "ui.mcp_tools", "other" to "ui.other"
+    "skill" to "ui.custom_scripts", "mcp" to "ui.mcp_tools", "other" to "ui.other"
 )

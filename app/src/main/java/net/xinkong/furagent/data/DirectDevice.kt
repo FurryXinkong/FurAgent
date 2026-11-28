@@ -1,10 +1,12 @@
 package net.xinkong.furagent.data
 
+import net.xinkong.furagent.shared.util.describe
+
 import android.content.Context
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.shared.util.DirectDevice
-import net.xinkong.furagent.shared.util.DirectDeviceCodec
 import net.xinkong.furagent.shared.util.DirectDeviceJsonCodec
+import net.xinkong.furagent.shared.util.DirectDeviceListOps
 import net.xinkong.furagent.shared.util.FileRecovery
 import java.io.File
 
@@ -46,44 +48,28 @@ object DirectDeviceStore {
         } catch (e: Exception) {
             AgentLogger.log(
                 "DIRECT",
-                "保存直连设备失败（${list.size} 个）：${e.javaClass.simpleName}: ${e.message}"
+                "保存直连设备失败（${list.size} 个）：${e.describe}"
             )
         }
     }
 
     fun add(context: Context, device: DirectDevice) {
-        val l = list(context).toMutableList()
-        l.removeAll { it.id == device.id }
-        l.add(0, device)
-        save(context, l)
+        save(context, DirectDeviceListOps.add(list(context), device))
     }
 
     fun update(context: Context, device: DirectDevice) {
-        val l = list(context).toMutableList()
-        val idx = l.indexOfFirst { it.id == device.id }
-        if (idx >= 0) {
-            l[idx] = device
-            save(context, l)
-        }
+        val current = list(context)
+        val updated = DirectDeviceListOps.update(current, device)
+        if (updated !== current) save(context, updated)
     }
 
     fun remove(context: Context, id: String) {
-        save(context, list(context).filterNot { it.id == id })
+        save(context, DirectDeviceListOps.remove(list(context), id))
     }
 
     fun touch(context: Context, id: String) {
-        val l = list(context).toMutableList()
-        val idx = l.indexOfFirst { it.id == id }
-        if (idx >= 0) {
-            l[idx] = l[idx].copy(lastSeenAt = System.currentTimeMillis())
-            save(context, l)
-        }
+        val current = list(context)
+        val updated = DirectDeviceListOps.touch(current, id, System.currentTimeMillis())
+        if (updated !== current) save(context, updated)
     }
-
-    // 快捷转发到 shared 的 DirectDeviceCodec
-    fun parseConnectionString(raw: String, defaultName: String = ""): DirectDevice? =
-        DirectDeviceCodec.parseConnectionString(raw, defaultName)
-
-    fun buildConnectionString(host: String, port: Int, token: String, name: String = ""): String =
-        DirectDeviceCodec.buildConnectionString(host, port, token, name)
 }

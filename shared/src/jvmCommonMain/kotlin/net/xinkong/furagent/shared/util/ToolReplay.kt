@@ -79,7 +79,7 @@ object ToolReplay {
         }
 
         if (calls.isEmpty()) {
-            return Result(null, "没有可重放的工具调用：本次会话此前还没有执行过任何工具。")
+            return Result(null, "No replayable tool call: no tool has been executed yet in this session.")
         }
 
         val target: Resolved? = when {
@@ -93,7 +93,7 @@ object ToolReplay {
             val available = calls.takeLast(8).joinToString(", ") { "${it.name}(${it.callId})" }
             return Result(
                 null,
-                "找不到要重放的工具调用（$hint）。最近可用的调用：$available"
+                "Could not find the tool call to replay ($hint). Recent available calls: $available"
             )
         }
 
@@ -114,15 +114,14 @@ object ToolReplay {
 
     /** reexecute 工具描述（AI 侧「再执行」，短参数复用原始参数）。 */
     const val DESCRIPTION: String =
-        "重放（再执行）本会话此前的一次工具调用，无需重新写完整参数。" +
-        "当你需要再次运行同一段脚本/命令/请求（尤其是长脚本、复杂 JSON）时用这个，" +
-        "避免重复生成整段参数、节省 token。\n" +
-        "定位方式三选一：call_id（精确指定某次调用的 id，最稳）/ " +
-        "last_for_tool（重放最近一次某工具，如 last_for_tool=\"execute_command\"）/ " +
-        "last=true（重放最近一次工具调用，默认）。\n" +
-        "overrides：可选对象，只改你指定的顶层参数，其余沿用原始值" +
-        "（例如重跑同一脚本但换个路径：overrides={\"path\":\"/sdcard/new.txt\"}）。\n" +
-        "返回的是被重放工具的原样输出，按它判断成败。不要重放 tool_search/tool_load/ask_user。"
+        "Replay a previous tool call in this session without rewriting the full arguments." +
+        "Use it to rerun the same script/command/request (especially long scripts or complex JSON), saving tokens.\n" +
+        "Pick exactly one locator: call_id (exact tool_call id, most reliable) / " +
+        "last_for_tool (most recent call of that tool, e.g. last_for_tool=\"execute_command\") / " +
+        "last=true (most recent tool call, default).\n" +
+        "overrides: optional object; only the listed top-level arguments are replaced, the rest keep their original values " +
+        "(e.g. rerun the same script with a different path: overrides={\"path\":\"/sdcard/new.txt\"}).\n" +
+        "Returns the replayed tool's raw output; judge success from it. Do not replay tool_search/tool_load/ask_user."
 
     /** reexecute 的 parameters schema（object + 可选字段）。 */
     fun parametersSchema(): JSONObject = JSONObject().apply {
@@ -130,19 +129,19 @@ object ToolReplay {
         put("properties", JSONObject().apply {
             put("call_id", JSONObject().apply {
                 put("type", "string")
-                put("description", "要重放的 tool_call id（来自历史工具调用）。最精确的定位方式。")
+                put("description", "Exact tool_call id to replay (from prior tool calls). Most precise locator.")
             })
             put("last_for_tool", JSONObject().apply {
                 put("type", "string")
-                put("description", "重放最近一次该名字的工具调用，如 execute_command / python / http_request。")
+                put("description", "Replay the most recent call of this tool name, e.g. execute_command / python / http_request.")
             })
             put("last", JSONObject().apply {
                 put("type", "boolean")
-                put("description", "true 表示重放最近一次工具调用（默认行为）。")
+                put("description", "true to replay the most recent tool call (default behavior).")
             })
             put("overrides", JSONObject().apply {
                 put("type", "object")
-                put("description", "可选：只覆盖指定的顶层参数，其余沿用原始参数。用于「同一脚本换个参数再跑」。")
+                put("description", "Optional: override only the listed top-level arguments, keep the rest (e.g. rerun the same script with different parameters).")
             })
         })
     }

@@ -1,5 +1,7 @@
 package net.xinkong.furagent.shared.config
 
+import net.xinkong.furagent.shared.util.describe
+
 import net.xinkong.furagent.shared.util.JsonFile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -87,8 +89,13 @@ object ConfigBundle {
 
         fun addFile(rel: String, kind: String, f: File) {
             if (!f.isFile) return
-            val text = try { f.readText(Charsets.UTF_8) } catch (_: Exception) { return }
-            if (text.isBlank()) return
+            // 读取失败必须报错（与 KnowledgeIndex 既定口径一致）：
+            // 以前静默 return 会把读不出的文件剔出包，导出仍报成功，
+            // 用户拿到的备份缺数据却毫不知情，恢复时才暴露为静默数据丢失。
+            val text = try { f.readText(Charsets.UTF_8) } catch (e: Exception) {
+                error("配置打包读取 $rel 失败（${e.describe}）；已中止导出，避免生成缺数据的备份")
+            }
+            if (text.isBlank()) return // 空文件是合法状态（如清空的知识库），不是失败
             out.add(Item(rel, kind, text, f.lastModified()))
         }
 
@@ -281,40 +288,40 @@ object ConfigBundle {
         var skipped = 0
         val details = mutableListOf<String>()
 
-        for (item in bundle.items) {
-            val target = targetOf(paths, item.path) ?: run {
-                skipped++; details.add("跳过 ${item.path}（路径不在允许范围）"); continue
+        for ((path, kind, content, updatedAt) in bundle.items) {
+            val target = targetOf(paths, path) ?: run {
+                skipped++; details.add("跳过 ${path}（路径不在允许范围）"); continue
             }
             if (!target.isFile) {
                 if (confirm) {
                     target.parentFile?.mkdirs()
-                    JsonFile.atomicWrite(target, item.content)
+                    JsonFile.atomicWrite(target, content)
                 }
                 added++
-                details.add("新增 ${item.path}")
+                details.add("新增 $path")
                 continue
             }
             if (!merge) {
-                skipped++; details.add("跳过 ${item.path}（merge=false，本地已有）"); continue
+                skipped++; details.add("跳过 ${path}（merge=false，本地已有）"); continue
             }
             val local = try { target.readText(Charsets.UTF_8) } catch (_: Exception) { "" }
-            val merged = when (item.kind) {
-                "memory", "kb", "mcp", "playbook" -> mergeJson(local, item.content)
-                "diary" -> mergeDiary(local, item.content)
-                "script" -> if (item.updatedAt > target.lastModified()) item.content else local
+            val merged = when (kind) {
+                "memory", "kb", "mcp", "playbook" -> mergeJson(local, content)
+                "diary" -> mergeDiary(local, content)
+                "script" -> if (updatedAt > target.lastModified()) content else local
                 else -> local
             }
             if (merged == local || merged.isBlank()) {
-                skipped++; details.add("跳过 ${item.path}（无更新或本地较新）"); continue
+                skipped++; details.add("跳过 ${path}（无更新或本地较新）"); continue
             }
             if (confirm) {
-                val backup = File(backupDir, item.path)
+                val backup = File(backupDir, path)
                 backup.parentFile?.mkdirs()
                 try { target.copyTo(backup, overwrite = true) } catch (_: Exception) { }
                 JsonFile.atomicWrite(target, merged)
             }
             updated++
-            details.add("合并 ${item.path}")
+            details.add("合并 $path")
         }
         val report = ImportReport(
             added, updated, skipped,

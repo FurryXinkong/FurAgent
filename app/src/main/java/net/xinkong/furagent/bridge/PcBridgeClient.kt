@@ -1,5 +1,9 @@
 package net.xinkong.furagent.bridge
 
+import net.xinkong.furagent.data.appPrefs
+
+import net.xinkong.furagent.shared.util.describe
+
 import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.*
@@ -56,13 +60,18 @@ object PcBridgeClient {
     @Volatile private var currentPort: Int = BridgeConfig.DEFAULT_PORT
 
     /** 跨端确认/提问的通知 ID：requestId → 独立通知 ID，回答后收尾。 */
-    private val actionNotifIds = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val actionNotifIds = ConcurrentHashMap<String, Int>()
     // 通知 ID 段隔离：交互通知 6000..6999，一次性提示 8000+，下载 2003+，APK 2999，Live 2002。
     // 旧值 4000+hash%2000 会与一次性提示的 5000+ 区间重叠，导致通知互相覆盖。
     private fun notifIdFor(requestId: String): Int = 6000 + (requestId.hashCode().toLong() and 0x7fffffff).toInt() % 1000
     @Volatile private var manualDisconnect: Boolean = false
     @Volatile private var currentSettings: AppSettings? = null
     @Volatile private var connectionToken: Long = 0L
+    @Volatile private var postAuthToken: Long = -1L
+    @Volatile private var peerPublicKey: String = ""
+    @Volatile private var bridgeToken: String = ""
+
+    fun getPeerPublicKey(): String = peerPublicKey
 
     private val pendingPings = AtomicLong(0)
 
@@ -158,7 +167,7 @@ object PcBridgeClient {
         } catch (e: Exception) {
             AgentLogger.log(
                 "BRIDGE",
-                "读取本机 MAC 失败：${e.javaClass.simpleName}: ${e.message}"
+                "读取本机 MAC 失败：${e.describe}"
             )
             ""
         }
@@ -209,6 +218,7 @@ object PcBridgeClient {
         currentHost = host.trim()
         currentPort = port
         currentSettings = settings
+        bridgeToken = settings.pcBridgeToken
         manualDisconnect = false
         initConfirmBridge()
 
@@ -219,7 +229,7 @@ object PcBridgeClient {
         } catch (e: Exception) {
             AgentLogger.log(
                 "BRIDGE",
-                "关闭旧 socket 失败（继续重连）：${e.javaClass.simpleName}: ${e.message}"
+                "关闭旧 socket 失败（继续重连）：${e.describe}"
             )
         }
         webSocket = null
@@ -247,7 +257,7 @@ object PcBridgeClient {
         } catch (e: Exception) {
             AgentLogger.log(
                 "BRIDGE",
-                "主动断开 socket 失败：${e.javaClass.simpleName}: ${e.message}"
+                "主动断开 socket 失败：${e.describe}"
             )
         }
         webSocket = null
@@ -257,6 +267,8 @@ object PcBridgeClient {
         _httpPort.value = 0
         _httpToken.value = ""
         _pcMac.value = ""
+        peerPublicKey = ""
+        postAuthToken = -1L
         pending.values.forEach { it.completeExceptionally(RuntimeException("已断开")) }
         pending.clear()
     }
@@ -299,7 +311,7 @@ object PcBridgeClient {
             }
             if (manualDisconnect) break
 
-            AgentLogger.log("BRIDGE", "将于 $delayMs ms 后重试（manualDisconnect=$manualDisconnect）")
+            AgentLogger.debug("BRIDGE", "将于 $delayMs ms 后重试（manualDisconnect=$manualDisconnect）")
             delay(delayMs.milliseconds)
             delayMs = (delayMs * 2).coerceAtMost(BridgeConfig.RECONNECT_MAX_DELAY_MS)
         }
@@ -321,39 +333,60 @@ object PcBridgeClient {
         val ctx = appContext ?: return
         try {
             net.xinkong.furagent.data.SyncSettings.init(ctx)
-            if (!net.xinkong.furagent.data.SyncSettings.autoSyncOnConnect) return
+            // 开关改到循环内判断：旧写法只在启动时读一次，运行中关掉后循环照跑，
+            // AI/用户以为关了其实还在同步，正好会覆盖手动整理的数据。
             // 等 welcome 把 HTTP 端口/token 带过来
-            kotlinx.coroutines.delay(600)
-            val okhttp = okhttp3.OkHttpClient.Builder()
-                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
-                .writeTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+            delay(600.milliseconds)
+            val okhttp = OkHttpClient.Builder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(120, TimeUnit.SECONDS)
+                .writeTimeout(120, TimeUnit.SECONDS)
                 .build()
             var lastRoundAt = 0L
             while (true) {
+                // 每轮都读开关：关掉立即停，重开后下一个周期自动恢复，无需重连。
+                if (!net.xinkong.furagent.data.SyncSettings.autoSyncOnConnect) {
+                    delay(SYNC_INTERVAL_MS.milliseconds); continue
+                }
                 // 只在连接态同步；循环随 syncJob 取消而结束
                 if (_status.value != Status.CONNECTED || webSocket == null) {
-                    kotlinx.coroutines.delay(SYNC_INTERVAL_MS); continue
+                    // 断连时静默跳过是合理的（连接建立时会重启循环），不刷日志
+                    delay(SYNC_INTERVAL_MS.milliseconds); continue
                 }
                 // 节流：距上轮不足间隔就睡到点，避免握手/重连时密集同步
                 val elapsed = System.currentTimeMillis() - lastRoundAt
                 if (elapsed < SYNC_INTERVAL_MS) {
-                    kotlinx.coroutines.delay(SYNC_INTERVAL_MS - elapsed); continue
+                    delay((SYNC_INTERVAL_MS - elapsed).milliseconds); continue
                 }
                 lastRoundAt = System.currentTimeMillis()
                 try {
-                    ensureHttpInfo()
+                    // ensureHttpInfo 会主动向电脑请求重下发 device_info（含 HTTP token）。
+                    // 以前忽略返回值 + token 为空时静默 continue，导致"安卓从不 push"且无日志可查。
+                    val infoOk = ensureHttpInfo()
                     val base = getBaseUrl()
                     val token = getHttpToken()
-                    if (base.isBlank() || token.isBlank()) continue
-                    val encToken = java.net.URLEncoder.encode(token, "UTF-8")
+                    if (base.isBlank() || token.isBlank()) {
+                        AgentLogger.log(
+                            "SYNC",
+                            "本轮跳过：HTTP 通道信息未就绪（ensureHttpInfo=$infoOk, base=${base.ifBlank { "(空)" }}, token=${if (token.isBlank()) "空" else "有"}）"
+                        )
+                        continue
+                    }
+                    // token 改走请求头，不进 URL / 日志。
 
                     // 1) 双端指纹比对（只传摘要，不传全量数据）
                     val localFp = AndroidSyncBridge.fingerprint(ctx)
                     val remoteFp = okhttp.newCall(
-                        okhttp3.Request.Builder()
-                            .url("$base/sync_fingerprint?token=$encToken").get().build()
-                    ).execute().use { if (it.isSuccessful) it.body.string() else null }
+                        Request.Builder()
+                            .url("$base/sync_fingerprint")
+                            .header(net.xinkong.furagent.shared.util.HttpTokenAuth.HEADER, token)
+                            .get().build()
+                    ).execute().use {
+                        if (it.isSuccessful) it.body.string() else {
+                            AgentLogger.warn("SYNC", "读电脑指纹失败：HTTP ${it.code}")
+                            null
+                        }
+                    }
                     if (remoteFp == null) continue
                     if (remoteFp.trim() == localFp.trim()) {
                         net.xinkong.furagent.data.SyncSettings.rememberFingerprint(ctx, localFp)
@@ -362,13 +395,24 @@ object PcBridgeClient {
 
                     // 2) 有差异：先推后拉，LWW 收敛
                     val pushBody = AndroidSyncBridge.export(ctx)
-                    val pushReq = okhttp3.Request.Builder()
-                        .url("$base/sync_push?token=$encToken&confirm=true")
+                    val pushReq = Request.Builder()
+                        .url("$base/sync_push?confirm=true")
+                        .header(net.xinkong.furagent.shared.util.HttpTokenAuth.HEADER, token)
                         .post(pushBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()
-                    okhttp.newCall(pushReq).execute().use { if (!it.isSuccessful) continue }
-                    val pullReq = okhttp3.Request.Builder()
-                        .url("$base/sync_pull?token=$encToken&device=pc").get().build()
+                    okhttp.newCall(pushReq).execute().use { resp ->
+                        val pushRespText = resp.body.string()
+                        if (!resp.isSuccessful) {
+                            // push 失败必须可见：这是"手机数据没同步到电脑"的直接信号
+                            AgentLogger.warn("SYNC", "推送到电脑失败：HTTP ${resp.code} · ${pushRespText.take(200)}")
+                            continue
+                        }
+                        AgentLogger.debug("SYNC", "已推送手机数据到电脑（${pushRespText.take(120)}）")
+                    }
+                    val pullReq = Request.Builder()
+                        .url("$base/sync_pull?device=pc")
+                        .header(net.xinkong.furagent.shared.util.HttpTokenAuth.HEADER, token)
+                        .get().build()
                     val pullBody = okhttp.newCall(pullReq).execute().use {
                         if (!it.isSuccessful) null else it.body.string()
                     }
@@ -381,16 +425,16 @@ object PcBridgeClient {
                         )
                     }
                     net.xinkong.furagent.data.SyncSettings.rememberFingerprint(ctx, localFp)
-                    AgentLogger.log(
+                    AgentLogger.debug(
                         "SYNC",
                         "自动双向同步完成（指纹不同，已合并）| 对端电脑=${pcDeviceName.value.ifBlank { "未上报设备名" }} | $base"
                     )
                 } catch (e: Exception) {
-                    AgentLogger.log("SYNC", "本轮同步失败（下轮重试）：${e.javaClass.simpleName}: ${e.message}")
+                    AgentLogger.warn("SYNC", "本轮同步失败（下轮重试）：${e.describe}")
                 }
             }
         } catch (e: Exception) {
-            AgentLogger.log("SYNC", "自动同步循环异常：${e.javaClass.simpleName}: ${e.message}")
+            AgentLogger.error("SYNC", "自动同步循环异常：${e.describe}")
         }
     }
 
@@ -399,7 +443,7 @@ object PcBridgeClient {
 
     private suspend fun tryConnect(): Boolean {
         val url = "ws://$currentHost:$currentPort/"
-        AgentLogger.log("BRIDGE", "尝试连接 $url")
+        AgentLogger.debug("BRIDGE", "尝试连接 $url")
         val myToken = connectionToken
         val startMs = System.currentTimeMillis()
         val openedSignal = CompletableDeferred<Boolean>()
@@ -416,7 +460,7 @@ object PcBridgeClient {
                     } catch (e: Exception) {
                         AgentLogger.log(
                             "BRIDGE",
-                            "关闭过期 socket 失败：${e.javaClass.simpleName}: ${e.message}"
+                            "关闭过期 socket 失败：${e.describe}"
                         )
                     }
                     if (!openedSignal.isCompleted) openedSignal.complete(false)
@@ -440,22 +484,20 @@ object PcBridgeClient {
                         deviceName = getLocalDeviceName(),
                         httpPort = hp,
                         httpToken = ht,
-                        mac = getLocalMac()
+                        mac = getLocalMac(),
+                        publicKey = net.xinkong.furagent.shared.security.DeviceKeyExchange.localPublicKeyBase64(),
+                        bridgeToken = bridgeToken
                     )
                     webSocket.send(hello.encodeToString())
                 } catch (e: Exception) {
                     AgentLogger.log(
                         "BRIDGE",
-                        "发送 hello 失败：${e.javaClass.simpleName}: ${e.message}"
+                        "发送 hello 失败：${e.describe}"
                     )
                 }
 
-                startHeartbeat()
-                scope.launch { refreshRemoteTools() }
+                // 桌面端会先校验配对状态再回 WELCOME；收到 WELCOME 前只发握手消息。
                 openedSignal.complete(true)
-                // 去中心化同步：连接期间持续双向合并（可关）。断连时 syncJob 会被取消。
-                syncJob?.cancel()
-                syncJob = scope.launch { autoSyncLoop() }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -475,6 +517,25 @@ object PcBridgeClient {
                         "旧 socket onClosed（token 已过期，忽略）code=$code"
                     )
                     return
+                }
+                if (code == 1008) {
+                    manualDisconnect = true
+                    bridgeToken = ""
+                    _lastError.value = "配对已失效，请在「电脑互联」设置里重新输入电脑上的三组数字"
+                    try {
+                        appContext?.let { ctx ->
+                            ctx.getSharedPreferences(
+                                net.xinkong.furagent.data.AppPrefs.FILE_NAME,
+                                android.content.Context.MODE_PRIVATE
+                            ).edit()
+                                .putString(net.xinkong.furagent.data.PrefKeys.PC_BRIDGE_TOKEN, "")
+                                .apply()
+                        }
+                        currentSettings?.let { currentSettings = it.copy(pcBridgeToken = "") }
+                    } catch (e: Exception) {
+                        AgentLogger.warn("BRIDGE", "清理失效配对 token 失败：${e.describe}")
+                    }
+                    AgentLogger.warn("BRIDGE", "桌面端拒绝接入，停止重连：$reason")
                 }
                 val aliveMs = System.currentTimeMillis() - startMs
                 AgentLogger.log(
@@ -498,7 +559,7 @@ object PcBridgeClient {
                 AgentLogger.log(
                     "BRIDGE",
                     "连接失败：$url 存活=${aliveMs}ms $respInfo " +
-                            "${t.javaClass.simpleName}: ${t.message}"
+                            "${t.describe}"
                 )
                 _lastError.value = t.message ?: "连接失败"
                 onConnectionLost()
@@ -513,7 +574,7 @@ object PcBridgeClient {
             if (result == null) {
                 // 握手超时：可能 socket 已建立但 openedSignal 未在 8s 内完成。
                 // 主动关闭当前 webSocket，避免 connectLoop 重连时两个 socket 并存。
-                AgentLogger.log("BRIDGE", "握手超时（$url），主动关闭可能已建立的 socket")
+                AgentLogger.warn("BRIDGE", "握手超时（$url），主动关闭可能已建立的 socket")
                 try { webSocket?.close(1000, "handshake timeout") } catch (_: Exception) { }
                 onConnectionLost()
                 false
@@ -524,10 +585,20 @@ object PcBridgeClient {
             if (e is CancellationException) {
                 currentCoroutineContext().ensureActive()
             }
-            AgentLogger.log("BRIDGE", "建立连接异常：${e.message}")
+            AgentLogger.warn("BRIDGE", "建立连接异常：${e.message}")
             _lastError.value = e.message ?: "未知错误"
             false
         }
+    }
+
+    /** 配对通过后才启动心跳、工具拉取与自动同步，避免未授权连接读到任何业务数据。 */
+    private fun startPostAuthWork() {
+        if (postAuthToken == connectionToken) return
+        postAuthToken = connectionToken
+        startHeartbeat()
+        scope.launch { refreshRemoteTools() }
+        syncJob?.cancel()
+        syncJob = scope.launch { autoSyncLoop() }
     }
 
     private fun onConnectionLost() {
@@ -575,7 +646,7 @@ object PcBridgeClient {
                 } catch (e: Exception) {
                     AgentLogger.log(
                         "BRIDGE",
-                        "发送心跳失败：${e.javaClass.simpleName}: ${e.message}"
+                        "发送心跳失败：${e.describe}"
                     )
                     onConnectionLost()
                     break
@@ -596,7 +667,7 @@ object PcBridgeClient {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "BRIDGE",
-                    "回复 pong 失败：${e.javaClass.simpleName}: ${e.message}"
+                    "回复 pong 失败：${e.describe}"
                 )
             }
             MessageType.PONG -> pendingPings.set(0)
@@ -631,13 +702,15 @@ object PcBridgeClient {
                             } catch (e: Exception) {
                                 AgentLogger.log(
                                     "BRIDGE",
-                                    "记录已知电脑失败（MAC=$normalized）：${e.javaClass.simpleName}: ${e.message}"
+                                    "记录已知电脑失败（MAC=$normalized）：${e.describe}"
                                 )
                             }
                         }
                     }
                 }
+                peerPublicKey = msg.payload["publicKey"] ?: ""
                 AgentLogger.log("BRIDGE", "welcome：v$v httpPort=$hp device=$dn mac=$macRaw")
+                startPostAuthWork()
             }
 
             MessageType.REQUEST_DEVICE_INFO -> {
@@ -651,7 +724,7 @@ object PcBridgeClient {
                 } catch (e: Exception) {
                     AgentLogger.log(
                         "BRIDGE",
-                        "回复 deviceInfo 失败：${e.javaClass.simpleName}: ${e.message}"
+                        "回复 deviceInfo 失败：${e.describe}"
                     )
                 }
             }
@@ -667,7 +740,7 @@ object PcBridgeClient {
                 }
                 if (dn.isNotBlank()) _pcDeviceName.value = dn
                 if (mac.isNotBlank()) _pcMac.value = mac
-                AgentLogger.log("BRIDGE", "收到 DEVICE_INFO httpPort=$hp device=$dn mac=$mac")
+                AgentLogger.debug("BRIDGE", "收到 DEVICE_INFO httpPort=$hp device=$dn mac=$mac")
             }
 
             MessageType.TOOLS_LIST -> handleToolsList(msg)
@@ -752,7 +825,7 @@ object PcBridgeClient {
                 finishActionNotif(rid, if (approved) "已允许电脑请求" else "已拒绝电脑请求")
                 AgentLogger.log("BRIDGE", "收到电脑确认回答：$rid approved=$approved")
             }
-            else -> AgentLogger.log("BRIDGE", "未知消息类型：${msg.type}")
+            else -> AgentLogger.warn("BRIDGE", "未知消息类型：${msg.type}")
         }
     }
 
@@ -777,7 +850,7 @@ object PcBridgeClient {
             return
         }
 
-        val prefs = ctx.getSharedPreferences("FurAgentPrefs", Context.MODE_PRIVATE)
+        val prefs = ctx.appPrefs()
         val settings = SettingsStore.load(prefs)
         val target = FileNaming.resolveReceiveFile(settings.pcReceiveDir, fileName)
 
@@ -786,7 +859,7 @@ object PcBridgeClient {
                 "&path=${encode(relayPath)}"
 
         try {
-            AgentLogger.log("BRIDGE", "relay 开始下载：$url → ${target.absolutePath}")
+            AgentLogger.log("BRIDGE", "relay 开始下载：${url.substringBefore("?")}（token 已隐藏）→ ${target.absolutePath}")
             val req = Request.Builder().url(url).get().build()
             val resp = httpClient.newCall(req).execute()
             if (!resp.isSuccessful) {
@@ -822,7 +895,7 @@ object PcBridgeClient {
         } catch (e: Exception) {
             AgentLogger.log(
                 "BRIDGE",
-                "relay 下载失败：${e.javaClass.simpleName}: ${e.message}"
+                "relay 下载失败：${e.describe}"
             )
             replyRelayResult(ws, msg, sourceClient, relayId, false, "下载失败：${e.message}")
         }
@@ -849,7 +922,7 @@ object PcBridgeClient {
         } catch (e: Exception) {
             AgentLogger.log(
                 "BRIDGE",
-                "回复 relay 结果失败：${e.javaClass.simpleName}: ${e.message}"
+                "回复 relay 结果失败：${e.describe}"
             )
         }
     }
@@ -873,7 +946,7 @@ object PcBridgeClient {
         } catch (e: Exception) {
             AgentLogger.log(
                 "BRIDGE",
-                "请求 device_info 失败：${e.javaClass.simpleName}: ${e.message}"
+                "请求 device_info 失败：${e.describe}"
             )
             return false
         }
@@ -946,7 +1019,7 @@ object PcBridgeClient {
         try {
             AgentLogger.log(
                 "BRIDGE",
-                "上传开始：$fileName（${if (contentLength > 0) formatFileSize(contentLength) else "大小未知"}）→ $url"
+                "上传开始：$fileName（${if (contentLength > 0) formatFileSize(contentLength) else "大小未知"}）→ ${url.substringBefore("?")}（token 已隐藏）"
             )
             val body = StreamRequestBody(contentLength, openStream, onProgress)
             val req = Request.Builder().url(url).post(body).build()
@@ -966,6 +1039,12 @@ object PcBridgeClient {
                     //   - 403 forbidden（token 不匹配）
                     //   - 500 upload failed（目录不可写 / 磁盘满）
                     //   - 404 not found（服务没在跑或被反向代理吞了）
+                    // 403 = 对端换了 token（或本端缓存过期）：清缓存触发重新协商，
+                    // 否则 ensureHttpInfo 见 token 非空就直接复用旧值，永久 403。
+                    if (resp.code == 403) {
+                        _httpPort.value = 0
+                        _httpToken.value = ""
+                    }
                     AgentLogger.log(
                         "BRIDGE",
                         "上传失败 HTTP ${resp.code}：响应=${text.take(500)}"
@@ -981,9 +1060,9 @@ object PcBridgeClient {
             }
             AgentLogger.log(
                 "BRIDGE",
-                "上传异常：${e.javaClass.simpleName}: ${e.message}"
+                "上传异常：${e.describe}"
             )
-            false to "上传失败：${e.javaClass.simpleName}: ${e.message}"
+            false to "上传失败：${e.describe}"
         }
     }
 
@@ -1023,14 +1102,19 @@ object PcBridgeClient {
         val tmp = File(localFile.parentFile, localFile.name + ".part")
 
         try {
+            // token 是全权凭证，日志只记不含查询串的地址（与上传/relay 路径一致）
             AgentLogger.log(
                 "BRIDGE",
-                "下载开始：$url → ${localFile.absolutePath}"
+                "下载开始：${url.substringBefore("?")} → ${localFile.absolutePath}"
             )
             val req = Request.Builder().url(url).get().build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     val body = try { resp.body.string() } catch (_: Exception) { "" }
+                    if (resp.code == 403) {
+                        _httpPort.value = 0
+                        _httpToken.value = ""
+                    }
                     AgentLogger.log("BRIDGE", "下载失败 HTTP ${resp.code}：${body.take(200)}")
                     return@withContext false to "HTTP ${resp.code}：${body.take(200)}"
                 }
@@ -1078,7 +1162,7 @@ object PcBridgeClient {
             try { tmp.delete() } catch (_: Exception) { }
             AgentLogger.log(
                 "BRIDGE",
-                "下载异常：${e.javaClass.simpleName}: ${e.message}"
+                "下载异常：${e.describe}"
             )
             false to "下载失败：${e.message}"
         }
@@ -1123,11 +1207,11 @@ object PcBridgeClient {
         )
         try {
             ws.send(relayMsg.encodeToString())
-            AgentLogger.log("BRIDGE", "relay 消息已发送：relayId=$relayId → $targetClientId")
+            AgentLogger.debug("BRIDGE", "relay 消息已发送：relayId=$relayId → $targetClientId")
         } catch (e: Exception) {
             AgentLogger.log(
                 "BRIDGE",
-                "relay 消息发送失败：${e.javaClass.simpleName}: ${e.message}"
+                "relay 消息发送失败：${e.describe}"
             )
             throw RuntimeException("发送 relay 消息失败：${e.message}")
         }
@@ -1162,7 +1246,7 @@ object PcBridgeClient {
             }
             AgentLogger.log(
                 "BRIDGE",
-                "listPeers 失败：${e.javaClass.simpleName}: ${e.message}"
+                "listPeers 失败：${e.describe}"
             )
             pending.remove(id)
             emptyList()
@@ -1211,7 +1295,7 @@ object PcBridgeClient {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "BRIDGE",
-                    "回复 list_tools（settings 未就绪）失败：${e.javaClass.simpleName}: ${e.message}"
+                    "回复 list_tools（settings 未就绪）失败：${e.describe}"
                 )
             }
             return
@@ -1235,14 +1319,14 @@ object PcBridgeClient {
         } catch (e: Exception) {
             AgentLogger.log(
                 "BRIDGE",
-                "枚举本机工具失败：${e.javaClass.simpleName}: ${e.message}"
+                "枚举本机工具失败：${e.describe}"
             )
             try {
                 ws.send(BridgeMessage.toolsList(msg.id, EndpointId.PHONE, emptyPayload).encodeToString())
             } catch (e2: Exception) {
                 AgentLogger.log(
                     "BRIDGE",
-                    "回复 list_tools（降级空列表）失败：${e2.javaClass.simpleName}: ${e2.message}"
+                    "回复 list_tools（降级空列表）失败：${e2.describe}"
                 )
             }
         }
@@ -1259,7 +1343,7 @@ object PcBridgeClient {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "BRIDGE",
-                    "回复 toolResult（未就绪）失败：${e.javaClass.simpleName}: ${e.message}"
+                    "回复 toolResult（未就绪）失败：${e.describe}"
                 )
             }
             return
@@ -1267,7 +1351,7 @@ object PcBridgeClient {
 
         // 远端工具调用的显式授权层（默认关闭，桥接本身已有 token 认证）。
         // 只覆盖写/执行类工具：adb 的 tap/swipe 等高频控制不在此列，
-        // 否则实时投屏时每次点击都要手机端确认，体验会崩。
+        // 否则高频远程操作时每次点击都要手机端确认，体验会崩。
         if (settings.requireConfirmRemoteCall && tool in REMOTE_CONFIRM_TOOLS) {
             val approved = net.xinkong.furagent.core.ConfirmationBroker.request(
                 "电脑端远程调用确认",
@@ -1299,7 +1383,7 @@ object PcBridgeClient {
             }
             AgentLogger.log(
                 "BRIDGE",
-                "执行远端工具 $tool 异常：${e.javaClass.simpleName}: ${e.message}"
+                "执行远端工具 $tool 异常：${e.describe}"
             )
             "执行异常：${e.message}" to false
         }
@@ -1309,7 +1393,7 @@ object PcBridgeClient {
         } catch (e: Exception) {
             AgentLogger.log(
                 "BRIDGE",
-                "回复工具 $tool 结果失败：${e.javaClass.simpleName}: ${e.message}"
+                "回复工具 $tool 结果失败：${e.describe}"
             )
         }
     }
@@ -1340,7 +1424,7 @@ object PcBridgeClient {
         } catch (e: Exception) {
             AgentLogger.log(
                 "BRIDGE",
-                "重写 write_file 路径失败，用原始 args：${e.javaClass.simpleName}: ${e.message}"
+                "重写 write_file 路径失败，用原始 args：${e.describe}"
             )
             argsJson
         }
@@ -1367,7 +1451,7 @@ object PcBridgeClient {
             }
             AgentLogger.log(
                 "BRIDGE",
-                "刷新远端工具失败：${e.javaClass.simpleName}: ${e.message}"
+                "刷新远端工具失败：${e.describe}"
             )
             pending.remove(id)
             false
@@ -1400,7 +1484,7 @@ object PcBridgeClient {
             }
             AgentLogger.log(
                 "BRIDGE",
-                "调用远端工具 $tool 失败：${e.javaClass.simpleName}: ${e.message}"
+                "调用远端工具 $tool 失败：${e.describe}"
             )
             pending.remove(id)
             "失败：${e.message}"
@@ -1441,7 +1525,7 @@ object PcBridgeClient {
         } catch (e: Exception) {
             AgentLogger.log(
                 "NOTIFY",
-                "转发通知失败：${e.javaClass.simpleName}: ${e.message}"
+                "转发通知失败：${e.describe}"
             )
             false
         }
@@ -1481,7 +1565,7 @@ object PcBridgeClient {
         } catch (e: Exception) {
             AgentLogger.log(
                 "BRIDGE",
-                "WOL 前关闭旧 socket 失败：${e.javaClass.simpleName}: ${e.message}"
+                "WOL 前关闭旧 socket 失败：${e.describe}"
             )
         }
         webSocket = null
@@ -1515,7 +1599,7 @@ object PcBridgeClient {
                 } catch (e: Exception) {
                     AgentLogger.log(
                         "BRIDGE",
-                        "更新已知电脑时间失败（MAC=$normalized）：${e.javaClass.simpleName}: ${e.message}"
+                        "更新已知电脑时间失败（MAC=$normalized）：${e.describe}"
                     )
                 }
                 return true

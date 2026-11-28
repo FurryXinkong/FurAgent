@@ -1,15 +1,17 @@
 package net.xinkong.furagent.desktop.ui
+import net.xinkong.furagent.shared.ui.furSpec
+import net.xinkong.furagent.shared.ui.Motion
+import net.xinkong.furagent.shared.ui.furAnimateItem
+import net.xinkong.furagent.shared.ui.CompactDropdownMenu
+import net.xinkong.furagent.shared.ui.CompactDropdownMenuItem
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,12 +21,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import net.xinkong.furagent.desktop.core.UiRefreshBus
 import net.xinkong.furagent.desktop.data.Memory
 import net.xinkong.furagent.desktop.data.MemoryStore
-import net.xinkong.furagent.desktop.ui.theme.Radius
-import net.xinkong.furagent.desktop.ui.theme.Spacing
 import net.xinkong.furagent.shared.icons.Icons
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.Spacing
+import net.xinkong.furagent.shared.ui.FurEmptyState
 import net.xinkong.furagent.shared.util.DateFormats
 
 /**
@@ -51,8 +57,13 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
     var detailMemory by remember { mutableStateOf<Memory?>(null) }
     // 页签：all / summary / normal
     var tab by remember { mutableStateOf("all") }
-    // 最新在前：Store 保持升序是为 prompt 注入 takeLast 取最新，这里只翻转展示
-    val allMemories = remember(refreshKey) { MemoryStore.list().asReversed() }
+    val scope = rememberCoroutineScope()
+    // 最新在前：Store 保持升序是为 prompt 注入 takeLast 取最新，这里只翻转展示。
+    // list() 可能触发 readText + 全量 JSON 解析，必须在 IO 线程做。
+    var allMemories by remember { mutableStateOf(emptyList<Memory>()) }
+    LaunchedEffect(refreshKey) {
+        allMemories = withContext(Dispatchers.IO) { MemoryStore.list().asReversed() }
+    }
     val summaryCount = allMemories.count { it.sessionId.isNotBlank() }
     val normalCount = allMemories.size - summaryCount
     val tabFiltered = remember(allMemories, tab) {
@@ -92,7 +103,7 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
         ) {
             // 页签：全部 / 会话摘要 / 普通记忆
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MemoryTab(net.xinkong.furagent.shared.i18n.Localization.t("ui.all"), allMemories.size, tab == "all") { tab = "all" }
+                MemoryTab(net.xinkong.furagent.shared.i18n.Localization.t("common.all"), allMemories.size, tab == "all") { tab = "all" }
                 MemoryTab(net.xinkong.furagent.shared.i18n.Localization.t("ui.conversation_summary"), summaryCount, tab == "summary") { tab = "summary" }
                 MemoryTab(net.xinkong.furagent.shared.i18n.Localization.t("ui.regular_memory"), normalCount, tab == "normal") { tab = "normal" }
             }
@@ -114,11 +125,41 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
             )
         }
 
+        if (showAdd) {
+            DesktopInlineEditor(
+                value = "",
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_memory"),
+                placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_the_user_is_an_android_developer"),
+                singleLine = false,
+                onSave = { text ->
+                    MemoryStore.add(text)
+                    refreshKey++
+                    showAdd = false
+                },
+                onCancel = { showAdd = false },
+                modifier = Modifier.padding(horizontal = Spacing.PAGE_H, vertical = 6.dp)
+            )
+        }
+        editingMemory?.let { m ->
+            DesktopInlineEditor(
+                value = m.content,
+                title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_memory"),
+                singleLine = false,
+                onSave = { text ->
+                    MemoryStore.update(m.id, text)
+                    refreshKey++
+                    editingMemory = null
+                },
+                onCancel = { editingMemory = null },
+                modifier = Modifier.padding(horizontal = Spacing.PAGE_H, vertical = 6.dp)
+            )
+        }
+
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             if (filtered.isEmpty()) {
                 EmptyMemoryState(isEmpty = allMemories.isEmpty())
             } else {
-                LazyColumn(
+                ScrollableLazyColumn(
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         horizontal = Spacing.PAGE_H,
@@ -128,24 +169,24 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
                 ) {
                     items(filtered, key = { it.id }) { m ->
                         Box(
-                            Modifier.animateItem(
-                                fadeInSpec = tween(220),
-                                placementSpec = tween(260),
-                                fadeOutSpec = tween(160)
-                            )
+                            furAnimateItem()
                         ) {
                             MemoryRow(
                                 memory = m,
                                 onToggleEnabled = { enabled ->
-                                    MemoryStore.setEnabled(m.id, enabled)
-                                    refreshKey++
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { MemoryStore.setEnabled(m.id, enabled) }
+                                        refreshKey++
+                                    }
                                 },
                                 onToggleMode = {
                                     val policy = net.xinkong.furagent.shared.memory.MemoryPolicy
                                     val next = if (policy.shouldInject(m.injectMode))
                                         policy.MODE_QUERY else policy.MODE_ALWAYS
-                                    MemoryStore.setMode(m.id, next)
-                                    refreshKey++
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { MemoryStore.setMode(m.id, next) }
+                                        refreshKey++
+                                    }
                                 },
                                 onOpenSession = { onOpenSession(m.sessionId) },
                                 onViewDetail = { detailMemory = m },
@@ -162,77 +203,6 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
                 }
             }
         }
-    }
-
-    editingMemory?.let { m ->
-        var draft by remember(m.id) { mutableStateOf(m.content) }
-        GlassDialog(
-            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.edit_memory"),
-            onDismiss = { editingMemory = null },
-            width = 560.dp,
-            content = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GlassTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        singleLine = false,
-                        minLines = 4,
-                        maxLines = 12
-                    )
-                    HintText(net.xinkong.furagent.shared.i18n.Localization.t("ui.takes_effect_on_the_next_conversation"))
-                }
-            },
-            actions = {
-                TextButton(onClick = { editingMemory = null }) {
-                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary())
-                }
-                TextButton(onClick = {
-                    if (draft.isNotBlank()) {
-                        MemoryStore.update(m.id, draft.trim())
-                        refreshKey++
-                    }
-                    editingMemory = null
-                }) {
-                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.save"), color = AccentColor(), fontWeight = FontWeight.SemiBold)
-                }
-            }
-        )
-    }
-
-    if (showAdd) {
-        var draft by remember { mutableStateOf("") }
-        GlassDialog(
-            title = net.xinkong.furagent.shared.i18n.Localization.t("ui.add_memory"),
-            onDismiss = { showAdd = false },
-            width = 560.dp,
-            content = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GlassTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        singleLine = false,
-                        minLines = 4,
-                        maxLines = 12,
-                        placeholder = net.xinkong.furagent.shared.i18n.Localization.t("ui.e_g_the_user_is_an_android_developer")
-                    )
-                }
-            },
-            actions = {
-                TextButton(onClick = { showAdd = false }) {
-                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"), color = TextSecondary())
-                }
-                TextButton(onClick = {
-                    if (draft.isNotBlank()) {
-                        MemoryStore.add(draft.trim())
-                        refreshKey++
-                        ToastBus.info(net.xinkong.furagent.shared.i18n.Localization.t("ui.added"))
-                    }
-                    showAdd = false
-                }) {
-                    Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.add"), color = AccentColor(), fontWeight = FontWeight.SemiBold)
-                }
-            }
-        )
     }
 
     pendingDelete?.let { m ->
@@ -277,7 +247,7 @@ fun MemoryPage(onOpenSession: (String) -> Unit = {}) {
 private fun MemoryTab(label: String, count: Int, selected: Boolean, onClick: () -> Unit) {
     val bg by animateColorAsState(
         if (selected) AccentColor() else CardStrongColor(),
-        tween(140), label = "memoryTabBg"
+        furSpec(Motion.QUICK_MS), label = "memoryTabBg"
     )
     Row(
         Modifier.clip(RoundedCornerShape(Radius.SM))
@@ -304,32 +274,15 @@ private fun MemoryTab(label: String, count: Int, selected: Boolean, onClick: () 
 
 @Composable
 private fun EmptyMemoryState(isEmpty: Boolean) {
-    Column(
-        Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Icon(
-            Icons.Default.Psychology,
-            contentDescription = null,
-            tint = TextMuted(),
-            modifier = Modifier.size(56.dp)
-        )
-        Spacer(Modifier.height(16.dp))
-        Text(
-            if (isEmpty) net.xinkong.furagent.shared.i18n.Localization.t("ui.no_memories_yet") else net.xinkong.furagent.shared.i18n.Localization.t("ui.no_matches_2"),
-            fontSize = 15.sp,
-            color = TextSecondary()
-        )
-        if (isEmpty) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                net.xinkong.furagent.shared.i18n.Localization.t("ui.tell_ai_in_chat_remember_i_don_t_like_cilantro_and_it_saves"),
-                fontSize = 12.sp,
-                color = TextMuted()
-            )
-        }
-    }
+    FurEmptyState(
+        icon = Icons.Default.Psychology,
+        title = net.xinkong.furagent.shared.i18n.Localization.t(
+            if (isEmpty) "ui.no_memories_yet" else "ui.no_matches_2"
+        ),
+        subtitle = if (isEmpty) net.xinkong.furagent.shared.i18n.Localization.t(
+            "ui.tell_ai_in_chat_remember_i_don_t_like_cilantro_and_it_saves"
+        ) else null
+    )
 }
 
 // 记忆行
@@ -444,27 +397,27 @@ private fun MemoryRow(
                     tint = TextSecondary(),
                     size = 28.dp
                 )
-                DropdownMenu(
+                CompactDropdownMenu(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
                     containerColor = CardColor()
                 ) {
-                    DropdownMenuItem(
-                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.copy"), fontSize = 12.sp, color = TextPrimary()) },
+                    CompactDropdownMenuItem(
+                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.copy"), fontSize = 12.sp, color = TextPrimary()) },
                         onClick = { menuOpen = false; onCopy() }
                     )
                     if (isSummary) {
-                        DropdownMenuItem(
+                        CompactDropdownMenuItem(
                             text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.view_summary_details"), fontSize = 12.sp, color = TextPrimary()) },
                             onClick = { menuOpen = false; onViewDetail() }
                         )
                     }
-                    DropdownMenuItem(
-                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.edit"), fontSize = 12.sp, color = TextPrimary()) },
+                    CompactDropdownMenuItem(
+                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.edit"), fontSize = 12.sp, color = TextPrimary()) },
                         onClick = { menuOpen = false; onEdit() }
                     )
-                    DropdownMenuItem(
-                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.delete"), fontSize = 12.sp, color = ErrorColor()) },
+                    CompactDropdownMenuItem(
+                        text = { Text(net.xinkong.furagent.shared.i18n.Localization.t("common.delete"), fontSize = 12.sp, color = ErrorColor()) },
                         onClick = { menuOpen = false; onDelete() }
                     )
                 }
@@ -487,8 +440,8 @@ private fun SummaryDetailDialog(memory: Memory, onDismiss: () -> Unit) {
             if (detail == null) {
                 Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.this_summary_has_no_saved_details_possibly_from_an_older_ver"), fontSize = 13.sp, color = TextSecondary())
             } else {
-                Column(
-                    Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                ScrollableColumn(
+                    Modifier.heightIn(max = 520.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     DetailSection(net.xinkong.furagent.shared.i18n.Localization.t("ui.summary_result"), listOf(memory.content))
@@ -507,7 +460,7 @@ private fun SummaryDetailDialog(memory: Memory, onDismiss: () -> Unit) {
         },
         actions = {
             TextButton(onClick = onDismiss) {
-                Text(net.xinkong.furagent.shared.i18n.Localization.t("ui.close"), color = AccentColor(), fontWeight = FontWeight.SemiBold)
+                Text(net.xinkong.furagent.shared.i18n.Localization.t("common.close"), color = AccentColor(), fontWeight = FontWeight.SemiBold)
             }
         }
     )

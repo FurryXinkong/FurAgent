@@ -31,6 +31,7 @@ object MemoryBackup {
     const val KEY_ENABLED = MemoryFormat.FIELD_ENABLED
     const val KEY_INJECT_MODE = MemoryFormat.FIELD_INJECT_MODE
     const val KEY_SESSION_ID = MemoryFormat.FIELD_SESSION_ID
+    const val KEY_GROUP_ID = MemoryFormat.FIELD_GROUP_ID
     const val KEY_SUMMARY_DETAIL = MemoryFormat.FIELD_SUMMARY_DETAIL
 
     /** 备份格式版本：新格式为 3（含 enabled/injectMode/sessionId/summaryDetail）。 */
@@ -50,10 +51,9 @@ object MemoryBackup {
         val enabled: Boolean = true,
         val injectMode: String = "",
         val sessionId: String = "",
+        val groupId: String = "",
         val summaryDetail: String = "",
     ) {
-        /** 旧版备份：缺 injectMode 或缺 id，需要兼容处理。 */
-        val isLegacy: Boolean get() = injectMode.isBlank() || id.isBlank()
     }
 
     /** 导出：写全字段。空的可选字段也写明，保证跨端字段契约一致。 */
@@ -64,6 +64,7 @@ object MemoryBackup {
         put(KEY_ENABLED, e.enabled)
         put(KEY_INJECT_MODE, e.injectMode)
         put(KEY_SESSION_ID, e.sessionId)
+        put(KEY_GROUP_ID, e.groupId)
         put(KEY_SUMMARY_DETAIL, e.summaryDetail)
     }
 
@@ -89,6 +90,7 @@ object MemoryBackup {
             enabled = if (o.has(KEY_ENABLED)) o.getBoolean(KEY_ENABLED) else true,
             injectMode = o.optString(KEY_INJECT_MODE, ""),
             sessionId = o.optString(KEY_SESSION_ID, ""),
+            groupId = o.optString(KEY_GROUP_ID, "").trim(),
             summaryDetail = o.optString(KEY_SUMMARY_DETAIL, ""),
         )
     }

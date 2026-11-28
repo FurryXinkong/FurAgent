@@ -4,22 +4,19 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import net.xinkong.furagent.desktop.data.*
+import net.xinkong.furagent.desktop.data.DesktopSessionStore
+import net.xinkong.furagent.desktop.data.ScheduleStore
+import net.xinkong.furagent.desktop.data.ScheduledTask
 import net.xinkong.furagent.desktop.system.DesktopLogger
 import net.xinkong.furagent.desktop.system.DesktopNotifier
 import net.xinkong.furagent.desktop.tools.DesktopTools
+import net.xinkong.furagent.desktop.workbench.AgentWorkLoop
 import net.xinkong.furagent.shared.data.ChatMessage
-import net.xinkong.furagent.shared.util.AnthropicCompat
-import net.xinkong.furagent.shared.util.ApiProtocol
-import net.xinkong.furagent.shared.util.DateFormats
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
+import net.xinkong.furagent.shared.util.describe
+import net.xinkong.furagent.shared.workbench.AgentWorkBoard
+import net.xinkong.furagent.shared.workbench.WorkbenchBridge
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -51,11 +48,6 @@ object TaskScheduler {
     private val _agentResults = MutableSharedFlow<AgentResultEvent>(extraBufferCapacity = 8)
     val agentResults: SharedFlow<AgentResultEvent> = _agentResults.asSharedFlow()
 
-    /** run_agent 专用：非流式 LLM 调用 */
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .build()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -75,14 +67,13 @@ object TaskScheduler {
     fun start() {
         if (loopJob?.isActive == true) return
         loopJob = scope.launch {
-            log("调度器已启动（${TICK_INTERVAL_MS}ms 轮询）")
             while (isActive) {
                 try {
                     tick()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    log("tick 异常：${e.javaClass.simpleName}: ${e.message}")
+                    log("tick 异常：${e.describe}")
                 }
                 delay(TICK_INTERVAL_MS.milliseconds)
             }
@@ -92,7 +83,6 @@ object TaskScheduler {
     fun stop() {
         loopJob?.cancel()
         loopJob = null
-        log("调度器已停止")
     }
 
     fun isRunning(): Boolean = loopJob?.isActive == true
@@ -156,7 +146,7 @@ object TaskScheduler {
                         taskJob?.cancel()
                     } catch (_: CancellationException) {
                     } catch (e: Exception) {
-                        log("超时 kill 异常：${e.javaClass.simpleName}: ${e.message}")
+                        log("超时 kill 异常：${e.describe}")
                     }
                 }
                 try {
@@ -164,7 +154,7 @@ object TaskScheduler {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    log("任务执行异常：${e.javaClass.simpleName}: ${e.message}")
+                    log("任务执行异常：${e.describe}")
                 } finally {
                     timeoutJob.cancel()
                     // 兜底清理：正常结束路径下 withTask 的 finally 已移除 task；
@@ -193,14 +183,6 @@ object TaskScheduler {
         if (pendingUpdates.isNotEmpty() || pendingDeletes.isNotEmpty()) {
             withContext(Dispatchers.IO) {
                 ScheduleStore.batchUpdate(pendingUpdates, pendingDeletes)
-            }
-            // 不用解构赋值（字段顺序一变就静默错位），改用属性访问。
-            for ((id, triggerTime, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, description) in pendingUpdates) {
-                val label = description.ifBlank { id.take(8) }
-                log("「$label」下次：${DateFormats.formatDateTime(triggerTime)}")
-            }
-            for (id in pendingDeletes) {
-                log("「${id.take(8)}」已完成，移除")
             }
         }
     }
@@ -300,208 +282,62 @@ object TaskScheduler {
                 log("命令结果：${result.output.take(200)}")
             }
 
-            "run_agent" -> executeAgent(task)
+            "run_agent" -> enqueueScheduleAgent(task)
 
             else -> log("未知 action：${task.action}")
         }
     }
 
     /**
-     * 能力对齐 Android run_agent 动作执行。
-     *
-     * 调用当前模型配置的 LLM API（非流式），
-     * 任务绑定了 sessionId 时把回复作为 assistant 消息写回该会话，
-     * 否则只发系统通知。
+     * 定时 run_agent 排进工作台：和 wake、脚本事件共用同一执行链。
+     * 会话绑定随工单走，结果由工作循环写回同一个会话。
      */
-    private suspend fun executeAgent(task: ScheduledTask) {
-        val prompt = task.prompt.trim()
-        if (prompt.isBlank()) {
+    private fun enqueueScheduleAgent(task: ScheduledTask) {
+        if (task.prompt.isBlank()) {
             log("run_agent 缺少 prompt")
             return
         }
-
-        val settings = withContext(Dispatchers.IO) { DesktopSettings.load() }
-        val profile = settings.currentProfile()
-        if (profile == null) {
-            DesktopNotifier.notify("AI 任务失败", "未配置模型")
-            return
-        }
-        val keyResult = ApiKeyResolver.resolve(settings, profile)
-        if (keyResult !is ApiKeyResolver.Result.Found) {
-            DesktopNotifier.notify("AI 任务失败", "无法获取 API Key")
-            return
-        }
-
-        log("run_agent 开始：${prompt.take(100)}")
-
-        // 走完整的 Agent 循环（工具 + 记忆 + 多轮），而不是单次非流式请求。
-        // 旧实现只发一次 chat/completions，AI 无法调工具、看不到记忆，
-        // 定时任务能做的事被锁死在「纯文本问答」。
-        // 与 Android 端对齐 绑定了 sessionId 时把该会话历史作为上下文，
-        // 之前只把结果写回会话、不带上下文，用户期望的「AI 记得之前聊过什么」落空。
-        val baseHistory = if (task.sessionId.isNotBlank()) {
-            withContext(Dispatchers.IO) {
-                DesktopSessionStore.load(task.sessionId)?.messages.orEmpty()
-            }
-        } else emptyList()
-        val history = baseHistory + ChatMessage(role = "user", content = prompt)
-        val result = try {
-            DesktopAgent.runTurn(
-                settings = settings,
-                history = history,
-                onUpdate = { },
-                onThinking = { },
-                onError = { err -> log("run_agent 错误：$err") },
-                onReasoning = { },
-                onStream = { },
-                onStreamCommit = { },
-                // sessionId 用 schedule_ 前缀：不写进用户会话，但超时 timer 能精确 cancel
-                sessionId = "schedule_${task.id}",
-                // 定时任务必须限轮：无人盯着，跑飞了就是纯烧钱
-                maxLoopsOverride = MAX_SCHEDULED_LOOPS
+        val result = WorkbenchBridge.submit(
+            net.xinkong.furagent.desktop.data.DesktopPaths.dataDir(),
+            WorkbenchBridge.Submit(
+                source = AgentWorkBoard.SOURCE_TIMER,
+                kind = "run_agent",
+                title = task.description.ifBlank { "Scheduled agent task" },
+                detail = "Scheduled run_agent task",
+                prompt = task.prompt,
+                fingerprint = AgentWorkBoard.fingerprint(
+                    AgentWorkBoard.SOURCE_TIMER, "run_agent",
+                    "${task.id}|${System.currentTimeMillis() / 1000L}"
+                ),
+                priority = 5,
+                action = AgentWorkBoard.ACTION_AGENT,
+                sessionId = task.sessionId
             )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            log("run_agent 异常：${e.javaClass.simpleName}: ${e.message}")
-            DesktopNotifier.notify("AI 任务失败", e.message ?: "未知错误")
-            return
-        }
-
-        // 取最后一条 assistant 正文作为结果
-        val content = result.lastOrNull {
-            it.role == "assistant" && it.type == "text" && it.content.isNotBlank()
-        }?.content
-
-        if (content == null) {
-            DesktopNotifier.notify("AI 任务失败", "模型未返回内容")
-            return
-        }
-
-        log("run_agent 完成：${content.take(200)}")
-
-        // 结果回流：写入会话
-        if (task.sessionId.isNotBlank()) {
-            val session = withContext(Dispatchers.IO) { DesktopSessionStore.load(task.sessionId) }
-            if (session != null) {
-                val msg = ChatMessage(
-                    role = "assistant",
-                    content = content,
-                    // agent_interject：轮次边界标记，分组时独立成句，不并入上一轮工作过程
-                    type = "agent_interject"
-                )
-                withContext(Dispatchers.IO) {
-                    DesktopSessionStore.save(
-                        session.copy(
-                            messages = session.messages + msg,
-                            updatedAt = System.currentTimeMillis()
-                        )
-                    )
-                }
-                log("结果已写入会话 ${task.sessionId}")
-                // 通知 UI：当前正开着这个会话时立即把消息显示出来
-                _agentResults.tryEmit(AgentResultEvent(task.sessionId, msg))
-            } else {
-                log("会话不存在，跳过写回：${task.sessionId}")
-            }
-        }
-
-        DesktopNotifier.notify("AI 已回复", content.take(200))
+        )
+        if (result.queued) AgentWorkLoop.signal()
     }
 
-    /**
-     * 非流式 chat/completions 调用（与 SessionSummarizer 同套路）。
-     *
-     * 保留作为轻量入口（不需要工具/多轮的场景），已支持 Anthropic 协议。
-     */
-    private fun callAgentModel(
-        apiKey: String,
-        baseUrl: String,
-        model: String,
-        temperature: Double,
-        prompt: String,
-        protocol: String = ""
-    ): String? {
-        val isAnthropic = ApiProtocol.normalize(protocol) == ApiProtocol.ANTHROPIC
-        val systemText = "你是一个定时任务助手。根据用户的提示生成简洁的回复。不要使用工具。"
 
-        val body = if (isAnthropic) {
-            // Anthropic：system 在顶层，消息里不能有 role=system
-            AnthropicCompat.buildRequestBody(
-                model = model,
-                openAiMessages = JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("role", "system")
-                        put("content", systemText)
-                    })
-                    put(JSONObject().apply {
-                        put("role", "user")
-                        put("content", prompt)
-                    })
-                },
-                openAiTools = JSONArray(),
-                temperature = temperature,
-                maxTokens = 1024,
-                stream = false
+    /**
+     * 外部主动消息写回会话（作息唤醒等）。
+     * 复用 run_agent 的同一条回流通道：落盘 + 通知 UI 立即显示。
+     */
+    suspend fun pushAssistantMessage(
+        sessionId: String,
+        content: String,
+        type: String = "agent_interject"
+    ): Boolean {
+        if (sessionId.isBlank() || content.isBlank()) return false
+        val session = withContext(Dispatchers.IO) { DesktopSessionStore.load(sessionId) } ?: return false
+        val msg = ChatMessage(role = "assistant", content = content, type = type)
+        withContext(Dispatchers.IO) {
+            DesktopSessionStore.save(
+                session.copy(messages = session.messages + msg, updatedAt = System.currentTimeMillis())
             )
-        } else {
-            JSONObject().apply {
-                put("model", model)
-                put("messages", JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("role", "system")
-                        put("content", systemText)
-                    })
-                    put(JSONObject().apply {
-                        put("role", "user")
-                        put("content", prompt)
-                    })
-                })
-                put("stream", false)
-                put("temperature", temperature)
-                put("max_tokens", 1024)
-            }
         }
-
-        val requestBuilder = Request.Builder()
-            .url(baseUrl)
-            .addHeader("Content-Type", "application/json")
-        if (isAnthropic) {
-            requestBuilder.addHeader("x-api-key", apiKey)
-            requestBuilder.addHeader("anthropic-version", AnthropicCompat.API_VERSION)
-        } else {
-            requestBuilder.addHeader("Authorization", "Bearer $apiKey")
-        }
-        val request = requestBuilder
-            .post(body.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-
-        httpClient.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                log("run_agent API 错误：HTTP ${resp.code}")
-                return null
-            }
-            val raw = resp.body.string()
-            if (isAnthropic) {
-                val (text, _) = AnthropicCompat.parseNonStreamResponse(raw)
-                return text.takeIf { it.isNotBlank() }
-            }
-            val json = JSONObject(raw)
-            val msg = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-            val text = msg?.optString("content", "").orEmpty()
-            if (text.isNotBlank()) return text
-            // 推理模型正文为空时回退思考内容（聊胜于无）
-            return msg?.optString("reasoning_content", "").orEmpty().takeIf { it.isNotBlank() }
-        }
+        _agentResults.tryEmit(AgentResultEvent(sessionId, msg))
+        return true
     }
-
-    /**
-     * 定时任务的最大工具循环轮数。
-     *
-     * 定时任务无人盯着，跑飞了就是纯烧钱，所以硬限 8 轮。
-     * 比主会话默认值小得多。
-     */
-    private const val MAX_SCHEDULED_LOOPS = 8
 
     private fun log(msg: String) {
         DesktopLogger.info("TaskScheduler", msg)

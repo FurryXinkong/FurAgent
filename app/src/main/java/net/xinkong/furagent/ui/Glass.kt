@@ -11,7 +11,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -30,27 +29,41 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import net.xinkong.furagent.shared.icons.Icons
-import net.xinkong.furagent.ui.theme.AppRadius
-import net.xinkong.furagent.ui.theme.DarkSuccess
-import net.xinkong.furagent.ui.theme.LightSuccess
+import net.xinkong.furagent.shared.ui.Radius
+import net.xinkong.furagent.shared.ui.FurUi
+import net.xinkong.furagent.shared.ui.FurDivider
+import net.xinkong.furagent.shared.ui.FurSectionTitle
+import net.xinkong.furagent.shared.ui.FurEmptyState
+import net.xinkong.furagent.shared.ui.furContainerShape
+import net.xinkong.furagent.shared.ui.FurLevel
+import net.xinkong.furagent.shared.ui.SemanticLevel
 
 // 玻璃色
 
-// 统一代码 语义状态色收口：页面不再硬编码 0x34C759/0xF59E0B/0xEF4444，
-// 与桌面端 ErrorColor/WarningColor/ResultColor 命名对称。
+// 语义状态色统一收口到 shared 的 SemanticLevel。
+// 保留同名函数是为了不改动数十处调用点，但色值只有这一处真相源。
+// ink 变体用于文字 / 图标：fill 直接当小字颜色时对比度不足。
 
-/** 成功/在线绿：随明暗取主题 Success 值。 */
+/** 成功/在线绿（ink）：随明暗取 SemanticLevel 的 INFO ink。 */
 @Composable
-fun SuccessColor(): Color =
-    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) DarkSuccess else LightSuccess
+fun SuccessColor(): Color {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    return SemanticLevel.ink(FurLevel.INFO, dark)
+}
 
-/** 警告琥珀（与桌面端双主题同值对齐）。 */
+/** 警告琥珀（ink）：与桌面端 WarningColor 同源。 */
 @Composable
-fun WarningColor(): Color = Color(0xFFF59E0B)
+fun WarningColor(): Color {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    return SemanticLevel.ink(FurLevel.WARN, dark)
+}
 
-/** 状态错误红（与桌面端 ErrorColor 同值；区别于 colorScheme.error 的系统红）。 */
+/** 状态错误红（ink）：与桌面端 ErrorColor 同源。 */
 @Composable
-fun ErrorColor(): Color = Color(0xFFEF4444)
+fun ErrorColor(): Color {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    return SemanticLevel.ink(FurLevel.ERROR, dark)
+}
 
 // 玻璃色委托到 shared（本地保留同名函数保持向后兼容，调用方无需改 import）
 
@@ -60,7 +73,6 @@ fun ErrorColor(): Color = Color(0xFFEF4444)
 @Composable fun glassInputBg() = net.xinkong.furagent.shared.ui.glassInputBg()
 @Composable fun glassInputBorder() = net.xinkong.furagent.shared.ui.glassInputBorder()
 @Composable fun glassDivider() = net.xinkong.furagent.shared.ui.glassDivider()
-@Composable fun glassTopBarBg() = net.xinkong.furagent.shared.ui.glassTopBarBg()
 @Composable fun glassFloatingBg() = net.xinkong.furagent.shared.ui.glassFloatingBg()
 @Composable fun glassPageBg() = net.xinkong.furagent.shared.ui.glassPageBg()
 
@@ -91,13 +103,10 @@ fun GlassBackground(content: @Composable () -> Unit = {}) {
 
     val primary = MaterialTheme.colorScheme.primary
     val tertiary = MaterialTheme.colorScheme.tertiary
-    val violet = Color(0xFF7C5CFF)
-    val mint = Color(0xFF3ECFB2)
 
-    val a1 = if (isDark) 0.14f else 0.13f
-    val a2 = if (isDark) 0.11f else 0.10f
-    val a3 = if (isDark) 0.085f else 0.075f
-    val a4 = if (isDark) 0.060f else 0.055f
+    // 「简而美」：背景只用同色系双晕，不再叠紫色/薄荷色光斑。
+    val a1 = if (isDark) 0.06f else 0.13f
+    val a2 = if (isDark) 0.04f else 0.10f
 
     Box(
         modifier = Modifier
@@ -146,41 +155,6 @@ fun GlassBackground(content: @Composable () -> Unit = {}) {
                     shape = CircleShape
                 )
         )
-        // 右上紫色晕
-        Box(
-            modifier = Modifier
-                .size(screenW * 1.0f)
-                .align(Alignment.TopEnd)
-                .offset(x = screenW * 0.30f, y = -screenH * 0.08f)
-                .background(
-                    Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to violet.copy(alpha = a3),
-                            0.40f to violet.copy(alpha = a3 * 0.30f),
-                            1.00f to Color.Transparent
-                        )
-                    ),
-                    shape = CircleShape
-                )
-        )
-        // 左下薄荷色晕（让底部不空）
-        Box(
-            modifier = Modifier
-                .size(screenW * 1.2f)
-                .align(Alignment.BottomStart)
-                .offset(x = -screenW * 0.30f, y = screenH * 0.30f)
-                .background(
-                    Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to mint.copy(alpha = a4),
-                            0.50f to mint.copy(alpha = a4 * 0.20f),
-                            1.00f to Color.Transparent
-                        )
-                    ),
-                    shape = CircleShape
-                )
-        )
-
         content()
     }
 }
@@ -214,17 +188,6 @@ fun ApplyBackgroundBlur(enabled: Boolean = true) {
     }
 }
 
-@Composable
-fun GlassDragHandle() {
-    Box(
-        modifier = Modifier
-            .padding(vertical = 12.dp)
-            .width(36.dp)
-            .height(4.dp)
-            .clip(RoundedCornerShape(AppRadius.HAIRLINE))
-            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f))
-    )
-}
 
 // 页面模板 PocoPageTopBar
 
@@ -282,7 +245,7 @@ fun PocoPageTopBar(
             IconButton(onClick = onBack) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("ui.back"),
+                    contentDescription = net.xinkong.furagent.shared.i18n.Localization.t("common.back"),
                     tint = MaterialTheme.colorScheme.onBackground
                 )
             }
@@ -307,7 +270,7 @@ fun PocoPageTopBar(
 // 统一调用 PocoCard { ... }。若需特殊底色（警告/错误），
 // 直接内层 Column 加背景色，或明确注释原因手写 Surface。
 
-// 分组的折叠标题用 PocoGroupTitle，分割线用 PocoDivider，
+// 分组的折叠标题用 shared 的 FurSectionTitle，分割线用 FurDivider，
 // 输入框用 PocoTextField，开关行用 PocoSwitchRow。
 
 @Composable
@@ -321,13 +284,13 @@ fun PocoCard(
     val borderColor = if (selectedBorder) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
     } else glassCardBorder()
-    val borderWidth = if (selectedBorder) 1.5.dp else 1.dp
+    val borderWidth = FurUi.BorderWidth
     Box(
         modifier = modifier
             .fillMaxWidth()
             .shadow(
-                elevation = 1.5.dp,
-                shape = RoundedCornerShape(AppRadius.XL),
+                elevation = FurUi.CardElevation,
+                shape = furContainerShape(),
                 clip = false,
                 ambientColor = shadowColor,
                 spotColor = shadowColor
@@ -335,7 +298,7 @@ fun PocoCard(
     ) {
         Surface(
             color = glassCardBg(),
-            shape = RoundedCornerShape(AppRadius.XL),
+            shape = furContainerShape(),
             border = BorderStroke(borderWidth, borderColor),
             modifier = Modifier.fillMaxWidth()
         ) { Column(content = content) }
@@ -345,7 +308,7 @@ fun PocoCard(
 // 标准弹窗 PocoAlertDialog
 
 // 全项目 41 处 AlertDialog 都手写
-//   shape = RoundedCornerShape(AppRadius.DIALOG),
+//   shape = RoundedCornerShape(Radius.DIALOG),
 //   containerColor = MaterialTheme.colorScheme.surface,
 // 现统一走这个包装，只传业务参数。
 
@@ -354,10 +317,10 @@ fun PocoAlertDialog(
     onDismiss: () -> Unit,
     title: String,
     text: @Composable (() -> Unit)? = null,
-    confirmText: String = net.xinkong.furagent.shared.i18n.Localization.t("ui.ok"),
+    confirmText: String = net.xinkong.furagent.shared.i18n.Localization.t("common.confirm"),
     confirmColor: Color = MaterialTheme.colorScheme.primary,
     onConfirm: () -> Unit,
-    dismissText: String? = net.xinkong.furagent.shared.i18n.Localization.t("ui.cancel"),
+    dismissText: String? = net.xinkong.furagent.shared.i18n.Localization.t("common.cancel"),
     dismissColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onDismissClick: (() -> Unit)? = null,
     /** 可选的第三个按钮（放在 dismiss 左侧），用于「追加/覆盖」这类三选一场景。 */
@@ -375,15 +338,70 @@ fun PocoAlertDialog(
      * 「resolve(false)」，AI 会直接收到「用户拒绝执行」。决定必须由按钮显式给出。
      * 纯查看类弹窗若确需保留旧行为，可显式传 true。
      */
-    dismissOnClickOutside: Boolean = false
+    dismissOnClickOutside: Boolean = false,
+    /**
+     * true = 在主内容区打开一个常规编辑页（返回键可退出、内容可滚动、宽度不受弹窗限制）。
+     * 带表单/编辑的弹窗应传 true；纯确认/查看类保持默认 false。
+     * 与桌面端 GlassDialog(fullScreen=true) 对齐。
+     */
+    asPage: Boolean = false
 ) {
+    if (asPage) {
+        val currentDismiss by rememberUpdatedState(onDismiss)
+        val close: () -> Unit = remember {
+            { EditorPageBus.closeWith { currentDismiss() } }
+        }
+        val closeWith: ((() -> Unit) -> Unit) = remember {
+            { action -> EditorPageBus.closeWith(action) }
+        }
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            EditorPageBus.open(
+                EditorPageBus.Page(
+                    title = title,
+                    onClose = close,
+                    content = { if (text != null) text() },
+                    actions = {
+                        // 复用原有按钮语义，避免各调用点重复实现确认/取消。
+                        // 所有关闭路径都必须走 closeWith：否则 onConfirm 只把调用方的
+                        // showXxx 置 false，bus 里残留页面永远不会被清，编辑页关不掉。
+                        if (dismissText != null || extraDismissText != null) {
+                            Row {
+                                if (extraDismissText != null) {
+                                    TextButton(onClick = { closeWith { onExtraDismissClick?.invoke() } }) {
+                                        Text(extraDismissText, color = extraDismissColor)
+                                    }
+                                }
+                                if (dismissText != null) {
+                                    TextButton(onClick = {
+                                        closeWith { onDismissClick?.invoke() ?: onDismiss() }
+                                    }) {
+                                        Text(dismissText, color = dismissColor)
+                                    }
+                                }
+                            }
+                        }
+                        TextButton(onClick = { closeWith { onConfirm() } }, enabled = confirmEnabled) {
+                            Text(
+                                confirmText,
+                                color = if (confirmEnabled) confirmColor
+                                else confirmColor.copy(alpha = 0.38f),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                )
+            )
+        }
+        return
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             dismissOnClickOutside = dismissOnClickOutside,
             dismissOnBackPress = dismissOnClickOutside
         ),
-        shape = RoundedCornerShape(AppRadius.DIALOG),
+        shape = RoundedCornerShape(Radius.DIALOG),
         containerColor = MaterialTheme.colorScheme.surface,
         titleContentColor = titleContentColor,
         textContentColor = textContentColor,
@@ -422,12 +440,8 @@ fun PocoAlertDialog(
  * 统一的空状态组件。
  *
  * 全项目所有页面级空状态（无会话 / 无记忆 / 无定时任务 / 无 MCP / 无变量）统一走这里：
- *   - 图标 56dp
- *   - 标题 bodyLarge + onSurfaceVariant
- *   - 副标题 bodySmall + onSurfaceVariant，居中
- *   - 可选 action（主按钮）
- *
- * 为什么收口 之前 5 个页面各写一份几乎一样的空状态，改一处要动 5 个文件。
+ * 具体尺寸与字阶由 shared.ui.FurEmptyState 统一定义（48dp 图标 / 15sp 标题 / 12sp 说明）。
+ * 双端共用同一实现，避免手机与桌面空状态各自漂移。
  */
 @Composable
 fun PocoEmptyState(
@@ -437,42 +451,13 @@ fun PocoEmptyState(
     subtitle: String? = null,
     action: (@Composable () -> Unit)? = null
 ) {
-    Box(
-        modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = 40.dp)
-        ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(56.dp)
-            )
-            Spacer(Modifier.height(16.dp))
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (subtitle != null) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    lineHeight = 18.sp
-                )
-            }
-            if (action != null) {
-                Spacer(Modifier.height(20.dp))
-                action()
-            }
-        }
-    }
+    FurEmptyState(
+        icon = icon,
+        title = title,
+        modifier = modifier,
+        subtitle = subtitle,
+        action = action
+    )
 }
 
 /**
@@ -492,29 +477,6 @@ fun pocoFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = MaterialTheme.colorScheme.primary,
     unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
 )
-
-@Composable
-fun PocoDivider(startIndent: Dp = 0.dp) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = startIndent)
-            .height(0.5.dp)
-            .background(glassDivider())
-    )
-}
-
-@Composable
-fun PocoGroupTitle(text: String) {
-    Text(
-        text = text,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.3.sp,
-        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-        modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 2.dp)
-    )
-}
 
 @Composable
 fun PocoTextField(
@@ -539,7 +501,7 @@ fun PocoTextField(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = if (minLines > 1) 88.dp else 0.dp),
-            minLines = minLines, shape = RoundedCornerShape(AppRadius.MD),
+            minLines = minLines, shape = RoundedCornerShape(Radius.SM),
             visualTransformation = visualTransformation,
             trailingIcon = trailingContent,
             colors = OutlinedTextFieldDefaults.colors(
@@ -586,14 +548,17 @@ fun PocoSwitchRow(
                 title,
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (enabled) MaterialTheme.colorScheme.onSurface
-                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                maxLines = 1, softWrap = false,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
             }
         }
@@ -607,24 +572,3 @@ fun PocoSwitchRow(
     }
 }
 
-@Composable
-fun GlassShadow(
-    elevation: Dp = 3.dp,
-    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(18.dp),
-    content: @Composable () -> Unit
-) {
-    val shadowColor = glassShadowColor()
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = elevation,
-                shape = shape,
-                clip = false,
-                ambientColor = shadowColor,
-                spotColor = shadowColor
-            )
-    ) {
-        content()
-    }
-}

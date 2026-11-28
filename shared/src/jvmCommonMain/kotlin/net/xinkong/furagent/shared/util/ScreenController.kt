@@ -44,6 +44,34 @@ data class UiQuery(
 }
 
 /**
+ * 桌面端一个顶层窗口。供 AI 先 op=windows 列出，再 op=target 选中。
+ */
+data class WindowInfo(
+    val hwnd: String = "",
+    val title: String = "",
+    val className: String = "",
+    val pid: Int = 0,
+    val processName: String = "",
+    val visible: Boolean = true,
+)
+
+/**
+ * 屏幕控制的目标窗口选择条件。所有非空条件按 AND 语义匹配。
+ * hwnd 最直接；pid 区分多实例；title/className 做子串匹配。
+ * 全部为空表示回到默认行为（桌面=前台窗口，Android=当前无障碍根）。
+ */
+data class WindowTarget(
+    val hwnd: String = "",
+    val pid: Int = 0,
+    val title: String = "",
+    val titleExact: Boolean = false,
+    val className: String = "",
+) {
+    val isEmpty: Boolean
+        get() = hwnd.isBlank() && pid <= 0 && title.isBlank() && className.isBlank()
+}
+
+/**
  * 对单个元素执行的动作。
  */
 enum class UiAction {
@@ -142,6 +170,18 @@ interface ScreenController {
 
     /** 系统级动作。 */
     suspend fun globalAction(action: GlobalAction): ActionResult
+
+    /**
+     * 列出顶层窗口。桌面端由 UIA 实现；Android 无此概念，默认返回空。
+     */
+    suspend fun listWindows(): List<WindowInfo> = emptyList()
+
+    /**
+     * 选定后续 dump/find/action 针对哪个窗口。默认实现表示平台不支持。
+     * 传 null 清除选择，回到默认目标。
+     */
+    suspend fun selectTarget(target: WindowTarget?): ActionResult =
+        ActionResult.fail("Target window selection is not supported on this platform")
 }
 
 /**

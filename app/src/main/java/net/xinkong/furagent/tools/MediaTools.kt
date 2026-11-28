@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.xinkong.furagent.core.AgentLogger
 import net.xinkong.furagent.data.AppSettings
+import net.xinkong.furagent.shared.util.describe
 import net.xinkong.furagent.shared.util.formatFileSize
 import net.xinkong.furagent.system.MediaSessionListenerService
 import net.xinkong.furagent.system.ShizukuHelper
@@ -47,7 +48,7 @@ object MediaTools {
             } catch (e: Exception) {
                 AgentLogger.log(
                     "ERR",
-                    "截图异常：${e.javaClass.simpleName}: ${e.message}"
+                    "截图异常：${e.describe}"
                 )
                 "截图异常：${e.message}"
             }
@@ -114,7 +115,7 @@ object MediaTools {
         } catch (e: Exception) {
             AgentLogger.log(
                 "MEDIA",
-                "读取通知使用权状态失败：${e.javaClass.simpleName}: ${e.message}"
+                "读取通知使用权状态失败：${e.describe}"
             )
             false
         }
@@ -279,7 +280,7 @@ object MediaTools {
         } catch (e: Exception) {
             AgentLogger.log(
                 "MEDIA",
-                "读取封面图失败：${e.javaClass.simpleName}: ${e.message}"
+                "读取封面图失败：${e.describe}"
             )
             null
         }
@@ -310,7 +311,7 @@ object MediaTools {
         } catch (e: Exception) {
             AgentLogger.log(
                 "MEDIA",
-                "媒体控制 $action 失败（${controller.packageName}）：${e.javaClass.simpleName}: ${e.message}"
+                "媒体控制 $action 失败（${controller.packageName}）：${e.describe}"
             )
             "失败：${e.message}"
         }
@@ -334,7 +335,7 @@ object MediaTools {
         } catch (e: Exception) {
             AgentLogger.log(
                 "MEDIA",
-                "媒体跳转失败（${controller.packageName}）：${e.javaClass.simpleName}: ${e.message}"
+                "媒体跳转失败（${controller.packageName}）：${e.describe}"
             )
             "失败：${e.message}"
         }
